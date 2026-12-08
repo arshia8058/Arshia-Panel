@@ -137,7 +137,9 @@ export function streamSettings(transport: XrayTransport, path: string, host = ''
 }
 
 /** Inbounds that work through an HTTPS reverse proxy that speaks HTTP/1.1 to the panel (Altare HTTPS names). */
-export const edgeCapable = (ib: Pick<InboundRow, 'transport' | 'settings'>) => ib.settings.security !== 'reality' && (ib.transport === 'ws' || ib.transport === 'httpupgrade' || ib.transport === 'xhttp');
+/** What is served on the HTTPS name: WS / WS-0RTT / HTTPUpgrade (incl. SS-WS) always; cleartext XHTTP only when the
+ *  admin turned "XHTTP on HTTPS name" on. gRPC, REALITY and MTProto stay on direct IP:port. */
+export const edgeCapable = (ib: Pick<InboundRow, 'transport' | 'settings'>, xhttp = false) => ib.settings.security !== 'reality' && (ib.transport === 'ws' || ib.transport === 'httpupgrade' || (xhttp && ib.transport === 'xhttp'));
 
 /** Whether the gateway hands this inbound whole TCP connections (with a PROXY v1 header) rather than WS upgrades. */
 export const rawPiped = (ib: Pick<InboundRow, 'transport' | 'settings'>) => ib.transport === 'xhttp' || ib.transport === 'raw' || ib.settings.security === 'reality';

@@ -25,7 +25,7 @@ Legend: ✅ implemented and tested · 🟡 implemented with a documented differe
 | 15 | `subscription-userinfo` header (usage/expiry in apps) | Same + `profile-update-interval`, `profile-title` | ✅ |
 | 16 | Formats: Base64, Clash/FlClash, sing-box, V2rayNG, Fragment | Base64, plain, Clash Meta, sing-box, Xray JSON, Xray JSON + TLS Fragment, JSON info | ✅ |
 | 17 | Sub filters `?isp=…`, `?proto=`, `?limit=`, `?format=fragment` | `?proto=`, `?limit=`, `?format=`; ISP profiles ❌ (they depend on the clean-IP scanner, see #27) | 🟡 |
-| 18 | VLESS: HTTPUpgrade, gRPC, XHTTP | VLESS WS, WS 0-RTT, HTTPUpgrade, gRPC (gun + multi), XHTTP (packet-up / stream-up), REALITY-Vision and REALITY-XHTTP — all on the single panel port (gateway routes by TLS SNI / HTTP/2 preface / path). Over an HTTPS name only WS / HTTPUpgrade / XHTTP are offered (the edge speaks HTTP/1.1 to the app, which gRPC and REALITY cannot use); gRPC / REALITY / MTProto stay on the direct IP:port | ✅ |
+| 18 | VLESS: HTTPUpgrade, gRPC, XHTTP | VLESS WS, WS 0-RTT, HTTPUpgrade, gRPC (gun + multi), XHTTP (packet-up / stream-up), REALITY-Vision and REALITY-XHTTP — all on the single panel port (gateway routes by TLS SNI / HTTP/2 preface / path). Over an HTTPS name only WS / WS 0-RTT / HTTPUpgrade are offered by default, like Amyrax (XHTTP there is opt-in: Settings → Network → "XHTTP on HTTPS domain"); gRPC / REALITY / MTProto / XHTTP stay on the direct IP:port | ✅ |
 | 19 | VMess: WS, HTTPUpgrade, gRPC | VMess WS, WS 0-RTT, HTTPUpgrade, gRPC | ✅ |
 | 20 | Trojan: WS, HTTPUpgrade, gRPC | Trojan WS, WS 0-RTT, HTTPUpgrade, gRPC | ✅ |
 | 21 | Shadowsocks over WS (v2ray-plugin, AES-256-GCM) | Same framing, method selectable (aes-256-gcm / aes-128-gcm / chacha20-ietf-poly1305); verified with an Xray client | 🟡 |
@@ -75,10 +75,15 @@ Both optional and empty by default. With neither set the panel behaves exactly a
 `http://<public-ip>:<port>/`, and the panel, subscription, every config and MTProto run on the direct IP:port, with no prompt to add a domain.
 - `PUBLIC_DOMAIN` (env) or Settings → Network → HTTPS name: a host name whose HTTPS edge forwards to the panel port (e.g. an Altare
   "HTTPS" domain such as `<app>.go.altare.global`). Added on top of the direct configs: the panel URL and the first subscription URL use
-  `https://<name>/`, and WS / HTTPUpgrade / XHTTP configs are offered on `<name>:443` with TLS (`alpn=http/1.1`). Generic fallbacks
+  `https://<name>/`, and WS / HTTPUpgrade configs (XHTTP too when "XHTTP on HTTPS domain" is on) are offered on `<name>:443` with TLS (`alpn=http/1.1`). Generic fallbacks
   when it is not set: a generic `ALTARE_URL` env, or the https host an admin opened the panel with.
 - `DIRECT_DOMAIN` (env) or Settings → Network → Direct name: an A record pointing at the server (e.g. `tg-<app>.go.altare.global`); used
   instead of the bare IP in direct configs and the Telegram proxy link.
 - Verified with an nginx edge (TLS with a test CA, HTTP/1.1 keep-alive upstream) in CI: all WS / HU / XHTTP configs pass real traffic
   with Xray and sing-box through it, plus the subscription import check (`scripts/sub-check.mjs`).
 
+
+## Per-app subscriptions (v1.1.1)
+Like Amyrax, the subscription is tailored to the app that fetches it (User-Agent): Xray-core apps (v2rayNG, v2rayN, Streisand, Happ)
+get everything except SS-plugin and `tg://`; Hiddify, NekoBox, sing-box, Clash Meta / FlClash / mihomo and Shadowrocket get no XHTTP
+and no gRPC-multi; unknown clients get the full list; browsers get the HTML page.

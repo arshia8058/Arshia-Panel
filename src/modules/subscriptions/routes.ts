@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import QRCode from 'qrcode';
 import type { AppContext } from '../../context.js';
 import { sha256 } from '../../security/crypto.js';
-import { detectFormat, render } from './formats.js';
+import { detectClient, detectFormat, render, tailorFor } from './formats.js';
 import type { ConfigEntry } from '../../adapters/types.js';
 import { fragmentable, type XrayParams } from '../../adapters/xray/config.js';
 import { singboxSupports } from '../../adapters/singbox/format.js';
@@ -37,6 +37,10 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
       entries = xs[single] ? [xs[single]] : [];
       if (!entries.length) return reply.code(404).type('text/plain').send('Not found');
     }
+    // per-app tailoring (Amyrax-style): each recognised client gets only the configs it can import and run
+    const client = detectClient(ua);
+    if (single === null && format !== 'html' && format !== 'json') entries = tailorFor(client, entries);
+    reply.header('x-subscription-client', client);
     const expire = u.expireAt ? Math.floor(u.expireAt / 1000) : 0;
     reply
       .header('subscription-userinfo', `upload=${u.usedUp}; download=${u.usedDown}; total=${u.quotaBytes}; expire=${expire}`)

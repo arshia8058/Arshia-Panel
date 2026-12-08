@@ -98,6 +98,15 @@ describe('users, configs and subscriptions', () => {
     expect(b.headers['subscription-userinfo']).toMatch(/upload=0; download=0; total=10737418240; expire=\d+/);
     const links = Buffer.from(b.body, 'base64').toString().split('\n');
     expect(links.some((l) => l.startsWith('vless://'))).toBe(true);
+    // per-app tailoring: v2rayNG gets no tg:// (Telegram-only), an unknown client gets the full list
+    expect(b.headers['x-subscription-client']).toBe('v2rayng');
+    expect(links.some((l) => l.startsWith('tg://'))).toBe(false);
+    const full = Buffer.from((await t.app.inject({ url: subPath, headers: { 'user-agent': 'curl/8' } })).body, 'base64').toString().split('\n');
+    expect(full.some((l) => l.startsWith('tg://'))).toBe(true);
+    expect(links.every((l) => full.includes(l))).toBe(true);
+    const hid = Buffer.from((await t.app.inject({ url: subPath, headers: { 'user-agent': 'HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box' } })).body, 'base64').toString().split('\n');
+    expect(hid.some((l) => /type=xhttp|mode=multi|^tg:/.test(l))).toBe(false);
+    expect((await call('GET', '/api/admin/settings')).json.network.xhttpOnEdge).toBe(false);
     const clash = await t.app.inject({ url: subPath, headers: { 'user-agent': 'FlClash/0.8' } });
     expect(clash.body).toContain('proxy-groups:');
     const sb = await t.app.inject({ url: `${subPath}?format=singbox` });

@@ -146,12 +146,22 @@ rec(`every line parses with v2rayNG/Hiddify rules`, lines.length > 0 && bad.leng
 const kinds = {};
 for (const p of parsed) if (p.o) { const k = `${p.o.proto}/${p.o.net || 'tcp'}${p.o.tls ? '+tls' : p.o.reality ? '+reality' : ''}@${p.o.host}:${p.o.port}`; kinds[k] = (kinds[k] || 0) + 1; }
 console.log('      configs: ' + Object.entries(kinds).map(([k, n]) => `${k}${n > 1 ? ' ×' + n : ''}`).join(', '));
-for (const ua of ['HiddifyNext/2.5.7 (android)', 'Streisand/1.6', 'v2rayN/7.10']) {
-  const x = await get(subUrl, ua);
-  rec(`${ua.split('/')[0]} gets the same Base64 list`, x.status === 200 && v2rayngDecode(x.body) === text);
-}
 const plain = await get(subUrl + (subUrl.includes('?') ? '&' : '?') + 'format=plain', 'curl/8');
-rec('?format=plain returns the raw links', plain.status === 200 && plain.body.trim() === (text || '').trim());
+const full = plain.body.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+rec('?format=plain (unknown client) returns the full link list', plain.status === 200 && full.length >= lines.length && lines.every((l) => full.includes(l)), `${full.length} links (v2rayNG: ${lines.length})`);
+// per-app tailoring: every app gets a subset of the full list without what it cannot import
+const isXh = (l) => /[?&]type=xhttp/.test(l) || (l.startsWith('vmess://') && /"net":"xhttp"/.test(Buffer.from(l.slice(8), 'base64').toString()));
+const isMulti = (l) => /[?&]mode=multi/.test(l) || (l.startsWith('vmess://') && /"type":"multi"/.test(Buffer.from(l.slice(8), 'base64').toString()));
+rec('v2rayNG list: no tg:// and no SS-plugin links', !lines.some((l) => l.startsWith('tg://') || l.startsWith('ss://')));
+for (const ua of ['Streisand/1.6', 'v2rayN/7.10', 'Happ/1.0']) {
+  const x = await get(subUrl, ua);
+  rec(`${ua.split('/')[0]} gets the same Base64 list as v2rayNG`, x.status === 200 && v2rayngDecode(x.body) === text);
+}
+for (const ua of ['HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box', 'Shadowrocket/2070 CFNetwork/1410 Darwin/22.6.0']) {
+  const x = await get(subUrl, ua);
+  const ls = (v2rayngDecode(x.body) || '').split(/\r?\n/).filter(Boolean);
+  rec(`${ua.split('/')[0]} gets Base64 without XHTTP / gRPC-multi / tg://`, x.status === 200 && ls.length > 0 && ls.every((l) => full.includes(l) && !isXh(l) && !isMulti(l) && !l.startsWith('tg://')), `${ls.length} links`);
+}
 const clash = await get(subUrl, 'clash.meta/1.19 mihomo');
 rec('Clash Meta User-Agent gets YAML with proxies', clash.status === 200 && /^proxies:/m.test(clash.body) && /text\/yaml/.test(clash.headers['content-type'] || ''), clash.headers['content-type']);
 const sb = await get(subUrl, 'SFA/1.11 (sing-box 1.11)');
@@ -167,13 +177,14 @@ if (opt('singbox') && sbj) {
 }
 if (opt('xray')) {
   let pass = 0, total = 0;
-  for (const p of parsed) {
+  // every link of the full list (the v2rayNG list leaves SS-WS out), each one parsed with the v2rayNG/Hiddify rules
+  for (const p of full.map((l) => ({ l, ...parseLink(l) }))) {
     if (!p.o || p.o.proto === 'mtproto') continue;
     total++;
     const code = await traffic(p.o, opt('xray'));
     if (code === '204' || code === '200') pass++; else console.log(`      ✗ no traffic via ${p.o.name || p.l.slice(0, 50)} (HTTP ${code})`);
   }
-  rec('real traffic through every parsed Xray link', total > 0 && pass === total, `${pass}/${total}`);
+  rec('real traffic through every Xray link of the full list', total > 0 && pass === total, `${pass}/${total}`);
 }
 const failed = results.filter((x) => !x.ok);
 console.log(`\n${results.length - failed.length}/${results.length} subscription checks passed`);

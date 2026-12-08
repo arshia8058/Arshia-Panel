@@ -144,8 +144,10 @@ jobs:
           tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
       - name: No domain set — READY on IP:port, no domain nag, every config direct
         run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --xray client/xray --singbox client/sing-box --report real-no-domain.json
-      - name: HTTPS name (PUBLIC_DOMAIN) through the emulated edge — WS/HU/XHTTP on https :443, sub-check import + real traffic
+      - name: HTTPS name (PUBLIC_DOMAIN) through the emulated edge — default WS/WS-0RTT/HU on https :443 (XHTTP direct only), sub-check import + real traffic
         run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --xray client/xray --singbox client/sing-box --report real-edge.json
+      - name: HTTPS name with "XHTTP on HTTPS domain" on — XHTTP also on https :443, real traffic
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --edge-xhttp --xray client/xray --singbox client/sing-box --report real-edge-xhttp.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

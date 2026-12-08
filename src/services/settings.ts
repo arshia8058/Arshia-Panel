@@ -19,11 +19,14 @@ export const networkSettingsSchema = z.object({
   linkPort: z.number().int().min(0).max(65535).default(0),
   linkTls: z.boolean().default(false),
   /** HTTPS name in front of the panel port (Altare: Network → Domains, kind HTTPS, e.g. panel.example.com).
-   *  Panel URL, subscription URL and every WS/HTTPUpgrade/XHTTP config use https://<name>:443. Env PUBLIC_DOMAIN wins. */
+   *  Panel URL, subscription URL and every WS/HTTPUpgrade config (and XHTTP when xhttpOnEdge) use https://<name>:443. Env PUBLIC_DOMAIN wins. */
   publicDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. panel.example.com').default(''),
   /** Plain DNS name (A record) of the panel port, used instead of the raw IP for direct IP:port configs and the
    *  Telegram proxy (Altare: Network → Domains, kind A, e.g. direct.example.com). Env DIRECT_DOMAIN wins. */
   directDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. direct.example.com').default(''),
+  /** Offer XHTTP (cleartext, packet-up / stream-up) on the HTTPS name too. Off by default: behind an HTTPS edge only
+   *  WS, WS-0RTT, HTTPUpgrade (and SS-WS) are served, which every client imports; XHTTP stays on direct IP:port. */
+  xhttpOnEdge: z.boolean().default(false),
   /** Optional support link sent to client apps (support-url header). */
   supportUrl: z.string().trim().max(300).regex(/^$|^(https?:\/\/|tg:\/\/)\S+$/, 'http(s):// or tg:// link').default(''),
   /** Remark prefix for generated config names. */

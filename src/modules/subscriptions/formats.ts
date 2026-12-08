@@ -1,10 +1,31 @@
 import type { ConfigEntry } from '../../adapters/types.js';
 import type { XrayParams } from '../../adapters/xray/config.js';
 import { xrayClientConfig } from '../../adapters/xray/config.js';
-import { singboxProfile } from '../../adapters/singbox/format.js';
+import { singboxProfile, singboxSupports } from '../../adapters/singbox/format.js';
 
 export const FORMATS = ['base64', 'plain', 'clash', 'singbox', 'xray', 'fragment', 'html', 'json'] as const;
 export type SubFormat = (typeof FORMATS)[number];
+
+/** Client apps the subscription is tailored for (by User-Agent). `unknown` gets the full list. */
+export const CLIENTS = ['hiddify', 'nekobox', 'clash', 'singbox', 'v2rayng', 'v2rayn', 'streisand', 'happ', 'shadowrocket', 'browser', 'unknown'] as const;
+export type SubClient = (typeof CLIENTS)[number];
+
+/** Recognises the client app from its User-Agent. Order matters: Hiddify ("… like ClashMeta v2ray sing-box") and
+ *  NekoBox ("… Prefer ClashMeta Format") mention other cores, and "v2rayNG" contains "v2rayN". */
+export function detectClient(ua: string): SubClient {
+  const u = ua.toLowerCase();
+  if (/hiddify/.test(u)) return 'hiddify';
+  if (/nekobox|nekoray/.test(u)) return 'nekobox';
+  if (/clash|mihomo|flclash|stash|nyanpasu/.test(u)) return 'clash';
+  if (/sing-box|singbox|sfa\/|sfi\/|sfm\/|sft\//.test(u)) return 'singbox';
+  if (/v2rayng/.test(u)) return 'v2rayng';
+  if (/v2rayn/.test(u)) return 'v2rayn';
+  if (/streisand/.test(u)) return 'streisand';
+  if (/(^|[^a-z])happ\b/.test(u)) return 'happ';
+  if (/shadowrocket/.test(u)) return 'shadowrocket';
+  if (/mozilla|chrome|safari|edg\//.test(u)) return 'browser';
+  return 'unknown';
+}
 
 /** Picks an output format from ?format= or the client's User-Agent (smart subscription). */
 export function detectFormat(ua: string, accept: string, explicit?: string): SubFormat {
@@ -12,12 +33,40 @@ export function detectFormat(ua: string, accept: string, explicit?: string): Sub
   if (f === 'sing-box') return 'singbox';
   if (f === 'text' || f === 'links') return 'plain';
   if ((FORMATS as readonly string[]).includes(f)) return f as SubFormat;
-  const u = ua.toLowerCase();
-  if (/clash|mihomo|flclash|stash|nyanpasu/.test(u)) return 'clash';
-  if (/sing-box|sfa\/|sfi\/|sfm\/|sft\//.test(u)) return 'singbox';
-  if (/v2rayn|v2rayng|hiddify|shadowrocket|streisand|nekobox|nekoray|v2box|foxray|karing|happ|quantumult|surge|loon/.test(u)) return 'base64';
-  if (/mozilla|chrome|safari|edg\//.test(u) && accept.includes('text/html')) return 'html';
+  const c = detectClient(ua);
+  if (c === 'clash' || c === 'nekobox') return 'clash';
+  if (c === 'singbox') return 'singbox';
+  if (c === 'browser' && accept.includes('text/html')) return 'html';
   return 'base64';
+}
+
+/** Whether a client app can import and run this config (Amyrax-style tailoring: no profile-import errors).
+ *  - Xray-core apps (v2rayNG, v2rayN, Streisand, Happ): every Xray config incl. XHTTP, gRPC-multi and REALITY;
+ *    not Shadowsocks-over-WS (needs the SIP003 v2ray-plugin, which these apps do not run).
+ *  - sing-box-core apps (Hiddify, NekoBox, sing-box) and Clash Meta / mihomo, Shadowrocket: no XHTTP, no gRPC-multi.
+ *  - MTProto (tg://) is only for Telegram: never in an app subscription (it stays on the page and in the full list). */
+export function clientSupports(client: SubClient, e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
+  if (client === 'unknown' || client === 'browser') return true;
+  if (e.protocol === 'mtproto') return false;
+  const p = e.params as XrayParams;
+  switch (client) {
+    case 'v2rayng':
+    case 'v2rayn':
+    case 'streisand':
+    case 'happ':
+      return p.protocol !== 'shadowsocks';
+    case 'clash':
+      return clashSupports(e);
+    case 'singbox':
+      return singboxSupports(e);
+    default: // hiddify, nekobox, shadowrocket
+      return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
+  }
+}
+
+/** The configs a client app gets; unknown clients and browsers get the full list. */
+export function tailorFor(client: SubClient, entries: ConfigEntry[]): ConfigEntry[] {
+  return entries.filter((e) => clientSupports(client, e));
 }
 
 const yq = (s: string | number | boolean) => (typeof s === 'string' ? JSON.stringify(s) : String(s));

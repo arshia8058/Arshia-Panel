@@ -108,6 +108,13 @@ if (!args.url && !edgeName) {
   record('no domain: no domain warning or nag in the console', !nag, nag ? nag[0].trim().slice(0, 120) : 'clean');
 }
 
+// --edge-xhttp: turn Settings → Network → "XHTTP on HTTPS domain" on (default off) before reading the subscription
+const edgeXhttp = !!args['edge-xhttp'];
+{
+  const n = (await api('GET', '/api/admin/settings')).network;
+  record('setting "XHTTP on HTTPS domain" defaults to off', n.xhttpOnEdge === false, String(n.xhttpOnEdge));
+  if (edgeXhttp) await api('PUT', '/api/admin/settings/network', { xhttpOnEdge: true });
+}
 const uname = `rt${Date.now() % 100000}`;
 const user = await api('POST', '/api/admin/users', { username: uname, quotaGb: 1, days: 30 });
 await sleep(1500);
@@ -122,10 +129,15 @@ if (edgeName) {
   record('HTTPS name: panel URL uses it', dash.services.publicAddress.url === `https://${edgeName}/`, dash.services.publicAddress.url);
 }
 const localSub = `${base}${subUrl.pathname}`;
-const subRes = await fetch(localSub, { headers: { 'user-agent': 'v2rayNG/1.9' } });
+// unknown client → the full list (every config is tested below); recognised apps get a tailored subset
+const subRes = await fetch(localSub, { headers: { 'user-agent': 'arshia-real-test/1' } });
 const userinfo = subRes.headers.get('subscription-userinfo');
 const links = Buffer.from(await subRes.text(), 'base64').toString('utf8').split('\n').filter(Boolean);
-record('subscription (base64, v2rayNG UA) returns links', links.length > 0, `${links.length} links; subscription-userinfo: ${userinfo}`);
+record('subscription (base64, unknown client) returns the full list', links.length > 0, `${links.length} links; subscription-userinfo: ${userinfo}`);
+{
+  const ng = Buffer.from(await (await fetch(localSub, { headers: { 'user-agent': 'v2rayNG/1.9' } })).text(), 'base64').toString('utf8').split('\n').filter(Boolean);
+  record('v2rayNG UA: tailored subset (no tg://, no SS-plugin)', ng.length > 0 && ng.every((l) => links.includes(l) && !l.startsWith('tg://') && !l.startsWith('ss://')), `${ng.length}/${links.length} links`);
+}
 {
   // direct public IP:port only — no tunnel hostnames, no 0.0.0.0 / 127.0.0.1 leaking from the bind address
   const addrOf = (l) => {
@@ -138,7 +150,13 @@ record('subscription (base64, v2rayNG UA) returns links', links.length > 0, `${l
   const eh = args['expect-host'], ep = args['expect-port'] ? Number(args['expect-port']) : null;
   const isEdge = (a) => edgeName && a.host === edgeName && a.port === 443 && !a.l.startsWith('tg://');
   const bad = all.filter((a) => !isEdge(a) && (/trycloudflare/i.test(a.l) || a.host === '0.0.0.0' || a.host === '::' || (eh && eh !== '127.0.0.1' && a.host.startsWith('127.')) || (eh && a.host !== eh) || (ep && a.port !== ep)));
-  if (edgeName) record('HTTPS name: WS/HTTPUpgrade/XHTTP configs on <name>:443 with TLS; gRPC/REALITY/MTProto only direct', all.filter(isEdge).length > 0 && all.filter(isEdge).every((a) => !/type=(grpc|tcp)|security=reality/.test(a.l)), `${all.filter(isEdge).length} edge configs`);
+  if (edgeName) {
+    const ed = all.filter(isEdge);
+    const xh = ed.filter((a) => /type=xhttp/.test(a.l));
+    record('HTTPS name: WS/WS-0RTT/HTTPUpgrade configs on <name>:443 with TLS; gRPC/REALITY/MTProto only direct', ed.length > 0 && ed.every((a) => !/type=(grpc|tcp)|security=reality/.test(a.l)), `${ed.length} edge configs`);
+    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON: XHTTP configs also on <name>:443', xh.length > 0, `${xh.length} XHTTP edge configs`);
+    else record('HTTPS name, "XHTTP on HTTPS domain" OFF (default): no XHTTP on <name>:443, XHTTP only direct', xh.length === 0 && all.some((a) => !isEdge(a) && /type=xhttp/.test(a.l)), `${xh.length} XHTTP edge configs`);
+  }
   record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
   const sh = subUrl.hostname.replace(/^\[|\]$/g, '');
   record('subscription URL uses the direct public IP:port', (!eh || sh === eh) && (!ep || Number(subUrl.port || 80) === ep) && sh !== '0.0.0.0' && !/trycloudflare/.test(subUrl.host), subUrl.origin);

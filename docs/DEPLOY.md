@@ -26,7 +26,7 @@ override the port / TLS in links, e.g. behind your own HTTPS reverse proxy.
 
 ### Optional: a domain (HTTPS name and/or direct name)
 Not needed — without one everything works on `http://<public-ip>:<port>/` exactly as before. A domain is used *in addition*:
-an HTTPS name gives the panel and subscription a `https://` address and adds WS / HTTPUpgrade / XHTTP configs on port 443
+an HTTPS name gives the panel and subscription a `https://` address and adds WS / HTTPUpgrade configs on port 443 (XHTTP only if Settings → Network → "XHTTP on HTTPS domain" is on)
 (useful where plain-HTTP IP:port is filtered); gRPC, REALITY and MTProto always stay on the direct IP:port.
 
 On Altare (other hosts with a managed HTTPS edge work the same way):

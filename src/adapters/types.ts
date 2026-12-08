@@ -58,6 +58,8 @@ export interface Endpoint {
   /** An HTTPS reverse proxy (e.g. the Altare edge) sits in front: only plain-HTTP transports (WS, HTTPUpgrade,
    *  cleartext XHTTP) can pass; gRPC (needs HTTP/2 to the origin), REALITY and MTProto cannot. */
   httpOnly?: boolean;
+  /** Behind the HTTPS edge: also serve cleartext XHTTP (Settings → Network → "XHTTP on HTTPS name"; off by default). */
+  edgeXhttp?: boolean;
 }
 
 /** One generated client configuration. */

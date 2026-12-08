@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.1] - 2026-12-08
+Amyrax-style subscriptions: each app gets only what it can import, and the HTTPS name carries only WebSocket-family configs by default.
+- Per-app subscription tailoring by User-Agent. Xray-core apps (v2rayNG, v2rayN, Streisand, Happ) get every Xray config incl. XHTTP,
+  gRPC-multi and REALITY, but not Shadowsocks-over-WS (needs the SIP003 v2ray-plugin). sing-box-core apps (Hiddify, NekoBox, sing-box /
+  SFA / SFI / SFM), Clash Meta / FlClash / mihomo and Shadowrocket get no XHTTP and no gRPC-multi. MTProto (`tg://`) is left out of every
+  app subscription (it stays on the subscription page). Unknown clients (and `?format=plain`) get the full list; browsers keep the HTML page;
+  `?format=` still picks the output format. Hiddify ("… like ClashMeta …") and NekoBox UAs are now recognised before the Clash match.
+  The detected client is returned in an `x-subscription-client` header.
+- New setting Settings → Network → "XHTTP on HTTPS domain" (`xhttpOnEdge`), default **off**: behind the HTTPS name only WS, WS-0RTT,
+  HTTPUpgrade (+ SS-WS) are served; XHTTP stays on the direct IP:port. Turn it on to also serve XHTTP on `<name>:443`.
+- Default config counts per user (all protocols, HTTPS name + direct): unknown 31 · v2rayNG / v2rayN / Streisand / Happ 28 ·
+  Hiddify / NekoBox / sing-box / Clash / Shadowrocket 24. HTTPS name alone: 10 (9 for v2rayNG-family apps).
+- Tests: per-UA unit tests (`tests/unit/clients.test.ts`); `sub-check.mjs` checks each app's list and passes real traffic through the full
+  list; `real-connectivity.mjs --edge-xhttp` and a second edge CI step cover the setting on and off.
+
 ## [1.1.0] - 2026-12-08
 More protocols on the single port, an optional HTTPS name, and a redesigned panel.
 - Protocols: gRPC (VLESS / VMess / Trojan, gun + multi), XHTTP (VLESS, packet-up / stream-up), REALITY-Vision and REALITY-XHTTP,

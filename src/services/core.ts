@@ -184,7 +184,7 @@ export class PanelCore {
     for (const p of ['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto']) this.db.prepare('INSERT OR IGNORE INTO protocols(name) VALUES (?)').run(p);
     const kinds = new Set((this.db.prepare('SELECT kind FROM servers').all() as Array<{ kind: string }>).map((r) => r.kind));
     if (!kinds.has('auto')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Direct', 'auto', '', 0, 0, 1, ?, 'Public address of this panel (IP:port or domain)')").run(now);
-    if (!kinds.has('https')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('HTTPS', 'https', '', 443, 1, 1, ?, 'HTTPS name in front of the panel port (PUBLIC_DOMAIN / Settings → Network); WS, HTTPUpgrade and XHTTP configs')").run(now);
+    if (!kinds.has('https')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('HTTPS', 'https', '', 443, 1, 1, ?, 'HTTPS name in front of the panel port (PUBLIC_DOMAIN / Settings → Network); WS and HTTPUpgrade configs (XHTTP too when enabled)')").run(now);
     if (!this.settings.getState('probe')) this.settings.setState('probe', this.box.encrypt(JSON.stringify({ uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() })));
   }
 
@@ -426,7 +426,7 @@ export class PanelCore {
     if (s.kind === 'https') {
       const h = this.httpsName();
       if (!h) return null;
-      return { serverId: s.id, name: s.name, address: h.name, port: 443, tls: true, sni: h.name, hostHeader: h.name, fingerprint: s.fingerprint || 'chrome', pathPrefix: base, httpOnly: true };
+      return { serverId: s.id, name: s.name, address: h.name, port: 443, tls: true, sni: h.name, hostHeader: h.name, fingerprint: s.fingerprint || 'chrome', pathPrefix: base, httpOnly: true, edgeXhttp: this.settings.network.xhttpOnEdge };
     }
     if (s.kind === 'auto') {
       const n = this.settings.network;
@@ -720,7 +720,7 @@ export class PanelCore {
     const inbounds = this.protocolEnabled('xray') ? this.listInbounds().filter((i) => i.enabled && (i.settings.security !== 'reality' || i.settings.realityPublicKey)) : [];
     const count = (edge: boolean) => {
       const m = new Map<string, number>();
-      for (const ib of inbounds) if (!edge || edgeCapable(ib)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib).length);
+      for (const ib of inbounds) if (!edge || edgeCapable(ib, this.settings.network.xhttpOnEdge)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib).length);
       return m;
     };
     const perProtoDirect = count(false);
