@@ -252,6 +252,7 @@ export function shareLink(p: XrayParams): string {
       type: grpc ? p.mode || 'gun' : 'none', host: p.host, path: grpc ? p.path.replace(/^\//, '') : p.path, tls: p.tls ? 'tls' : '', sni: p.sni, fp: p.tls ? p.fingerprint : ''
     };
     if (p.transport === 'xhttp') obj.mode = p.mode || 'auto';
+    if (p.tls && !grpc) obj.alpn = 'http/1.1';
     return `vmess://${b64(JSON.stringify(obj))}`;
   }
   if (p.protocol === 'shadowsocks') {
@@ -284,6 +285,8 @@ export function shareLink(p: XrayParams): string {
     if (p.tls) {
       q.set('sni', p.sni);
       q.set('fp', p.fingerprint);
+      // TLS links go through an HTTPS edge that speaks HTTP/1.1 to the panel; XHTTP must not try h2 there.
+      if (p.transport !== 'grpc') q.set('alpn', 'http/1.1');
     }
   }
   const cred = p.protocol === 'vless' ? p.uuid! : enc(p.password!);
@@ -347,7 +350,7 @@ export function parseShareLink(link: string): XrayParams {
 export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragment?: boolean } = {}): Record<string, unknown> {
   const stream: Record<string, unknown> = { ...streamSettings(p.transport, p.path, p.host, p.mode), security: p.security === 'reality' ? 'reality' : p.tls ? 'tls' : 'none' };
   if (p.security === 'reality') stream.realitySettings = { serverName: p.sni, fingerprint: p.fingerprint || 'chrome', password: p.pbk, shortId: p.sid, spiderX: '/' };
-  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.transport === 'grpc' || p.transport === 'xhttp' ? ['h2', 'http/1.1'] : ['http/1.1'] };
+  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.transport === 'grpc' ? ['h2', 'http/1.1'] : ['http/1.1'] };
   if (opts.fragment) stream.sockopt = { dialerProxy: 'fragment' };
   let settings: Record<string, unknown>;
   if (p.protocol === 'vless') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, encryption: 'none', ...(p.flow ? { flow: p.flow } : {}) }] }] };

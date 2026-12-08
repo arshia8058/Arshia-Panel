@@ -40,7 +40,7 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
     return L.join('\n');
   }
   if (p.protocol === 'vless') L.push('    type: vless', `    uuid: ${yq(p.uuid!)}`);
-  else if (p.protocol === 'vmess') L.push('    type: vmess', `    uuid: ${yq(p.uuid!)}`, '    alterId: 0', '    cipher: auto');
+  else if (p.protocol === 'vmess') L.push('    type: vmess', `    uuid: ${yq(p.uuid!)}`, '    alterId: 0', `    cipher: ${p.tls ? 'aes-128-gcm' : 'auto'}`);
   else L.push('    type: trojan', `    password: ${yq(p.password!)}`);
   if (p.security === 'reality') {
     L.push('    network: tcp', '    tls: true', `    servername: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`, '    reality-opts:', `      public-key: ${yq(p.pbk!)}`, `      short-id: ${yq(p.sid!)}`);
@@ -49,6 +49,7 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
   }
   L.push(`    network: ${p.transport === 'grpc' ? 'grpc' : 'ws'}`, `    tls: ${p.tls}`);
   if (p.tls) L.push(`    servername: ${yq(p.sni)}`, `    sni: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`);
+  if (p.tls && p.transport !== 'grpc') L.push('    alpn:', '      - http/1.1');
   if (p.protocol === 'trojan' && !p.tls) L.push('    skip-cert-verify: false');
   if (p.transport === 'grpc') {
     L.push('    grpc-opts:', `      grpc-service-name: ${yq(p.path.replace(/^\//, ''))}`);

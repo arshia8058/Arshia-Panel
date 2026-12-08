@@ -65,6 +65,8 @@ jobs:
           done
           docker logs altare | tail -40
           docker logs altare | grep -F "Panel URL:             http://$HOSTIP:25565/"
+          # no domain configured: the READY block must not warn about or ask for one
+          if docker logs altare | sed -n '/READY/,/└/p' | grep -iE 'domain|HTTPS name|⚠'; then echo "READY block mentions a domain"; exit 1; fi
           docker exec altare sh -c 'id; ls -l /dev/net/tun 2>&1; grep CapEff /proc/self/status'
       - name: Client binaries on the runner (official releases, checksum-verified)
         run: |
@@ -115,3 +117,37 @@ jobs:
             real-connectivity*.json
             system.json
             container*.log
+
+  https-edge:
+    name: HTTPS name behind an nginx edge (TLS, HTTP/1.1 upstream) + no-domain startup + subscription import check
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -p tsconfig.json
+      - name: nginx and client binaries (official releases, checksum-verified)
+        run: |
+          set -e
+          command -v nginx || (sudo apt-get update -q && sudo apt-get install -y -q nginx)
+          sudo systemctl stop nginx || true
+          V=26.11.9
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v$V/Xray-linux-64.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip" | sha256sum -c
+          unzip -q xray.zip xray -d client && chmod +x client/xray
+          SB=$(curl -fsSI https://github.com/SagerNet/sing-box/releases/latest | grep -i '^location:' | sed -E 's#.*/tag/v([^[:space:]]+).*#\1#')
+          curl -fsSL -o sb.tgz https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz
+          tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
+      - name: No domain set — READY on IP:port, no domain nag, every config direct
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --xray client/xray --singbox client/sing-box --report real-no-domain.json
+      - name: HTTPS name (PUBLIC_DOMAIN) through the emulated edge — WS/HU/XHTTP on https :443, sub-check import + real traffic
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --xray client/xray --singbox client/sing-box --report real-edge.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: https-edge-report
+          path: real-*.json

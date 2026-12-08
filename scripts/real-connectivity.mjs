@@ -34,6 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 
 let panel = null;
+let panelLog = '';
 let base = args.url;
 const admin = args.admin || 'admin';
 const password = args.password || 'Real-Test-Pass-1';
@@ -47,8 +48,8 @@ if (!base) {
   const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: forceHost, ARSHIA_SUPERVISOR: '0', ...(args['edge-name'] ? { PUBLIC_DOMAIN: args['edge-name'] } : {}) };
   panel = spawn(process.execPath, [args.entry || 'dist/server/index.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
-  panel.stdout.on('data', (d) => (log += d));
-  panel.stderr.on('data', (d) => (log += d));
+  panel.stdout.on('data', (d) => { log += d; panelLog += d; });
+  panel.stderr.on('data', (d) => { log += d; panelLog += d; });
   process.on('exit', () => panel?.kill('SIGKILL'));
   panel.on('exit', (c) => { if (c !== null && c !== 0) { console.log(log.slice(-3000)); process.exit(2); } });
   base = `http://127.0.0.1:${port}`;
@@ -97,11 +98,22 @@ async function api(method, url, body) {
 await api('POST', '/api/auth/login', { username: admin, password });
 const health = await (await fetch(`${base}/healthz`)).json();
 record('panel healthy, xray running', health.xray === 'running', `version ${health.version}`);
+// No domain configured (the default): startup behaves like v1.0.1 — READY shows the login URL on the public IP:port,
+// and nothing in the console asks for a domain.
+if (!args.url && !edgeName) {
+  const ready = panelLog.slice(panelLog.indexOf('READY'));
+  const want = `http://${args['expect-host']}:${args['expect-port']}/`;
+  record('no domain: READY block shows the panel URL on the public IP:port', panelLog.includes('READY') && ready.includes(`Panel URL:             ${want}`), want);
+  const nag = panelLog.match(/.*(domain|PUBLIC_DOMAIN|DIRECT_DOMAIN|HTTPS name|⚠).*/i);
+  record('no domain: no domain warning or nag in the console', !nag, nag ? nag[0].trim().slice(0, 120) : 'clean');
+}
+
 const uname = `rt${Date.now() % 100000}`;
 const user = await api('POST', '/api/admin/users', { username: uname, quotaGb: 1, days: 30 });
 await sleep(1500);
 const detail = await api('GET', `/api/admin/users/${user.id}`);
 const subUrl = new URL((detail.subscription.urls.find((x) => x.name === 'Direct') || detail.subscription.urls[0]).url);
+if (!args.url && !edgeName) record('no domain: every subscription URL is on the public IP:port', detail.subscription.urls.every((x) => x.url.startsWith(`http://${args['expect-host']}:${args['expect-port']}/`)), detail.subscription.urls.map((x) => x.url.replace(/\/sub\/.*/, '/sub/<token>')).join(', '));
 if (edgeName) {
   const first = detail.subscription.urls[0].url;
   record('HTTPS name: subscription URL is https://<name>/… and listed first', first.startsWith(`https://${edgeName}/`), first.replace(/\/sub\/.*/, '/sub/<token>'));
@@ -141,7 +153,7 @@ function linkToOutbound(link) {
   // minimal independent parser (does not reuse the panel's code on purpose)
   if (link.startsWith('vmess://')) {
     const o = JSON.parse(Buffer.from(link.slice(8), 'base64').toString());
-    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, mode: o.net === 'grpc' ? o.type : o.mode, tls: o.tls === 'tls', sni: o.sni, settings: (a, p) => ({ vnext: [{ address: a, port: p, users: [{ id: o.id, security: 'auto' }] }] }) };
+    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, mode: o.net === 'grpc' ? o.type : o.mode, tls: o.tls === 'tls', sni: o.sni, alpn: o.alpn, settings: (a, p) => ({ vnext: [{ address: a, port: p, users: [{ id: o.id, security: 'auto' }] }] }) };
   }
   const u = new URL(link);
   const proto = u.protocol.slice(0, -1);
@@ -154,7 +166,7 @@ function linkToOutbound(link) {
   const cred = decodeURIComponent(u.username);
   const flow = q.get('flow');
   return {
-    protocol: proto, addr: u.hostname, port: +u.port, net: q.get('type'), path: q.get('type') === 'grpc' ? q.get('serviceName') : q.get('path'), host: q.get('host'), mode: q.get('mode'),
+    protocol: proto, addr: u.hostname, port: +u.port, net: q.get('type'), path: q.get('type') === 'grpc' ? q.get('serviceName') : q.get('path'), host: q.get('host'), mode: q.get('mode'), alpn: q.get('alpn'),
     tls: q.get('security') === 'tls', reality: q.get('security') === 'reality' ? { serverName: q.get('sni'), fingerprint: q.get('fp') || 'chrome', password: q.get('pbk'), shortId: q.get('sid'), spiderX: q.get('spx') || '/' } : null, sni: q.get('sni'),
     settings: (a, p) => (proto === 'vless' ? { vnext: [{ address: a, port: p, users: [{ id: cred, encryption: 'none', ...(flow ? { flow } : {}) }] }] } : { servers: [{ address: a, port: p, password: cred }] })
   };
@@ -169,7 +181,7 @@ function streamOf(o) {
   else if (o.net === 'xhttp') ss = { network: 'xhttp', xhttpSettings: { path: o.path, host: h, mode: o.mode || 'auto' } };
   else if (o.net === 'tcp' || o.net === 'raw') ss = { network: 'raw' };
   else throw new Error(`unknown transport ${o.net}`);
-  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host, ...(caFile ? { certificates: [{ usage: 'verify', certificateFile: caFile }] } : {}) } });
+  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host, ...(o.alpn ? { alpn: o.alpn.split(',') } : {}), ...(caFile ? { certificates: [{ usage: 'verify', certificateFile: caFile }] } : {}) } });
   if (o.reality) Object.assign(ss, { security: 'reality', realitySettings: o.reality });
   return ss;
 }
@@ -281,12 +293,13 @@ if (args.singbox) {
     const f = path.join(tmp, `sb-${i}.json`);
     fs.writeFileSync(f, JSON.stringify(prof));
     try { execFileSync(args.singbox, ['check', '-c', f], { encoding: 'utf8', stdio: 'pipe' }); } catch (e) { checkFail ||= `${first.tag}: ${(e.stderr || e.message).toString().slice(0, 200)}`; continue; }
-    const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore', env: childEnv });
+    const sbLog = fs.openSync(path.join(tmp, `sb-${i}.log`), 'w');
+    const p = spawn(args.singbox, ['run', '-c', f], { stdio: ['ignore', sbLog, sbLog], env: childEnv });
     await sleep(2500);
     let r;
     try { r = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '20', '-x', `socks5h://127.0.0.1:${mixed}`, target], { encoding: 'utf8' }); } catch (e) { r = 'ERR'; }
     p.kill('SIGKILL');
-    if (r === '204' || r === '200') passed++; else console.log(`  sing-box "${first.tag}" failed: HTTP ${r}`);
+    if (r === '204' || r === '200') passed++; else console.log(`  sing-box "${first.tag}" failed: HTTP ${r} (log ${path.join(tmp, `sb-${i}.log`)})`);
   }
   record('format=singbox&i=N: every sing-box export passes `sing-box check`', !checkFail && tested > 0, checkFail || `${tested} profiles`);
   record('format=singbox&i=N: real sing-box client passes traffic for every sing-box-capable config', tested > 0 && passed === tested, `${passed}/${tested}`);

@@ -291,3 +291,22 @@ describe('v1.1.0 transports: gRPC, XHTTP, REALITY, WS 0-RTT', () => {
 function outboundOf(p: any) {
   return xrayClientConfig([p]).outbounds && (xrayClientConfig([p]) as any).outbounds[0];
 }
+
+describe('HTTPS-edge links (HTTP/1.1 edge in front of the panel)', () => {
+  const base = { address: 'edge.example.com', port: 443, path: '/p/x', host: 'edge.example.com', tls: true, sni: 'edge.example.com', fingerprint: 'chrome', remark: 'r' } as const;
+  it('TLS XHTTP / WS links carry alpn=http/1.1; the Xray outbound uses it', () => {
+    const x = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'xhttp', mode: 'packet-up' } as any);
+    expect(new URL(x).searchParams.get('alpn')).toBe('http/1.1');
+    const v = shareLink({ ...base, protocol: 'vmess', uuid: crypto.randomUUID(), transport: 'ws' } as any);
+    expect(JSON.parse(Buffer.from(v.slice(8), 'base64').toString()).alpn).toBe('http/1.1');
+    const plain = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'xhttp', tls: false, port: 8080 } as any);
+    expect(new URL(plain).searchParams.get('alpn')).toBeNull();
+  });
+  it('sing-box VMess over TLS uses an explicit AEAD cipher (auto fails against Xray over TLS)', () => {
+    const params = { ...base, protocol: 'vmess', uuid: crypto.randomUUID(), transport: 'ws' };
+    const prof = singboxProfile([{ protocol: 'vmess', transport: 'ws', inboundTag: 'vmess-ws', remark: 'r', link: '', endpoint: {} as any, params }]) as any;
+    const ob = prof.outbounds.find((o: any) => o.type === 'vmess');
+    expect(ob.security).toBe('aes-128-gcm');
+    expect(ob.tls.alpn).toEqual(['http/1.1']);
+  });
+});

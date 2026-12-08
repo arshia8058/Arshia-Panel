@@ -10,7 +10,7 @@
  *   - optionally (--xray) builds an Xray client from each parsed link and fetches a URL through it (real traffic)
  *
  * Usage:
- *   node scripts/sub-check.mjs https://my-app.go.altare.global/sub/<token> [--xray ./xray] [--singbox ./sing-box]
+ *   node scripts/sub-check.mjs https://panel.example.com/sub/<token> [--xray ./xray] [--singbox ./sing-box]
  *   test options: --resolve host:port:ip:port (connect elsewhere, keep SNI/Host)  --ca ca.pem (extra trusted CA)
  * Exit code 0 = every check passed.
  */
@@ -65,7 +65,7 @@ function parseLink(line) {
   if (line.startsWith('vmess://')) {
     let j;
     try { j = JSON.parse(Buffer.from(line.slice(8).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')); } catch { return { errs: ['vmess body is not base64 JSON'] }; }
-    o = { proto: 'vmess', host: j.add, port: +j.port, id: j.id, net: j.net || 'tcp', path: j.path || '', hostHdr: j.host || '', tls: j.tls === 'tls', sni: j.sni || '', mode: j.net === 'grpc' ? j.type : j.mode, name: j.ps };
+    o = { proto: 'vmess', host: j.add, port: +j.port, id: j.id, net: j.net || 'tcp', path: j.path || '', hostHdr: j.host || '', tls: j.tls === 'tls', sni: j.sni || '', mode: j.net === 'grpc' ? j.type : j.mode, alpn: j.alpn || '', name: j.ps };
     need(String(j.v) === '2', 'vmess v must be 2');
     need(UUID.test(j.id || ''), 'vmess id must be a UUID');
   } else if (line.startsWith('ss://')) {
@@ -83,7 +83,7 @@ function parseLink(line) {
     const q = u.searchParams;
     const net = q.get('type') || 'tcp';
     const sec = q.get('security') || 'none';
-    o = { proto: u.protocol.slice(0, -1), host: u.hostname.replace(/^\[|\]$/g, ''), port: +u.port, id: decodeURIComponent(u.username), net, path: net === 'grpc' ? q.get('serviceName') || '' : q.get('path') || '', hostHdr: q.get('host') || '', tls: sec === 'tls', sni: q.get('sni') || '', mode: q.get('mode') || '', flow: q.get('flow') || '', reality: sec === 'reality' ? { pbk: q.get('pbk'), sid: q.get('sid') || '', sni: q.get('sni'), fp: q.get('fp') || 'chrome', spx: q.get('spx') || '' } : null, name: decodeURIComponent(u.hash.slice(1)) };
+    o = { proto: u.protocol.slice(0, -1), host: u.hostname.replace(/^\[|\]$/g, ''), port: +u.port, id: decodeURIComponent(u.username), net, path: net === 'grpc' ? q.get('serviceName') || '' : q.get('path') || '', hostHdr: q.get('host') || '', tls: sec === 'tls', sni: q.get('sni') || '', mode: q.get('mode') || '', flow: q.get('flow') || '', alpn: q.get('alpn') || '', reality: sec === 'reality' ? { pbk: q.get('pbk'), sid: q.get('sid') || '', sni: q.get('sni'), fp: q.get('fp') || 'chrome', spx: q.get('spx') || '' } : null, name: decodeURIComponent(u.hash.slice(1)) };
     if (o.proto === 'vless') { need(UUID.test(o.id), 'vless id must be a UUID'); need(q.get('encryption') === 'none', 'vless encryption=none missing'); }
     else need(o.id.length > 0, 'trojan password missing');
     need(['tcp', 'ws', 'httpupgrade', 'grpc', 'xhttp', 'splithttp'].includes(net), `transport ${net} unknown to v2rayNG`);
@@ -111,7 +111,7 @@ async function traffic(o, xray) {
   const users = o.proto === 'vless' ? { vnext: [{ address: addr, port, users: [{ id: o.id, encryption: 'none', ...(o.flow ? { flow: o.flow } : {}) }] }] } : o.proto === 'vmess' ? { vnext: [{ address: addr, port, users: [{ id: o.id, security: 'auto' }] }] } : o.proto === 'trojan' ? { servers: [{ address: addr, port, password: o.id }] } : { servers: [{ address: addr, port, method: o.method, password: o.password }] };
   const h = o.hostHdr || undefined;
   const ss = o.net === 'ws' ? { network: 'ws', wsSettings: { path: o.path, host: h } } : o.net === 'httpupgrade' ? { network: 'httpupgrade', httpupgradeSettings: { path: o.path, host: h } } : o.net === 'grpc' ? { network: 'grpc', grpcSettings: { serviceName: o.path, multiMode: o.mode === 'multi' } } : o.net === 'xhttp' ? { network: 'xhttp', xhttpSettings: { path: o.path, host: h, mode: o.mode || 'auto' } } : { network: 'raw' };
-  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.hostHdr || o.host, fingerprint: 'chrome', ...(opt('ca') ? { certificates: [{ usage: 'verify', certificateFile: path.resolve(opt('ca')) }] } : {}) } });
+  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.hostHdr || o.host, fingerprint: 'chrome', ...(o.alpn ? { alpn: o.alpn.split(',') } : {}), ...(opt('ca') ? { certificates: [{ usage: 'verify', certificateFile: path.resolve(opt('ca')) }] } : {}) } });
   if (o.reality) Object.assign(ss, { security: 'reality', realitySettings: { serverName: o.reality.sni, fingerprint: o.reality.fp, password: o.reality.pbk, shortId: o.reality.sid, spiderX: o.reality.spx } });
   const socks = await freePort();
   const f = path.join(os.tmpdir(), `subcheck-${socks}.json`);

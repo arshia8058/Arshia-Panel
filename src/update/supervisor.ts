@@ -73,6 +73,34 @@ export function runSupervisor(): void {
   let trial: PendingUpdate | null = null;
   let trialTimer: NodeJS.Timeout | null = null;
   const restarts: number[] = [];
+  let childStartedAt = 0;
+  let forced = false;
+  /** An update/rollback was installed after the current child started (it should be restarting into it). */
+  const installedSinceStart = () => {
+    try {
+      const p = readState(paths).pending;
+      return !!p && p.startedAt >= childStartedAt;
+    } catch {
+      return false;
+    }
+  };
+  // Older children (≤ 1.0.1) can hang in their graceful shutdown after installing an update (they wait for open
+  // keep-alive / tunnel connections) or leave with exit code 1 instead of the restart code. Give a child 20 s to leave
+  // once an install is recorded, then stop it and restart into the installed version.
+  let installSeen = 0;
+  setInterval(() => {
+    if (!child || child.exitCode !== null || child.signalCode !== null || stopping || !installedSinceStart()) {
+      installSeen = 0;
+      return;
+    }
+    if (!installSeen) installSeen = Date.now();
+    else if (Date.now() - installSeen > 20_000) {
+      log('پروسهٔ قبلی پس از نصب بسته نشد؛ متوقف می‌شود.', 'The previous process did not exit after the install; stopping it.');
+      forced = true;
+      installSeen = 0;
+      child.kill('SIGKILL');
+    }
+  }, 2000).unref();
 
   const rollback = (p: PendingUpdate, why: string) => {
     try {
@@ -91,6 +119,8 @@ export function runSupervisor(): void {
   };
 
   const start = () => {
+    childStartedAt = Date.now();
+    forced = false;
     child = spawn(process.execPath, [...process.execArgv, entry, ...process.argv.slice(2)], {
       cwd: process.cwd(),
       env: { ...hostEnv, ARSHIA_SUPERVISED: '1' },
@@ -125,7 +155,7 @@ export function runSupervisor(): void {
     if (trialTimer) clearTimeout(trialTimer);
     trialTimer = null;
     if (stopping) process.exit(code ?? 0);
-    if (code === RESTART_EXIT_CODE) {
+    if (code === RESTART_EXIT_CODE || forced || (!trial && installedSinceStart())) {
       const now = Date.now();
       restarts.push(now);
       while (restarts.length && now - restarts[0] > 60_000) restarts.shift();

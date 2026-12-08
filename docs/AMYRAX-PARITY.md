@@ -25,9 +25,9 @@ Legend: ✅ implemented and tested · 🟡 implemented with a documented differe
 | 15 | `subscription-userinfo` header (usage/expiry in apps) | Same + `profile-update-interval`, `profile-title` | ✅ |
 | 16 | Formats: Base64, Clash/FlClash, sing-box, V2rayNG, Fragment | Base64, plain, Clash Meta, sing-box, Xray JSON, Xray JSON + TLS Fragment, JSON info | ✅ |
 | 17 | Sub filters `?isp=…`, `?proto=`, `?limit=`, `?format=fragment` | `?proto=`, `?limit=`, `?format=`; ISP profiles ❌ (they depend on the clean-IP scanner, see #27) | 🟡 |
-| 18 | VLESS: HTTPUpgrade, gRPC, XHTTP | VLESS WS + HTTPUpgrade. gRPC/XHTTP ❌: gRPC needs HTTP/2 end-to-end and XHTTP needs request-level proxying; not offered rather than offered untested | 🟡 |
-| 19 | VMess: WS, HTTPUpgrade, gRPC | VMess WS + HTTPUpgrade (gRPC ❌ as above) | 🟡 |
-| 20 | Trojan: WS, HTTPUpgrade, gRPC | Trojan WS + HTTPUpgrade (gRPC ❌ as above) | 🟡 |
+| 18 | VLESS: HTTPUpgrade, gRPC, XHTTP | VLESS WS, WS 0-RTT, HTTPUpgrade, gRPC (gun + multi), XHTTP (packet-up / stream-up), REALITY-Vision and REALITY-XHTTP — all on the single panel port (gateway routes by TLS SNI / HTTP/2 preface / path). Over an HTTPS name only WS / HTTPUpgrade / XHTTP are offered (the edge speaks HTTP/1.1 to the app, which gRPC and REALITY cannot use); gRPC / REALITY / MTProto stay on the direct IP:port | ✅ |
+| 19 | VMess: WS, HTTPUpgrade, gRPC | VMess WS, WS 0-RTT, HTTPUpgrade, gRPC | ✅ |
+| 20 | Trojan: WS, HTTPUpgrade, gRPC | Trojan WS, WS 0-RTT, HTTPUpgrade, gRPC | ✅ |
 | 21 | Shadowsocks over WS (v2ray-plugin, AES-256-GCM) | Same framing, method selectable (aes-256-gcm / aes-128-gcm / chacha20-ietf-poly1305); verified with an Xray client | 🟡 |
 | 22 | Config names: user + flag/country + number | `prefix · user · PROTO-transport · server` (no GeoIP flag: no geo database is shipped) | 🟡 |
 | 23 | Custom configs ("Studio"): address/port/path/Host/SNI/fingerprint overrides, preview, save to sub | Configurations page: same overrides except a custom path (paths are inbounds; add one on the Protocols page) | 🟡 |
@@ -35,7 +35,7 @@ Legend: ✅ implemented and tested · 🟡 implemented with a documented differe
 | 25 | Panel egress through another server (link or Xray outbound JSON), validate with Xray core, apply + restart | Same (`xray -test` validation, no silent fallback to direct) | ✅ |
 | 26 | Live stats: send/receive, live speed, traffic, host resources | Dashboard + Analytics + System Health; all measured (gateway byte counters, Xray StatsService, MTProto counters, process/OS metrics) | ✅ |
 | 27 | Iran smart optimisation: Cloudflare clean-IP scanner, jitter, ISP profiles, low-jitter groups | ❌ The scanner runs in the visitor's browser against Cloudflare edges; it is out of scope for this build. TLS Fragment output and Clash `url-test` / sing-box `urltest` "Auto Select" groups ARE implemented | 🟡 |
-| 28 | 0-RTT WebSocket early data | ❌ not offered (would need `?ed=` handling end-to-end; untested combos are not shipped) | ❌ |
+| 28 | 0-RTT WebSocket early data | `-0RTT` WS variants (`?ed=2048`, early data in `Sec-WebSocket-Protocol`) for VLESS / VMess / Trojan, tested with Xray and sing-box | ✅ |
 | 29 | Backup/restore users with merge preview, no silent overwrite | Same (merge or explicit overwrite), plus full DB snapshots with restore-on-restart | ✅ |
 | 30 | In-panel update from GitHub releases with automatic rollback | Same mechanism (supervisor, health-checked restart, rollback, upload ZIP) | ✅ |
 | 31 | Public connectivity check (DNS, reaches panel, HTTPS, WebSocket) | Same, per server | ✅ |
@@ -69,3 +69,16 @@ host with inbound UDP, and an OpenVPN adapter for a VPS with TUN.
 The owner wants everything on the server's public IP and allocated port, like Amyrax. v1.0.1 removes the tunnel completely
 (service, cloudflared download, settings, admin routes, UI, the seeded "Cloudflare Tunnel" server). Migration 2 deletes existing
 tunnel server rows and re-points custom configurations that used them to the Direct server, so no configuration is lost.
+
+## HTTPS name and direct name (v1.1.0)
+Both optional and empty by default. With neither set the panel behaves exactly as in v1.0.1 (and like Amyrax): READY shows
+`http://<public-ip>:<port>/`, and the panel, subscription, every config and MTProto run on the direct IP:port, with no prompt to add a domain.
+- `PUBLIC_DOMAIN` (env) or Settings → Network → HTTPS name: a host name whose HTTPS edge forwards to the panel port (e.g. an Altare
+  "HTTPS" domain such as `<app>.go.altare.global`). Added on top of the direct configs: the panel URL and the first subscription URL use
+  `https://<name>/`, and WS / HTTPUpgrade / XHTTP configs are offered on `<name>:443` with TLS (`alpn=http/1.1`). Generic fallbacks
+  when it is not set: a generic `ALTARE_URL` env, or the https host an admin opened the panel with.
+- `DIRECT_DOMAIN` (env) or Settings → Network → Direct name: an A record pointing at the server (e.g. `tg-<app>.go.altare.global`); used
+  instead of the bare IP in direct configs and the Telegram proxy link.
+- Verified with an nginx edge (TLS with a test CA, HTTP/1.1 keep-alive upstream) in CI: all WS / HU / XHTTP configs pass real traffic
+  with Xray and sing-box through it, plus the subscription import check (`scripts/sub-check.mjs`).
+

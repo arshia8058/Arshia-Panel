@@ -17,7 +17,7 @@ export function singboxOutbound(e: ConfigEntry, tag: string): Record<string, unk
     p.security === 'reality'
       ? { tls: { enabled: true, server_name: p.sni, utls, reality: { enabled: true, public_key: p.pbk, short_id: p.sid } } }
       : p.tls
-        ? { tls: { enabled: true, server_name: p.sni || p.host || p.address, utls } }
+        ? { tls: { enabled: true, server_name: p.sni || p.host || p.address, utls, ...(p.transport === 'grpc' ? {} : { alpn: ['http/1.1'] }) } }
         : {};
   if (p.protocol === 'shadowsocks') {
     const opts = ['mode=websocket', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
@@ -37,7 +37,9 @@ export function singboxOutbound(e: ConfigEntry, tag: string): Record<string, unk
           : { type: 'httpupgrade', path: p.path, ...(p.host ? { host: p.host } : {}) };
   const base = { tag, server: p.address, server_port: p.port, ...(transport ? { transport } : {}), ...tls };
   if (p.protocol === 'vless') return { type: 'vless', ...base, uuid: p.uuid, ...(p.flow ? { flow: p.flow } : {}) };
-  if (p.protocol === 'vmess') return { type: 'vmess', ...base, uuid: p.uuid, security: 'auto', alter_id: 0 };
+  // sing-box resolves VMess "auto" to no body encryption when TLS is on, which Xray's VMess inbound rejects (verified
+  // through the HTTPS edge); an explicit AEAD cipher works with every Xray version.
+  if (p.protocol === 'vmess') return { type: 'vmess', ...base, uuid: p.uuid, security: p.tls ? 'aes-128-gcm' : 'auto', alter_id: 0 };
   return { type: 'trojan', ...base, password: p.password };
 }
 

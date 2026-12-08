@@ -24,8 +24,23 @@ There is no Cloudflare tunnel. The address in links is chosen in this order:
 warning and links stay disabled until you set `FORCE_HOST=<server public IP>`. `LINK_PORT` / `LINK_TLS` (or Settings → Network)
 override the port / TLS in links, e.g. behind your own HTTPS reverse proxy.
 
+### Optional: a domain (HTTPS name and/or direct name)
+Not needed — without one everything works on `http://<public-ip>:<port>/` exactly as before. A domain is used *in addition*:
+an HTTPS name gives the panel and subscription a `https://` address and adds WS / HTTPUpgrade / XHTTP configs on port 443
+(useful where plain-HTTP IP:port is filtered); gRPC, REALITY and MTProto always stay on the direct IP:port.
+
+On Altare (other hosts with a managed HTTPS edge work the same way):
+1. Server → **Network → Domains** → add a name of kind **HTTPS** (e.g. `<app>.go.altare.global`) and point it at the app's allocated port.
+2. Optional: add a name of kind **A** (e.g. `tg-<app>.go.altare.global`) — a stable name for the server IP, used for direct configs and the Telegram proxy.
+3. Tell the panel: either set the startup variables `PUBLIC_DOMAIN=<https name>` and `DIRECT_DOMAIN=<a name>` and restart, or enter them
+   in **Settings → Network** (applies immediately). Leave them empty to stay on IP:port only.
+4. Users → open a user → the subscription list now starts with the `https://<name>/sub/…` link; existing client apps just refresh.
+
+Updating from v1.0.1 to v1.1.0 with Settings → Update: the old version's supervisor sometimes stops instead of restarting the new
+one. If the console shows the server stopped (about 16 s after pressing Update), press **Start** once; v1.1.0 then comes up with all data.
+
 ### Environment variables
-See `.env.example`. Most used: `FORCE_HOST` (public IP/host in links), `LINK_PORT` / `LINK_TLS`, `BASE_PATH`, `DATA_DIR`, `ADMIN_USERNAME`/`ADMIN_PASSWORD`,
+See `.env.example`. Most used: `FORCE_HOST` (public IP/host in links), `PUBLIC_DOMAIN` / `DIRECT_DOMAIN` (optional, see above), `LINK_PORT` / `LINK_TLS`, `BASE_PATH`, `DATA_DIR`, `ADMIN_USERNAME`/`ADMIN_PASSWORD`,
 `XRAY_BIN`/`XRAY_VERSION`, `ARSHIA_SECRET_KEY`.
 
 ### Update / backup

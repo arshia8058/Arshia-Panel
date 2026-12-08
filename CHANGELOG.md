@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.1.0] - 2026-12-08
+More protocols on the single port, an optional HTTPS name, and a redesigned panel.
+- Protocols: gRPC (VLESS / VMess / Trojan, gun + multi), XHTTP (VLESS, packet-up / stream-up), REALITY-Vision and REALITY-XHTTP,
+  and WS 0-RTT variants — all on the one panel port (the gateway routes by TLS SNI, HTTP/2 preface and path). 33 links per user
+  (32 Xray + MTProto) with an HTTPS name, 21 without; every one passes real traffic in the tests.
+- Optional HTTPS name (`PUBLIC_DOMAIN` or Settings → Network) and direct name (`DIRECT_DOMAIN`). Empty by default: with no domain the
+  panel behaves exactly like v1.0.1 (READY and every link on the public IP:port, no domain prompts). When set, the panel and first
+  subscription URL use `https://<name>/` and WS / HTTPUpgrade / XHTTP configs are added on `<name>:443` with TLS and `alpn=http/1.1`.
+  Generic fallbacks: `ALTARE_URL`, or the https host an admin opened the panel with.
+- Fixed: XHTTP requests arriving on a reverse proxy's shared keep-alive connection returned 502 (the per-request upstream ignored its
+  PROXY-header connection). sing-box / Clash VMess over TLS now use `aes-128-gcm` (sing-box's "auto" sends no body encryption over TLS, which Xray rejects).
+- Subscriptions: `profile-web-page-url`, optional `support-url`, inline `content-disposition` file name for Hiddify / Clash profile names;
+  per-config Xray / Fragment / sing-box exports on the subscription page.
+- Updater: rolling back to a version older than 1.1.0 parks the inbounds it cannot serve and 1.1.0 re-enables them on the next update.
+  The supervisor now stops a child that has not exited 20 s after an install was recorded (v1.0.1 can hang in its graceful shutdown)
+  and restarts into the installed version. Updating *from* v1.0.1 still runs v1.0.1's own supervisor, which may exit about 16 s after
+  the install — press Start once on the host (see DEPLOY.md).
+- Redesigned UI (Persian RTL + English), server specs on the dashboard, faster pages (pre-compressed assets).
+- Tests: `scripts/sub-check.mjs` (imports a subscription like v2rayNG / Hiddify / Clash / sing-box and passes real traffic through every
+  link), an nginx HTTPS-edge emulation (`scripts/edge/start-edge.sh`) and a no-domain startup check in `real-connectivity.mjs`; CI job `https-edge`.
+
 ## [1.0.1] - 2026-12-08
 Direct public IP:port only — the Cloudflare quick tunnel is gone.
 - Removed: Cloudflare quick tunnel (tunnel service, cloudflared download/checksum code, `tunnelEnabled`/`tunnelProtocol` settings,

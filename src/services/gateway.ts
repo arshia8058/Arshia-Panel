@@ -84,7 +84,6 @@ export class Gateway {
       method: req.method,
       path: req.url,
       headers,
-      agent: false,
       createConnection: () => {
         const s = net.connect({ host: '127.0.0.1', port: route.port });
         const ip = net.isIP(client) ? client : '127.0.0.1';
