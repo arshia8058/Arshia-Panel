@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.2] - 2026-12-08
+Hotfix: admin login through an HTTPS edge that rewrites the Host header (Altare `*.go.altare.global`, Cloudflare) failed with
+"درخواست از مبدأ نامعتبر" (invalid origin).
+- CSRF origin check now also accepts `X-Forwarded-Host`, the configured HTTPS / direct names and the public URL host, and the browser's own
+  `Sec-Fetch-Site: same-origin`. The custom `x-arshia-csrf` header is still required; cross-site requests are still rejected.
+- The HTTPS name learned from an admin visit now comes from the browser's Origin when the request is same-origin.
+- Integration test for a Host-rewriting edge.
+
 ## [1.1.1] - 2026-12-08
 Amyrax-style subscriptions: each app gets only what it can import, and the HTTPS name carries only WebSocket-family configs by default.
 - Per-app subscription tailoring by User-Agent. Xray-core apps (v2rayNG, v2rayN, Streisand, Happ) get every Xray config incl. XHTTP,

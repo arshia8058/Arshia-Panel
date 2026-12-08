@@ -21,6 +21,26 @@ describe('authentication & security', () => {
     const r2 = await t.app.inject({ method: 'POST', url: '/api/admin/users', headers: { cookie, 'x-arshia-csrf': '1', origin: 'https://evil.example' }, payload: { username: 'x1' } });
     expect(r2.statusCode).toBe(403);
   });
+  it('accepts login through an HTTPS edge that rewrites Host (Altare/Cloudflare style)', async () => {
+    const h = { 'x-arshia-csrf': '1', 'content-type': 'application/json', origin: 'https://panel.example.com', host: '10.0.0.5:3000' };
+    // cross-site with a rewritten Host -> still rejected
+    const bad = await t.app.inject({ method: 'POST', url: '/api/auth/login', headers: { ...h, 'sec-fetch-site': 'cross-site' }, payload: { username: ADMIN.username, password: ADMIN.password } });
+    expect(bad.statusCode).toBe(403);
+    // browser says same-origin -> accepted
+    const ok = await t.app.inject({ method: 'POST', url: '/api/auth/login', headers: { ...h, 'sec-fetch-site': 'same-origin' }, payload: { username: ADMIN.username, password: ADMIN.password } });
+    expect(ok.statusCode).toBe(200);
+    // X-Forwarded-Host matching the Origin -> accepted (older browsers without Sec-Fetch-Site)
+    const xf = await t.app.inject({ method: 'POST', url: '/api/auth/login', headers: { ...h, 'x-forwarded-host': 'panel.example.com' }, payload: { username: ADMIN.username, password: ADMIN.password } });
+    expect(xf.statusCode).toBe(200);
+    // configured HTTPS name -> accepted
+    process.env.PUBLIC_DOMAIN = 'panel.example.com';
+    try {
+      const cfg = await t.app.inject({ method: 'POST', url: '/api/auth/login', headers: h, payload: { username: ADMIN.username, password: ADMIN.password } });
+      expect(cfg.statusCode).toBe(200);
+    } finally {
+      delete process.env.PUBLIC_DOMAIN;
+    }
+  });
   it('wrong password is rejected, repeated failures lock the login', async () => {
     let last = 0;
     for (let i = 0; i < 6; i++) last = (await t.app.inject({ method: 'POST', url: '/api/auth/login', headers: { 'x-arshia-csrf': '1' }, payload: { username: 'locktest', password: 'nope' } })).statusCode;

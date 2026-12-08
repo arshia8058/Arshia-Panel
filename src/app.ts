@@ -9,7 +9,7 @@ import type { AppContext } from './context.js';
 import { registerAuthRoutes } from './admin/auth.js';
 import { registerAdminRoutes } from './admin/routes.js';
 import { registerUpdateRoutes } from './admin/update.js';
-import { HttpError } from './admin/common.js';
+import { HttpError, setCsrfKnownHosts } from './admin/common.js';
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.js';
 
 const CSP = [
@@ -122,6 +122,22 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   });
 
   registerAuthRoutes(app, ctx);
+  setCsrfKnownHosts(() => {
+    const hosts: string[] = [];
+    const h = ctx.core.httpsName();
+    if (h) hosts.push(h.name);
+    const d = ctx.core.directName();
+    if (d) hosts.push(d);
+    for (const o of [ctx.publicUrl.value?.origin, ctx.publicUrl.savedOrigin]) {
+      if (!o) continue;
+      try {
+        hosts.push(new URL(o).host);
+      } catch {
+        /* ignore */
+      }
+    }
+    return hosts;
+  });
   registerAdminRoutes(app, ctx);
   registerUpdateRoutes(app, ctx);
   registerSubscriptionRoutes(app, ctx);

@@ -50,20 +50,48 @@ export function idParam(req: FastifyRequest): number {
   return id;
 }
 
-/** Same-origin / CSRF protection for state-changing admin requests. */
+/** Extra host names the panel is known to be served under (HTTPS name, direct name, public URL host). */
+let knownHosts: () => string[] = () => [];
+export function setCsrfKnownHosts(fn: () => string[]): void {
+  knownHosts = fn;
+}
+
+const stripDefaultPort = (h: string) => h.toLowerCase().replace(/:(443|80)$/, '');
+const firstHeader = (h: string | string[] | undefined) => ((Array.isArray(h) ? h[0] : h) ?? '').split(',')[0].trim();
+
+/**
+ * Same-origin / CSRF protection for state-changing admin requests.
+ * Requires the custom header (a cross-site page cannot send it without a CORS preflight we never allow).
+ * When the browser sends Origin, it must match a host the panel is served under. Reverse proxies / HTTPS
+ * edges (e.g. Altare's *.go.altare.global, Cloudflare) may rewrite Host, so we also accept X-Forwarded-Host,
+ * the configured names, and a browser-computed `Sec-Fetch-Site: same-origin` (a forbidden header pages can't forge).
+ */
 export function checkCsrf(req: FastifyRequest): boolean {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
   if (req.headers[CSRF_HEADER] !== '1') return false;
-  const origin = req.headers.origin;
-  if (origin) {
-    try {
-      const o = new URL(origin);
-      if (o.host !== req.host) return false;
-    } catch {
-      return false;
-    }
+  const origin = firstHeader(req.headers.origin);
+  if (!origin || origin === 'null') return origin !== 'null';
+  let oHost: string;
+  try {
+    oHost = stripDefaultPort(new URL(origin).host);
+  } catch {
+    return false;
   }
-  return true;
+  const allowed = new Set<string>();
+  const add = (h: string | undefined) => {
+    if (h) allowed.add(stripDefaultPort(h));
+  };
+  add(req.host);
+  add(firstHeader(req.headers.host));
+  add(firstHeader(req.headers['x-forwarded-host']));
+  try {
+    for (const h of knownHosts()) add(h);
+  } catch {
+    /* ignore */
+  }
+  if (allowed.has(oHost)) return true;
+  // Host rewritten by a proxy: trust the browser's own same-origin verdict.
+  return firstHeader(req.headers['sec-fetch-site']).toLowerCase() === 'same-origin';
 }
 
 export function requireSession(ctx: AppContext) {
@@ -75,7 +103,9 @@ export function requireSession(ctx: AppContext) {
     req.session = session;
     // Learn the public origin from the admin's own (authenticated) browser visit.
     try {
-      const origin = originFromRequest(req.headers, req.protocol);
+      const so = firstHeader(req.headers['sec-fetch-site']).toLowerCase() === 'same-origin';
+      const bo = firstHeader(req.headers.origin);
+      const origin = so && /^https:\/\/[a-z0-9.-]+$/i.test(bo) ? bo.toLowerCase() : originFromRequest(req.headers, req.protocol);
       if (origin?.startsWith('https://') && !/:\d+$/.test(origin)) {
         // opened through an HTTPS name (e.g. the Altare edge): that name serves the panel, subscriptions and WS/XHTTP configs
         if (!ctx.core.httpsName() || ctx.core.httpsName()!.source === 'learned' || ctx.core.httpsName()!.source === 'ALTARE_URL') {
