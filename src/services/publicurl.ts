@@ -390,6 +390,48 @@ export function originFromRequest(headers: Record<string, string | string[] | un
   return `${scheme}://${h}`;
 }
 
+/** Headers a reverse proxy / CDN edge adds. The single-port gateway hands admin HTTP connections to the panel
+ *  untouched, so on a direct IP:port visit none of these are present. */
+const PROXY_HEADERS = ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded', 'via', 'x-real-ip', 'cf-ray', 'cf-connecting-ip', 'cdn-loop', 'cf-visitor', 'true-client-ip'];
+
+export function viaProxy(headers: Record<string, string | string[] | undefined>): boolean {
+  return PROXY_HEADERS.some((h) => headers[h] !== undefined && headers[h] !== '');
+}
+
+/**
+ * Origin of a *direct* admin visit (browser → this server's IP or A name on the panel port), usable as the address
+ * of the built-in Direct server. A visit through a reverse proxy or CDN edge (the Altare / Cloudflare HTTPS name)
+ * says nothing about the direct address: its Host is the edge name and its port the edge's (80/443), so learning
+ * it had put `edge-name:80` (no TLS) into every "Direct" config. Returns null for those, and for a Host whose port
+ * is not one the panel is really reachable on (listen port, or the configured public link port behind NAT).
+ */
+export function directOriginFromRequest(
+  headers: Record<string, string | string[] | undefined>,
+  protocol: string,
+  o: { listenPort?: number | null; linkPort?: number | null; httpsName?: string | null }
+): string | null {
+  if (viaProxy(headers)) return null;
+  const origin = originFromRequest({ host: headers.host }, protocol);
+  if (!origin) return null;
+  return isDirectOrigin(origin, o) ? origin : null;
+}
+
+/** A saved / learned origin that can serve as the direct address: http, not the HTTPS (edge) name, on a real port. */
+export function isDirectOrigin(origin: string, o: { listenPort?: number | null; linkPort?: number | null; httpsName?: string | null }): boolean {
+  let u: URL;
+  try {
+    u = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:') return false;
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (o.httpsName && host === o.httpsName.toLowerCase()) return false;
+  const port = u.port ? Number(u.port) : 80;
+  const ok = [o.listenPort, o.linkPort].filter((p): p is number => !!p);
+  return ok.length === 0 || ok.includes(port);
+}
+
 /** Sources that a learned admin origin is allowed to replace at runtime. */
 const LEARNABLE_OVER: PublicUrlSource[] = ['saved', 'learned', 'discovered', 'fallback'];
 
@@ -415,6 +457,20 @@ export class PublicUrlService {
 
   set(v: PublicUrl) {
     this.current = v;
+  }
+
+  /** Forget a saved origin that is not a usable direct address (e.g. an edge name learned by 1.2.x / 1.3.0). */
+  discard(): string | null {
+    const old = this.saved;
+    if (!old) return null;
+    this.saved = null;
+    try {
+      this.persist.save('');
+    } catch {
+      /* best effort */
+    }
+    if (this.current && (this.current.source === 'learned' || this.current.source === 'saved') && this.current.origin === old) this.current = null;
+    return old;
   }
 
   /** Record the origin of an authenticated admin request. Returns true when it was new. */

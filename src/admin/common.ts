@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import type { SessionInfo } from '../services/auth.js';
-import { originFromRequest } from '../services/publicurl.js';
+import { directOriginFromRequest, originFromRequest } from '../services/publicurl.js';
 
 export const SESSION_COOKIE = 'ar_session';
 export const CSRF_HEADER = 'x-arshia-csrf';
@@ -111,7 +111,16 @@ export function requireSession(ctx: AppContext) {
         if (!ctx.core.httpsName() || ctx.core.httpsName()!.source === 'learned' || ctx.core.httpsName()!.source === 'ALTARE_URL') {
           if (ctx.core.learnHttpsName(origin)) ctx.logs.event('info', 'network', `HTTPS name learned from admin visit: ${origin}`);
         }
-      } else if (ctx.publicUrl.learn(origin)) {
+      } else if (
+        ctx.publicUrl.learn(
+          // only a direct visit (no proxy / edge headers, on the panel's real port) can tell the Direct server's address
+          directOriginFromRequest(req.headers, req.protocol, {
+            listenPort: ctx.core.publicPort || null,
+            linkPort: Number(process.env.LINK_PORT) || ctx.core.settings.network.linkPort || null,
+            httpsName: ctx.core.httpsName()?.name ?? null
+          })
+        )
+      ) {
         ctx.logs.event('info', 'network', `Public address learned from admin visit: ${ctx.publicUrl.savedOrigin}`);
       }
     } catch {

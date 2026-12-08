@@ -14,8 +14,8 @@ export function MonitoringPage() {
     <div className="space-y-4">
       <PageHeader eyebrow={L('سیستم', 'System')} title={L('مانیتورینگ', 'Monitoring')} desc={L('مقادیر زنده از سوکت‌ها و سیستم‌عامل؛ وضعیت پروتکل‌ها از آخرین تست واقعی. هیچ عددی تخمینی نیست.', 'Live values from sockets and the OS; protocol health from the last real test. No number is estimated.')} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="CPU" value={m.cpu.pct == null ? '—' : `${m.cpu.pct}%`} hint={<span className="ltr">load {m.cpu.load.map((x: number) => x.toFixed(2)).join(' / ')} · {m.cpu.cores} cores</span>} />
-        <StatCard label={L('حافظه', 'Memory')} value={bytes(m.memory.rss)} hint={`${L('آزاد سیستم', 'host free')} ${bytes(m.memory.free)} / ${bytes(m.memory.total)}`} />
+        <StatCard label="CPU" value={m.cpu.pct == null ? '—' : `${m.cpu.pct}%`} hint={<span className="ltr">load {m.cpu.load.map((x: number) => x.toFixed(2)).join(' / ')} · {m.cpu.cores} {m.cpu.scope === 'container' ? `cores (container; host ${m.cpu.hostCores})` : 'cores (host)'}</span>} />
+        <StatCard label={L('حافظه', 'Memory')} value={<span className="ltr">{bytes(m.memory.used)} / {bytes(m.memory.total)}</span>} hint={`${m.memory.scope === 'container' ? L('سقف کانتینر', 'container limit') : L('میزبان', 'host')} · ${L('آزاد', 'free')} ${bytes(m.memory.free)} · ${L('پنل', 'panel')} ${bytes(m.memory.rss)}`} />
         <StatCard label={L('پهنای باند', 'Bandwidth')} value={m.network.rate ? <span className="ltr">↓ {rate(m.network.rate.down)}</span> : '—'} hint={m.network.rate ? <span className="ltr">↑ {rate(m.network.rate.up)}</span> : undefined} />
         <StatCard label={L('اتصال‌های فعال', 'Active connections')} value={m.network.activeTunnels + m.network.mtprotoActive} hint={`MTProto ${m.network.mtprotoActive}`} />
       </div>

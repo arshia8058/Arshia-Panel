@@ -1,3 +1,4 @@
+import { SysResources } from './sysres.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,8 +86,9 @@ export async function detectCapabilities(dataDir: string): Promise<HostCapabilit
     uid,
     root: uid === 0,
     container,
-    memTotal: os.totalmem(),
-    cpus: os.cpus().length,
+    // container limits (cgroup) when they are below the host's
+    memTotal: new SysResources(process.env.ARSHIA_SYS_ROOT || '/').memory().total,
+    cpus: new SysResources(process.env.ARSHIA_SYS_ROOT || '/').cpu().effective,
     diskFreeBytes: disk,
     dataDirWritable: writable,
     execInDataDir: execOk,

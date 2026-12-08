@@ -3,7 +3,7 @@ import { createContext } from './context.js';
 import { buildApp } from './app.js';
 import { loadNodeSqlite } from './db/driver.js';
 import { loadDotEnv } from './runtime.js';
-import { buildPublicUrl, detectPlatform, resolvePublicUrl, resolveStatic, type PublicUrl } from './services/publicurl.js';
+import { buildPublicUrl, detectPlatform, resolvePublicUrl, resolveStatic, isDirectOrigin, type PublicUrl } from './services/publicurl.js';
 import { bannerLines, listeningLines, localUrlFor, readyLines, sourceLabel } from './startup.js';
 import { RESTART_EXIT_CODE } from './update/files.js';
 import { READY_MESSAGE } from './update/supervisor.js';
@@ -87,6 +87,13 @@ async function main() {
   print(listeningLines(config, actualPort, detectPlatform()));
 
   // 2) public address (env → host IP → saved → discovery) and the READY block
+  // 1.2.x / 1.3.0 could save the HTTPS edge name (on :80) as the direct address from a proxied admin visit; such an
+  // origin is not a direct address and made every "Direct" config point at the edge on port 80. Drop it.
+  const savedNow = ctx.publicUrl.savedOrigin;
+  if (savedNow && !isDirectOrigin(savedNow, { listenPort: actualPort ?? null, linkPort: Number(process.env.LINK_PORT) || core.settings.network.linkPort || null, httpsName: core.httpsName()?.name ?? null })) {
+    ctx.publicUrl.discard();
+    ctx.logs.event('warn', 'network', `Saved public address ${savedNow} is not a direct address of this server (HTTPS/edge name or another port); forgotten`);
+  }
   let resolved: PublicUrl | null = null;
   try {
     resolved = config.socketPath

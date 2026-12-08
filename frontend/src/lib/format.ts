@@ -30,7 +30,8 @@ export function ms(n: number | null | undefined): string {
 
 export function bytes(n: number | null | undefined): string {
   if (n == null) return '—';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  // binary multiples (÷1024) → binary unit names; '4.0 GB' for 4 GiB had been off by 7 %
+  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let i = 0;
   let v = n;
   while (v >= 1024 && i < u.length - 1) {

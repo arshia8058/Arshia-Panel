@@ -17,6 +17,7 @@ import { MtprotoAdapter } from '../adapters/mtproto/service.js';
 import { mtprotoProbe } from '../adapters/mtproto/client.js';
 import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
+import { SysResources } from './sysres.js';
 import { GeoService, emojiFlag, type GeoCountry } from './geo.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
@@ -114,11 +115,13 @@ export class PanelCore {
   readonly instanceId: string;
   private cpuPrev = { t: Date.now(), u: process.cpuUsage() };
   readonly geo: GeoService;
+  /** Container-aware CPU / memory / disk (cgroup limits, not the host's). ARSHIA_SYS_ROOT: test fixture root. */
+  readonly sys = new SysResources(process.env.ARSHIA_SYS_ROOT || '/');
 
   constructor(
     private readonly db: DB,
     private readonly box: SecretBox,
-    private readonly settings: SettingsService,
+    readonly settings: SettingsService,
     private readonly logs: LogService,
     private readonly activity: ActivityService,
     private readonly notes: NotificationService,
@@ -252,7 +255,9 @@ export class PanelCore {
     if (s.kind === 'custom') return s.address || null;
     const auto = this.listServers().find((x) => x.kind === 'auto');
     const ep = auto ? this.endpointFor(auto) : null;
-    return ep?.address || null;
+    // the HTTPS (edge / CDN) name is never the server's location
+    const edge = this.httpsName()?.name;
+    return ep?.address && ep.address !== edge ? ep.address : null;
   }
 
   /** Real country of a server (GeoIP of its public IP at runtime, cached; state 'unknown' / 'pending' when not known). */
@@ -390,15 +395,20 @@ export class PanelCore {
   }
 
   private lastXrayState = '';
+  lastCpuPct: number | null = null;
   async healthTick() {
     const now = Date.now();
+    // CPU of the whole container (panel + Xray + children) relative to its quota; the panel process alone as a fallback
     const cu = process.cpuUsage();
     const dt = (now - this.cpuPrev.t) * 1000;
-    const cpu = dt > 0 ? ((cu.user - this.cpuPrev.u.user + cu.system - this.cpuPrev.u.system) / dt) * 100 : 0;
+    const procPct = dt > 0 ? ((cu.user - this.cpuPrev.u.user + cu.system - this.cpuPrev.u.system) / dt / this.sys.cpu().effective) * 100 : 0;
     this.cpuPrev = { t: now, u: cu };
+    const cpu = this.sys.sampleCpuPct(now) ?? Math.min(100, procPct);
+    const mem = this.sys.memory();
+    this.lastCpuPct = cpu;
     this.db
       .prepare('INSERT INTO system_health(ts, cpu_pct, rss_bytes, mem_total, mem_free, load1, xray_up, mtproto_up, conns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(now, Math.round(cpu * 10) / 10, process.memoryUsage().rss, os.totalmem(), os.freemem(), os.loadavg()[0], this.xray.state === 'running' ? 1 : 0, this.mtproto.health().running ? 1 : 0, (this.gateway?.activeTunnels() ?? 0) + this.mtproto.activeCount());
+      .run(now, Math.round(cpu * 10) / 10, process.memoryUsage().rss, mem.total, mem.free, os.loadavg()[0], this.xray.state === 'running' ? 1 : 0, this.mtproto.health().running ? 1 : 0, (this.gateway?.activeTunnels() ?? 0) + this.mtproto.activeCount());
     this.db.prepare('DELETE FROM system_health WHERE ts < ?').run(now - 7 * 86_400_000);
     if (this.protocolEnabled('xray') && this.lastXrayState === 'running' && this.xray.state !== 'running') this.notes.add('error', 'service.down', 'Xray service is not running', this.xray.lastError || '', `xraydown:${Math.floor(now / 3600_000)}`);
     this.lastXrayState = this.xray.state;
@@ -830,13 +840,7 @@ export class PanelCore {
       }
       this.specsStatic = { os: osName, kernel: os.release(), arch: process.arch, cpuModel: model || 'unknown', cores: cpus.length || os.availableParallelism?.() || 0, cpuMHz: cpus[0]?.speed || null, virt };
     }
-    let disk: { total: number; free: number } | null = null;
-    try {
-      const st = fs.statfsSync(this.o.dataDir);
-      disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
-    } catch {
-      /* statfs unavailable */
-    }
+    const disk = this.sys.disk(this.o.dataDir);
     let net: { rx: number; tx: number; ifaces: string[] } | null = null;
     try {
       let rx = 0;
@@ -853,22 +857,21 @@ export class PanelCore {
     } catch {
       /* not linux */
     }
-    // container memory limit (cgroup v2 / v1) — what the panel can really use on a hosted container
-    let memLimit: number | null = null;
-    for (const f of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
-      try {
-        const v = fs.readFileSync(f, 'utf8').trim();
-        if (/^\d+$/.test(v) && Number(v) < os.totalmem()) memLimit = Number(v);
-        break;
-      } catch {
-        /* absent */
-      }
-    }
+    const mem = this.sys.memory();
+    const cpu = this.sys.cpu();
     return {
       ...this.specsStatic,
-      memTotal: os.totalmem(),
-      memFree: os.freemem(),
-      memLimit,
+      // effective cores (cgroup quota / cpuset), host count beside it
+      cores: cpu.effective,
+      hostCores: cpu.hostCores,
+      cpuScope: cpu.scope,
+      cpuQuota: cpu.quota,
+      memTotal: mem.total,
+      memUsed: mem.used,
+      memFree: mem.free,
+      memScope: mem.scope,
+      memLimit: mem.limit,
+      hostMemTotal: mem.hostTotal,
       disk,
       net,
       hostUptimeSec: Math.round(os.uptime()),

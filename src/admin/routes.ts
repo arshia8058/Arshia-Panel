@@ -96,7 +96,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         },
         specs: core.serverSpecs(),
         location: core.panelCountry(),
-        system: { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: os.totalmem(), memFree: os.freemem(), load: os.loadavg(), cpus: os.cpus().length },
+        system: (() => { const m = core.sys.memory(); const c = core.sys.cpu(); return { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: m.total, memFree: m.free, memUsed: m.used, memScope: m.scope, load: os.loadavg(), cpus: c.effective, cpuScope: c.scope }; })(),
         health: db.prepare('SELECT ts, cpu_pct, rss_bytes, conns FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 6 * 3600_000),
         recentActivity: db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all(),
         notifications: ctx.notifications.list(8),
@@ -821,8 +821,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const bench = core.benchmarkLatest();
       return {
         at: now,
-        cpu: { pct: last?.cpu_pct ?? null, at: last?.ts ?? null, load: os.loadavg(), cores: os.cpus().length },
-        memory: { rss: mem.rss, heapUsed: mem.heapUsed, total: os.totalmem(), free: os.freemem() },
+        cpu: (() => { const c = core.sys.cpu(); return { pct: last?.cpu_pct ?? null, at: last?.ts ?? null, load: os.loadavg(), cores: c.effective, hostCores: c.hostCores, scope: c.scope, quota: c.quota }; })(),
+        memory: (() => { const m = core.sys.memory(); return { rss: mem.rss, heapUsed: mem.heapUsed, total: m.total, used: m.used, free: m.free, scope: m.scope, limit: m.limit, hostTotal: m.hostTotal }; })(),
+        disk: core.sys.disk(ctx.config.dataDir),
         network: { rate: core.gateway?.rate() ?? null, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, activeTunnels: core.gateway?.activeTunnels() ?? 0, mtprotoActive: core.mtproto.activeCount(), perProtocol: per },
         services: {
           xray: { state: core.xray.state, error: core.xray.lastError, restarts: core.xray.restarts, startedAt: core.xray.startedAt },
@@ -859,7 +860,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
       },
       memory: process.memoryUsage(),
-      os: { total: os.totalmem(), free: os.freemem(), load: os.loadavg(), uptime: os.uptime(), cpus: os.cpus().length, platform: `${process.platform}/${process.arch}` },
+      os: (() => { const m = core.sys.memory(); const c = core.sys.cpu(); return { total: m.total, free: m.free, used: m.used, memScope: m.scope, hostTotal: m.hostTotal, load: os.loadavg(), uptime: os.uptime(), cpus: c.effective, hostCpus: c.hostCores, cpuScope: c.scope, platform: `${process.platform}/${process.arch}` }; })(),
       specs: core.serverSpecs(),
       health: db.prepare('SELECT * FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 24 * 3600_000)
     }));

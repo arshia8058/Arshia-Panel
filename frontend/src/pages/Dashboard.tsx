@@ -27,7 +27,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         <StatCard label={L('ترافیک ۳۰ روز', 'Traffic (30 d)')} value={bytes(d.traffic30d.up + d.traffic30d.down)} hint={`↑ ${bytes(d.traffic30d.up)} ↓ ${bytes(d.traffic30d.down)}`} />
         <StatCard label={L('سرعت لحظه‌ای', 'Live rate')} value={`${bytes(d.liveRate.down)}/s`} hint={`↑ ${bytes(d.liveRate.up)}/s · ${fa(d.activeTunnels)} ${L('اتصال', 'conns')}`} />
         <StatCard label={L('آپتایم پنل', 'Panel uptime')} value={duration(d.system.uptimeSec)} />
-        <StatCard label={L('حافظهٔ پنل', 'Panel memory')} value={bytes(d.system.rss)} hint={`${L('آزاد سیستم', 'host free')}: ${bytes(d.system.memFree)}`} />
+        <StatCard label={L('حافظهٔ پنل', 'Panel memory')} value={bytes(d.system.rss)} hint={`${d.system.memScope === 'container' ? L('آزاد کانتینر', 'container free') : L('آزاد سیستم', 'host free')}: ${bytes(d.system.memFree)} / ${bytes(d.system.memTotal)}`} />
         <StatCard label={L('کل مصرف', 'Lifetime traffic')} value={bytes(d.lifetimeTraffic)} />
       </div>
       {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} location={d.location} />}
@@ -92,13 +92,14 @@ export function Row({ k, v }: { k: string; v: React.ReactNode }) {
 
 /** Real host specifications (read from the OS on every refresh). */
 export function SpecsCard({ s, rss, location }: { s: any; rss: number; location?: any }) {
-  const memUsed = s.memTotal - s.memFree;
+  const memUsed = s.memUsed ?? s.memTotal - s.memFree;
+  const ctr = (scope: string) => (scope === 'container' ? L('کانتینر', 'container') : L('میزبان', 'host'));
   const memPct = s.memTotal ? (memUsed / s.memTotal) * 100 : 0;
   const diskPct = s.disk?.total ? ((s.disk.total - s.disk.free) / s.disk.total) * 100 : 0;
   const items: Array<[string, React.ReactNode, string?]> = [
-    [L('پردازنده', 'CPU'), <span className="ltr">{s.cpuModel}</span>, `${fa(s.cores)} ${L('هسته', 'cores')}${s.cpuMHz ? ` · ${fa(s.cpuMHz)} MHz` : ''}`],
-    [L('حافظه', 'Memory'), <span className="ltr">{bytes(memUsed)} / {bytes(s.memTotal)}</span>, s.memLimit ? `${L('سقف کانتینر', 'container limit')}: ${bytes(s.memLimit)} · ${L('پنل', 'panel')} ${bytes(rss)}` : `${L('پنل', 'panel')} ${bytes(rss)}`],
-    [L('دیسک (پوشهٔ داده)', 'Disk (data dir)'), s.disk ? <span className="ltr">{bytes(s.disk.total - s.disk.free)} / {bytes(s.disk.total)}</span> : '—', s.disk ? `${L('آزاد', 'free')} ${bytes(s.disk.free)}` : undefined],
+    [L('پردازنده', 'CPU'), <span className="ltr">{s.cpuModel}</span>, `${fa(s.cores)} ${L('هسته', 'cores')} (${ctr(s.cpuScope)})${s.cpuScope === 'container' ? ` · ${L('میزبان', 'host')} ${fa(s.hostCores)}` : ''}${s.cpuMHz ? ` · ${fa(s.cpuMHz)} MHz` : ''}`],
+    [L('حافظه', 'Memory'), <span className="ltr">{bytes(memUsed)} / {bytes(s.memTotal)}</span>, `${ctr(s.memScope)}${s.memScope === 'container' ? ` · ${L('رم میزبان', 'host RAM')} ${bytes(s.hostMemTotal)}` : ''} · ${L('پنل', 'panel')} ${bytes(rss)}`],
+    [L('دیسک (پوشهٔ داده)', 'Disk (data dir)'), s.disk ? <span className="ltr">{bytes(s.disk.used ?? s.disk.total - s.disk.free)} / {bytes(s.disk.total)}</span> : '—', s.disk ? `${L('آزاد', 'free')} ${bytes(s.disk.free)}` : undefined],
     [L('شبکه (کل)', 'Network (total)'), s.net ? <span className="ltr">↓ {bytes(s.net.rx)} · ↑ {bytes(s.net.tx)}</span> : '—', s.net?.ifaces?.join(', ')],
     [L('آپتایم', 'Uptime'), duration(s.hostUptimeSec), `${L('پنل', 'panel')} ${duration(s.panelUptimeSec)}`],
     [L('سیستم‌عامل', 'OS'), <span className="ltr">{s.os}</span>, `${s.arch} · kernel ${s.kernel}${s.virt ? ` · ${s.virt}` : ''}`],
