@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -100,6 +101,26 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     return reply.code(status).send({ error: message, code: err.code ?? null });
   });
 
+  // Response compression for API JSON and HTML pages (static assets are pre-compressed at build time).
+  // Brotli at a low quality is ~1 ms for typical payloads and shrinks JSON 5–10×; small bodies are left alone.
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (reply.getHeader('content-encoding') || req.method === 'HEAD') return payload;
+    if (typeof payload !== 'string' && !Buffer.isBuffer(payload)) return payload;
+    const type = String(reply.getHeader('content-type') || '');
+    if (!/json|text\/html|javascript|text\/plain|yaml/.test(type)) return payload;
+    const size = Buffer.byteLength(payload as string | Buffer);
+    if (size < 1024) return payload;
+    const ae = String(req.headers['accept-encoding'] || '');
+    const enc = /\bbr\b/.test(ae) ? 'br' : /\bgzip\b/.test(ae) ? 'gzip' : null;
+    reply.header('vary', 'accept-encoding');
+    if (!enc) return payload;
+    const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+    const out = enc === 'br' ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: size } }) : zlib.gzipSync(buf, { level: 6 });
+    reply.header('content-encoding', enc);
+    reply.removeHeader('content-length');
+    return out;
+  });
+
   registerAuthRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
   registerUpdateRoutes(app, ctx);
@@ -136,6 +157,8 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       index: false,
       wildcard: true,
       cacheControl: false,
+      // dist/web/assets/*.br / *.gz are produced by scripts/precompress.mjs during `npm run build:web`
+      preCompressed: true,
       // @fastify/static 11: setHeaders receives the Fastify reply (not the raw ServerResponse).
       setHeaders(reply, filePath) {
         if (/[\\/]assets[\\/]/.test(filePath)) reply.header('cache-control', 'public, max-age=31536000, immutable');

@@ -1,23 +1,54 @@
 import net from 'node:net';
 import http from 'node:http';
+import http2 from 'node:http2';
 import crypto from 'node:crypto';
 import { looksLikeHttp } from '../adapters/mtproto/obfs.js';
+import type { GatewayRoute } from '../adapters/xray/service.js';
+
+const H2_PREFACE = 'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n';
+
+/** Server name from a TLS ClientHello record (null when absent or malformed). */
+export function clientHelloSni(b: Buffer): string | null {
+  try {
+    if (b[0] !== 0x16 || b[5] !== 0x01) return null;
+    let p = 5 + 4 + 2 + 32;
+    p += 1 + b[p];
+    p += 2 + b.readUInt16BE(p);
+    p += 1 + b[p];
+    const end = p + 2 + b.readUInt16BE(p);
+    p += 2;
+    while (p + 4 <= end && p + 4 <= b.length) {
+      const type = b.readUInt16BE(p);
+      const len = b.readUInt16BE(p + 2);
+      p += 4;
+      if (type === 0 && b[p + 2] === 0) return b.subarray(p + 5, p + 5 + b.readUInt16BE(p + 3)).toString('latin1').toLowerCase();
+      p += len;
+    }
+  } catch {
+    /* truncated */
+  }
+  return null;
+}
+
 
 export const WS_CHECK_PATH = '/.well-known/arshia-ws-check';
 
 export interface GatewayDeps {
   httpServer: http.Server;
   basePath: string;
-  routes(): Map<string, { port: number; tag: string; protocol: string }>;
+  routes(): Map<string, GatewayRoute>;
   mtproto(sock: net.Socket, head: Buffer): void;
   mtprotoEnabled(): boolean;
 }
 
 /**
- * Single public TCP port, three kinds of traffic:
- *  - HTTP (panel, API, subscriptions)                → Fastify's http.Server
- *  - HTTP Upgrade on a transport path (WS/HTTPUpgrade) → raw TCP pipe to the matching loopback Xray inbound
- *  - anything that is not HTTP (MTProto obfuscated2)  → the MTProto adapter
+ * Single public TCP port, decided from the first bytes of each connection:
+ *  - TLS ClientHello                                  → REALITY inbound chosen by SNI (whole connection, PROXY v1 header)
+ *  - HTTP/2 prior-knowledge preface (gRPC, cleartext)  → internal h2c proxy, streams routed by gRPC service name
+ *  - HTTP/1 request for an XHTTP path                  → that XHTTP inbound (whole connection, PROXY v1 header)
+ *  - other HTTP (panel, API, subscriptions)            → Fastify's http.Server; an Upgrade on a WS/HTTPUpgrade
+ *                                                        path is piped to the matching loopback Xray inbound
+ *  - anything else (MTProto obfuscated2)               → the MTProto adapter
  * Byte counters here are real socket counts (used for the live speed widget).
  */
 export class Gateway {
@@ -32,7 +63,8 @@ export class Gateway {
     d.httpServer.on('upgrade', (req, socket, head) => this.onUpgrade(req, socket as net.Socket, head));
   }
 
-  listen(port: number, host: string): Promise<number> {
+  async listen(port: number, host: string): Promise<number> {
+    await this.startH2();
     return new Promise((resolve, reject) => {
       const s = net.createServer({ pauseOnConnect: false }, (sock) => this.onConnection(sock));
       s.on('error', reject);
@@ -48,6 +80,8 @@ export class Gateway {
 
   close(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+    for (const s of this.h2Up.values()) s.destroy();
+    this.h2?.close();
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
   }
 
@@ -73,31 +107,244 @@ export class Gateway {
   }
 
   private onConnection(sock: net.Socket) {
-    let buf = Buffer.alloc(0);
+    let buf: Buffer = Buffer.alloc(0);
     const timer = setTimeout(() => sock.destroy(), 15000);
+    const finish = () => {
+      clearTimeout(timer);
+      sock.off('data', onData);
+      sock.pause();
+    };
     const onData = (d: Buffer) => {
-      buf = Buffer.concat([buf, d]);
-      if (buf.length < 4) return;
-      const http = looksLikeHttp(buf);
-      if (!http && buf.length < 64) return; // non-HTTP: wait for the full 64-byte MTProto header
-      {
-        clearTimeout(timer);
-        sock.off('data', onData);
-        sock.pause();
-        if (http) {
-          sock.unshift(buf);
-          this.d.httpServer.emit('connection', sock);
-          sock.resume();
-        } else if (this.d.mtprotoEnabled()) {
-          this.d.mtproto(sock, buf);
-        } else {
-          sock.destroy();
+      buf = buf.length ? Buffer.concat([buf, d]) : d;
+      if (buf.length < 5) return;
+      // TLS ClientHello → REALITY (wait for the whole record: post-quantum key shares make it > 1 segment)
+      if (buf[0] === 0x16 && buf[1] === 0x03) {
+        const need = 5 + buf.readUInt16BE(3);
+        if (buf.length < need && buf.length < 16 * 1024) return;
+        const routes = [...this.d.routes().values()].filter((r) => r.sni);
+        if (routes.length) {
+          finish();
+          const sni = clientHelloSni(buf);
+          const r = routes.find((x) => x.sni!.toLowerCase() === sni) ?? routes[0];
+          return this.pipe(sock, buf, r);
         }
       }
+      const http = looksLikeHttp(buf);
+      if (http) {
+        // HTTP/2 prior knowledge (gRPC without TLS)
+        if (buf.subarray(0, 3).toString('latin1') === 'PRI') {
+          if (buf.length < H2_PREFACE.length) return;
+          finish();
+          return this.toH2(sock, buf);
+        }
+        const nl = buf.indexOf('\r\n');
+        if (nl < 0 && buf.length < 8192) return;
+        finish();
+        const xh = this.xhttpRoute(buf.subarray(0, nl < 0 ? buf.length : nl).toString('latin1'));
+        if (xh) return this.pipe(sock, buf, xh);
+        sock.unshift(buf);
+        this.d.httpServer.emit('connection', sock);
+        sock.resume();
+        return;
+      }
+      if (buf.length < 64) return; // non-HTTP: wait for the full 64-byte MTProto header
+      finish();
+      if (this.d.mtprotoEnabled()) this.d.mtproto(sock, buf);
+      else sock.destroy();
     };
     sock.on('data', onData);
     sock.on('error', () => clearTimeout(timer));
     sock.on('close', () => clearTimeout(timer));
+  }
+
+  /** XHTTP inbound whose path prefixes the request target of an HTTP/1 request line. */
+  private xhttpRoute(line: string): GatewayRoute | null {
+    const target = line.split(' ')[1] || '';
+    if (!target.startsWith('/')) return null;
+    const p = target.split('?')[0];
+    for (const [path, r] of this.d.routes()) {
+      if (r.kind !== 'pipe' || r.sni) continue;
+      const full = this.d.basePath + path;
+      if (p === full || p.startsWith(full.endsWith('/') ? full : full + '/')) return r;
+    }
+    return null;
+  }
+
+  private stat(protocol: string) {
+    const st = this.perProtocol.get(protocol) ?? { in: 0, out: 0, active: 0, total: 0 };
+    this.perProtocol.set(protocol, st);
+    return st;
+  }
+
+  /** Whole-connection pipe to a loopback Xray inbound, prefixed with a PROXY v1 header (real client IP for Xray). */
+  private pipe(sock: net.Socket, head: Buffer, route: GatewayRoute) {
+    const st = this.stat(route.protocol);
+    st.active++;
+    st.total++;
+    const upstream = net.connect({ host: '127.0.0.1', port: route.port });
+    let closed = false;
+    const done = () => {
+      if (closed) return;
+      closed = true;
+      st.active--;
+      sock.destroy();
+      upstream.destroy();
+    };
+    upstream.on('connect', () => {
+      upstream.setNoDelay(true);
+      sock.setNoDelay(true);
+      const ip = (sock.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
+      const v6 = ip.includes(':');
+      upstream.write(`PROXY ${v6 ? 'TCP6' : 'TCP4'} ${ip} ${v6 ? '::1' : '127.0.0.1'} ${sock.remotePort || 0} ${route.port}\r\n`);
+      upstream.write(head);
+      st.in += head.length;
+      this.bytesIn += head.length;
+      this.relay(sock, upstream, st);
+    });
+    upstream.on('error', done);
+    upstream.on('close', done);
+    sock.on('error', done);
+    sock.on('close', done);
+  }
+
+  private relay(client: net.Socket, upstream: net.Socket, st: { in: number; out: number }) {
+    client.on('data', (d: Buffer) => {
+      st.in += d.length;
+      this.bytesIn += d.length;
+      if (!upstream.write(d)) client.pause();
+    });
+    upstream.on('drain', () => client.resume());
+    upstream.on('data', (d: Buffer) => {
+      st.out += d.length;
+      this.bytesOut += d.length;
+      if (!client.write(d)) upstream.pause();
+    });
+    client.on('drain', () => upstream.resume());
+    client.resume();
+  }
+
+  // ---------------------------------------------------------------- gRPC (h2c) reverse proxy
+  private h2: http2.Http2Server | null = null;
+  private h2Port = 0;
+  private h2Peers = new Map<number, string>();
+  private h2Up = new Map<number, http2.ClientHttp2Session>();
+
+  /** Node's HTTP/2 server reads the socket handle directly (pre-read bytes cannot be unshifted), so cleartext
+   *  HTTP/2 goes through a loopback h2c listener; the client IP is kept in a port → IP map for X-Forwarded-For. */
+  private toH2(sock: net.Socket, head: Buffer) {
+    const st = this.stat('grpc');
+    const up = net.connect({ host: '127.0.0.1', port: this.h2Port });
+    const ip = (sock.remoteAddress || '').replace(/^::ffff:/, '');
+    let closed = false;
+    const done = () => {
+      if (closed) return;
+      closed = true;
+      if (up.localPort) this.h2Peers.delete(up.localPort);
+      sock.destroy();
+      up.destroy();
+    };
+    up.on('connect', () => {
+      this.h2Peers.set(up.localPort!, ip);
+      up.write(head);
+      this.bytesIn += head.length;
+      st.in += head.length;
+      this.relay(sock, up, { in: 0, out: 0 }); // per-protocol bytes are counted per stream below
+    });
+    up.on('error', done);
+    up.on('close', done);
+    sock.on('error', done);
+    sock.on('close', done);
+  }
+
+  private upstreamSession(port: number): http2.ClientHttp2Session {
+    let s = this.h2Up.get(port);
+    if (!s || s.closed || s.destroyed) {
+      s = http2.connect(`http://127.0.0.1:${port}`);
+      s.on('error', () => undefined);
+      s.on('close', () => this.h2Up.get(port) === s && this.h2Up.delete(port));
+      this.h2Up.set(port, s);
+    }
+    return s;
+  }
+
+  private async startH2(): Promise<void> {
+    const srv = http2.createServer({ maxSessionMemory: 64 });
+    srv.on('stream', (stream, headers) => {
+      const path = String(headers[':path'] || '/');
+      const svc = '/' + (path.split('/')[1] || '');
+      const route = this.d.routes().get(svc);
+      if (!route || route.kind !== 'grpc') {
+        stream.respond({ ':status': 404 });
+        return stream.end();
+      }
+      const st = this.stat(route.protocol);
+      st.active++;
+      st.total++;
+      const fwd: http2.OutgoingHttpHeaders = {};
+      for (const [k, v] of Object.entries(headers)) if (!k.startsWith(':') && k !== 'x-forwarded-for' && v !== undefined) fwd[k] = v;
+      fwd[':method'] = headers[':method'];
+      fwd[':path'] = path;
+      const peer = this.h2Peers.get(stream.session?.socket?.remotePort ?? -1);
+      if (peer) fwd['x-forwarded-for'] = peer;
+      let req: http2.ClientHttp2Stream;
+      try {
+        req = this.upstreamSession(route.port).request(fwd, { endStream: false });
+      } catch {
+        st.active--;
+        stream.respond({ ':status': 502 });
+        return stream.end();
+      }
+      let trailers: http2.IncomingHttpHeaders | null = null;
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        st.active--;
+      };
+      req.on('response', (h) => {
+        const out: http2.OutgoingHttpHeaders = {};
+        for (const [k, v] of Object.entries(h)) if (k === ':status' || !k.startsWith(':')) out[k] = v;
+        if (!stream.destroyed) stream.respond(out, { waitForTrailers: true });
+      });
+      req.on('trailers', (t) => (trailers = t));
+      stream.on('wantTrailers', () => {
+        const t: http2.OutgoingHttpHeaders = {};
+        for (const [k, v] of Object.entries(trailers ?? { 'grpc-status': '0' })) if (!k.startsWith(':')) t[k] = v;
+        try {
+          stream.sendTrailers(t);
+        } catch {
+          /* closed */
+        }
+      });
+      stream.on('data', (d: Buffer) => {
+        st.in += d.length;
+        if (!req.write(d)) stream.pause();
+      });
+      req.on('drain', () => stream.resume());
+      stream.on('end', () => req.end());
+      req.on('data', (d: Buffer) => {
+        st.out += d.length;
+        if (!stream.write(d)) req.pause();
+      });
+      stream.on('drain', () => req.resume());
+      req.on('end', () => {
+        if (!stream.destroyed) stream.end();
+      });
+      req.on('close', () => {
+        end();
+        if (!stream.destroyed && !stream.headersSent) stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
+      });
+      stream.on('close', () => {
+        end();
+        if (!req.destroyed) req.close();
+      });
+      req.on('error', () => undefined);
+      stream.on('error', () => undefined);
+    });
+    srv.on('sessionError', () => undefined);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    this.h2 = srv;
+    this.h2Port = (srv.address() as net.AddressInfo).port;
   }
 
   private onUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer) {
@@ -106,12 +353,11 @@ export class Gateway {
     if (base && (p === base || p.startsWith(base + '/'))) p = p.slice(base.length) || '/';
     if (p === WS_CHECK_PATH) return this.wsCheck(req, socket);
     const route = this.d.routes().get(p);
-    if (!route) {
+    if (!route || route.kind !== 'upgrade') {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
-    const st = this.perProtocol.get(route.protocol) ?? { in: 0, out: 0, active: 0, total: 0 };
-    this.perProtocol.set(route.protocol, st);
+    const st = this.stat(route.protocol);
     const upstream = net.connect({ host: '127.0.0.1', port: route.port });
     st.active++;
     st.total++;

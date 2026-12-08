@@ -1,11 +1,12 @@
-import { Area, AreaChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { lazy, Suspense } from 'react';
 import { useApi } from '../lib/hooks';
 import { Card, ErrorBanner, Loading, PageHeader, StatCard, Badge } from '../components/ui';
 import { L } from '../lib/i18n';
-import { bytes, ago, duration, fa, timeOnly } from '../lib/format';
+import { bytes, ago, duration, fa } from '../lib/format';
 import { StatusLabel } from '../lib/common';
 
-const COLORS = ['#39ff88', '#22c55e', '#60a5fa', '#f59e0b', '#a78bfa', '#f472b6'];
+// recharts (~370 KB) is loaded only after the numbers are on screen
+const DashboardCharts = lazy(() => import('./DashboardCharts'));
 
 export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
   const { data: d, error, reload } = useApi<any>('/api/admin/dashboard', { interval: 15_000 });
@@ -29,6 +30,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         <StatCard label={L('حافظهٔ پنل', 'Panel memory')} value={bytes(d.system.rss)} hint={`${L('آزاد سیستم', 'host free')}: ${bytes(d.system.memFree)}`} />
         <StatCard label={L('کل مصرف', 'Lifetime traffic')} value={bytes(d.lifetimeTraffic)} />
       </div>
+      {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} />}
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title={L('وضعیت پروتکل‌ها', 'Protocol status')} className="lg:col-span-2" action={<button className="text-xs text-accent" onClick={() => navigate('protocols')}>{L('جزئیات', 'Details')}</button>}>
           <div className="divide-y divide-line">
@@ -36,7 +38,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
               <div key={p.name} className="flex items-center justify-between gap-3 py-2.5">
                 <div>
                   <div className="ltr font-medium uppercase">{p.name}</div>
-                  <div className="text-xs text-muted">{p.detail}</div>
+                  <div className="ltr text-start text-xs text-muted">{p.detail}</div>
                 </div>
                 <StatusLabel label={p.label} />
               </div>
@@ -54,43 +56,9 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
           </div>
         </Card>
       </div>
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card title={L('CPU و اتصال‌ها (۶ ساعت)', 'CPU & connections (6 h)')} className="lg:col-span-2">
-          {d.health.length < 2 ? (
-            <div className="py-10 text-center text-sm text-muted">{L('نمونه‌ها هر دقیقه ثبت می‌شوند…', 'Samples are recorded every minute…')}</div>
-          ) : (
-            <div className="ltr h-48">
-              <ResponsiveContainer>
-                <AreaChart data={d.health}>
-                  <XAxis dataKey="ts" tickFormatter={timeOnly} fontSize={11} stroke="#6b7a70" />
-                  <YAxis fontSize={11} stroke="#6b7a70" width={32} />
-                  <Tooltip labelFormatter={(t) => timeOnly(Number(t))} contentStyle={{ background: '#111412', border: '1px solid #232b25' }} />
-                  <Area type="monotone" dataKey="cpu_pct" name="CPU %" stroke="#39ff88" fill="#39ff8833" />
-                  <Area type="monotone" dataKey="conns" name={L('اتصال', 'conns')} stroke="#60a5fa" fill="#60a5fa22" />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </Card>
-        <Card title={L('توزیع پروتکل (کاربران)', 'Protocol distribution (users)')}>
-          {!d.protocolDistribution.length ? (
-            <div className="py-10 text-center text-sm text-muted">{L('هنوز کاربری نیست', 'No users yet')}</div>
-          ) : (
-            <div className="ltr h-48">
-              <ResponsiveContainer>
-                <PieChart>
-                  <Pie data={d.protocolDistribution} dataKey="users" nameKey="protocol" innerRadius={45} outerRadius={70} paddingAngle={2}>
-                    {d.protocolDistribution.map((_: any, i: number) => (
-                      <Cell key={i} fill={COLORS[i % COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip contentStyle={{ background: '#111412', border: '1px solid #232b25' }} />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </Card>
-      </div>
+      <Suspense fallback={<div className="card h-56 animate-pulse" />}>
+        <DashboardCharts d={d} />
+      </Suspense>
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title={L('فعالیت‌های اخیر', 'Recent activity')} action={<button className="text-xs text-accent" onClick={() => navigate('logs')}>{L('همه', 'All')}</button>}>
           {!d.recentActivity.length ? <div className="text-sm text-muted">—</div> : d.recentActivity.map((a: any) => (
@@ -118,6 +86,50 @@ export function Row({ k, v }: { k: string; v: React.ReactNode }) {
     <div className="flex items-center justify-between gap-3">
       <span className="text-muted">{k}</span>
       <span>{v}</span>
+    </div>
+  );
+}
+
+/** Real host specifications (read from the OS on every refresh). */
+export function SpecsCard({ s, rss }: { s: any; rss: number }) {
+  const memUsed = s.memTotal - s.memFree;
+  const memPct = s.memTotal ? (memUsed / s.memTotal) * 100 : 0;
+  const diskPct = s.disk?.total ? ((s.disk.total - s.disk.free) / s.disk.total) * 100 : 0;
+  const items: Array<[string, React.ReactNode, string?]> = [
+    [L('پردازنده', 'CPU'), <span className="ltr">{s.cpuModel}</span>, `${fa(s.cores)} ${L('هسته', 'cores')}${s.cpuMHz ? ` · ${fa(s.cpuMHz)} MHz` : ''}`],
+    [L('حافظه', 'Memory'), <span className="ltr">{bytes(memUsed)} / {bytes(s.memTotal)}</span>, s.memLimit ? `${L('سقف کانتینر', 'container limit')}: ${bytes(s.memLimit)} · ${L('پنل', 'panel')} ${bytes(rss)}` : `${L('پنل', 'panel')} ${bytes(rss)}`],
+    [L('دیسک (پوشهٔ داده)', 'Disk (data dir)'), s.disk ? <span className="ltr">{bytes(s.disk.total - s.disk.free)} / {bytes(s.disk.total)}</span> : '—', s.disk ? `${L('آزاد', 'free')} ${bytes(s.disk.free)}` : undefined],
+    [L('شبکه (کل)', 'Network (total)'), s.net ? <span className="ltr">↓ {bytes(s.net.rx)} · ↑ {bytes(s.net.tx)}</span> : '—', s.net?.ifaces?.join(', ')],
+    [L('آپتایم', 'Uptime'), duration(s.hostUptimeSec), `${L('پنل', 'panel')} ${duration(s.panelUptimeSec)}`],
+    [L('سیستم‌عامل', 'OS'), <span className="ltr">{s.os}</span>, `${s.arch} · kernel ${s.kernel}${s.virt ? ` · ${s.virt}` : ''}`],
+    ['Node.js', <span className="ltr">{s.node}</span>, s.xray ? `Xray ${s.xray}` : undefined]
+  ];
+  return (
+    <Card title={L('مشخصات سرور', 'Server specs')}>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {items.map(([k, v, h]) => (
+          <div key={k} className="min-w-0 rounded-xl border border-line/60 bg-panel2/40 p-3">
+            <div className="text-[11px] text-muted">{k}</div>
+            <div className="mt-1 truncate text-sm font-semibold" title={typeof v === 'string' ? v : undefined}>{v}</div>
+            {h && <div className="mt-0.5 truncate text-[11px] text-muted">{h}</div>}
+          </div>
+        ))}
+        <div className="min-w-0 rounded-xl border border-line/60 bg-panel2/40 p-3">
+          <div className="text-[11px] text-muted">{L('مصرف منابع', 'Usage')}</div>
+          <Meter label="RAM" pct={memPct} />
+          {s.disk && <Meter label={L('دیسک', 'Disk')} pct={diskPct} />}
+          <div className="ltr mt-1 text-[11px] text-muted">load {s.load.map((x: number) => x.toFixed(2)).join(' / ')}</div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function Meter({ label, pct }: { label: string; pct: number }) {
+  return (
+    <div className="mt-1.5">
+      <div className="flex justify-between text-[11px]"><span className="text-muted">{label}</span><span className="num">{fa(Math.round(pct))}٪</span></div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line/60"><div className={pct > 90 ? 'h-full bg-bad' : pct > 75 ? 'h-full bg-warn' : 'h-full bg-gradient-to-l from-accent to-emerald-400'} style={{ width: `${Math.min(100, pct).toFixed(1)}%` }} /></div>
     </div>
   );
 }

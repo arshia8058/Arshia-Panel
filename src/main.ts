@@ -53,6 +53,8 @@ async function main() {
     shuttingDown = true;
     ctx.logs.event('info', 'process', `Received ${signal}, shutting down gracefully…`);
     clearInterval(sweep);
+    // the Xray child may get the same signal (process-group stop); never crash-restart it while shutting down
+    core.xray.markStopping();
     const force = setTimeout(() => process.exit(1), 15_000);
     force.unref();
     await gateway?.close().catch(() => undefined);

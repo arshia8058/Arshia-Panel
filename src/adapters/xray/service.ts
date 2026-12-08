@@ -4,7 +4,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { AdapterUser, Capability, ConfigEntry, Endpoint, Health, ProtocolAdapter, StatusLabel } from '../types.js';
 import { ensureXray, xrayAsset, type XrayBinary } from './binary.js';
-import { buildServerConfig, entryFromParams, outboundFromParams, paramsFor, parseShareLink, type InboundRow, type XrayParams } from './config.js';
+import { buildServerConfig, clientVariants, entryFromParams, outboundFromParams, paramsFor, parseShareLink, rawPiped, type InboundRow, type RealityKeys, type Variant, type XrayParams } from './config.js';
 import { freePort, tcpProbe } from '../../utils/net.js';
 
 export type XrayState = 'idle' | 'installing' | 'starting' | 'running' | 'crashed' | 'stopped' | 'error';
@@ -19,7 +19,21 @@ export interface XrayDeps {
   beforeRestart?(): Promise<void>;
   /** Last real connection test per inbound tag. */
   testResults(): Record<string, { ok: boolean; at: number; error?: string | null }>;
-  remark(user: AdapterUser, ib: InboundRow, ep: Endpoint): string;
+  remark(user: AdapterUser, ib: InboundRow, ep: Endpoint, variant: Variant): string;
+  /** REALITY key pair (decrypted). */
+  reality(): RealityKeys | null;
+  basePath: string;
+}
+
+/** How the single-port gateway reaches one inbound. */
+export interface GatewayRoute {
+  port: number;
+  tag: string;
+  protocol: string;
+  /** upgrade = WS/HTTPUpgrade (HTTP Upgrade handled by the panel); grpc = h2c streams by service name;
+   *  pipe = whole TCP connection with a PROXY v1 header (XHTTP by path prefix, REALITY by TLS SNI). */
+  kind: 'upgrade' | 'grpc' | 'pipe';
+  sni?: string;
 }
 
 export class XrayAdapter implements ProtocolAdapter {
@@ -74,23 +88,33 @@ export class XrayAdapter implements ProtocolAdapter {
   }
 
   /** Map of transport path → loopback port, used by the panel gateway. */
-  routes(): Map<string, { port: number; tag: string; protocol: string }> {
-    const m = new Map<string, { port: number; tag: string; protocol: string }>();
-    if (this.state !== 'running') return m;
+  /** Routing table for the gateway. Keys: transport path (WS/HU/XHTTP), `/<service>` (gRPC) or `sni:<name>` (REALITY). */
+  routes(): Map<string, GatewayRoute> {
+    if (this.state !== 'running') return new Map();
+    if (this.routeCache && this.routeCache.at > Date.now() - 1000) return this.routeCache.map;
+    const m = new Map<string, GatewayRoute>();
     for (const ib of this.d.listInbounds()) {
       const port = this.ports.get(ib.tag);
-      if (ib.enabled && port) m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol });
+      if (!ib.enabled || !port) continue;
+      if (ib.settings.security === 'reality') {
+        if (!this.d.reality()) continue;
+        const sni = ib.settings.sni || (ib.settings.target || '').split(':')[0];
+        m.set(`sni:${sni.toLowerCase()}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni });
+      } else if (ib.transport === 'grpc') m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: 'grpc' });
+      else m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: rawPiped(ib) ? 'pipe' : 'upgrade' });
     }
+    this.routeCache = { at: Date.now(), map: m };
     return m;
   }
+  private routeCache: { at: number; map: Map<string, GatewayRoute> } | null = null;
 
   buildConfigs(user: AdapterUser, endpoints: Endpoint[]): ConfigEntry[] {
     const out: ConfigEntry[] = [];
     for (const ep of endpoints) {
       for (const ib of this.d.listInbounds()) {
         if (!ib.enabled || !user.allowedProtocols.includes(ib.protocol)) continue;
-        const p = paramsFor(user, ib, ep, this.d.remark(user, ib, ep));
-        out.push(entryFromParams(p, ib.tag, ep));
+        if (ib.settings.security === 'reality' && !ib.settings.realityPublicKey) continue;
+        for (const v of clientVariants(ib)) out.push(entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep));
       }
     }
     return out;
@@ -110,6 +134,11 @@ export class XrayAdapter implements ProtocolAdapter {
       }
     }
     await this.apply(true);
+  }
+
+  /** Called at the very start of a shutdown so an Xray exit is not treated as a crash. */
+  markStopping() {
+    this.stopping = true;
   }
 
   async stop(): Promise<void> {
@@ -179,8 +208,11 @@ export class XrayAdapter implements ProtocolAdapter {
       users: this.users,
       apiPort: this.apiPort,
       probe: this.d.probe(),
-      egress: this.egressOutbound()
+      egress: this.egressOutbound(),
+      reality: this.d.reality(),
+      basePath: this.d.basePath
     });
+    this.routeCache = null;
     const text = JSON.stringify(cfg, null, 2);
     const hash = crypto.createHash('sha256').update(text).digest('hex');
     if (!force && hash === this.lastConfigHash && this.state === 'running') return;
@@ -369,9 +401,9 @@ export class XrayAdapter implements ProtocolAdapter {
     return r.ips || {};
   }
 
-  paramsForProbe(ib: InboundRow, ep: Endpoint): XrayParams {
+  paramsForProbe(ib: InboundRow, ep: Endpoint, variant?: Variant): XrayParams {
     const probe = this.d.probe();
-    return paramsFor({ id: 0, username: 'probe', creds: { uuid: probe.uuid, password: probe.password, mtSecret: '' }, allowedProtocols: this.protocols, canConnect: true }, ib, ep, `probe-${ib.tag}`);
+    return paramsFor({ id: 0, username: 'probe', creds: { uuid: probe.uuid, password: probe.password, mtSecret: '' }, allowedProtocols: this.protocols, canConnect: true }, ib, ep, `probe-${ib.tag}`, variant ?? clientVariants(ib)[0]);
   }
 }
 

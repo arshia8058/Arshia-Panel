@@ -15,7 +15,7 @@ import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from 
 import { generalSettingsSchema, mtprotoSettingsSchema, networkSettingsSchema } from '../services/settings.js';
 import { ROLES } from '../security/rbac.js';
 import { applyUsersImport, exportUsers, previewUsersImport } from '../services/backup.js';
-import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
+import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XHTTP_MODES, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
 import { singboxOutbound } from '../adapters/singbox/format.js';
 import { schemaVersion } from '../db/database.js';
 import { httpGet } from '../utils/net.js';
@@ -86,6 +86,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort },
           bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
         },
+        specs: core.serverSpecs(),
         system: { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: os.totalmem(), memFree: os.freemem(), load: os.loadavg(), cpus: os.cpus().length },
         health: db.prepare('SELECT ts, cpu_pct, rss_bytes, conns FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 6 * 3600_000),
         recentActivity: db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all(),
@@ -158,7 +159,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.get('/api/admin/users/:id/configs', { preHandler: perm('users.read') }, async (req) => {
       const id = idParam(req);
       if (!users.get(id)) throw new HttpError(404, 'user not found');
-      return { items: core.configsFor(id).map((e) => ({ protocol: e.protocol, transport: e.transport, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
+      return { items: core.configsFor(id).map((e) => ({ protocol: e.protocol, transport: e.transport, variant: e.variant ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
     });
 
     s.get('/api/admin/users/:id/traffic', { preHandler: perm('users.read') }, async (req) => {
@@ -334,15 +335,36 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       transport: z.enum(XRAY_TRANSPORTS),
       path: z.string().regex(/^\/[A-Za-z0-9._~\-/]{2,100}$/, 'path must start with / and use URL-safe characters'),
       enabled: z.boolean().default(true),
-      method: z.enum(SS_METHODS).optional()
+      method: z.enum(SS_METHODS).optional(),
+      security: z.enum(['none', 'reality']).default('none'),
+      sni: z.string().regex(/^[a-z0-9.-]{3,253}$/i, 'invalid server name').optional(),
+      target: z.string().regex(/^[a-z0-9.-]{3,253}:\d{1,5}$/i, 'target must be host:port').optional(),
+      modes: z.array(z.enum(XHTTP_MODES)).min(1).max(3).optional()
     });
+    /** Combinations the panel can actually serve on its single port (each one is covered by the real tests). */
+    const inboundProblem = (b: { protocol: string; transport: string; path: string; security?: string }) => {
+      if (b.protocol === 'shadowsocks' && b.transport !== 'ws') return 'Shadowsocks is offered over WebSocket only';
+      if (b.security === 'reality' && (b.protocol !== 'vless' || !['raw', 'xhttp'].includes(b.transport))) return 'REALITY is offered for VLESS over raw TCP (Vision) or XHTTP';
+      if (b.transport === 'raw' && b.security !== 'reality') return 'plain TCP needs REALITY on this panel (no certificate, no second port)';
+      if (b.transport === 'grpc' && !/^\/[A-Za-z0-9._-]{2,100}$/.test(b.path)) return 'gRPC service name: one path segment (e.g. /svc.vless)';
+      return null;
+    };
+    const inboundSettings = (b: { protocol: string; transport: string; method?: string; security?: string; sni?: string; target?: string; modes?: string[] }) => {
+      const st: Record<string, unknown> = {};
+      if (b.protocol === 'shadowsocks') st.method = b.method || 'aes-256-gcm';
+      if (b.security === 'reality') Object.assign(st, { security: 'reality', target: b.target || 'www.microsoft.com:443', sni: b.sni || (b.target || 'www.microsoft.com:443').split(':')[0] });
+      if (b.transport === 'xhttp' && b.modes) st.modes = b.modes;
+      return st;
+    };
     const reservedPath = (p: string) => /^\/(api|sub|assets|healthz|health|sub-assets)(\/|$)/.test(p) || p === WS_CHECK_PATH;
     s.post('/api/admin/inbounds', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(inboundBody, req.body);
       if (reservedPath(b.path)) throw new HttpError(400, 'this path is reserved by the panel');
-      const tag = `${b.protocol}-${b.transport}-${crypto.randomBytes(2).toString('hex')}`;
+      const prob = inboundProblem(b);
+      if (prob) throw new HttpError(400, prob);
+      const tag = `${b.protocol}-${b.transport}${b.security === 'reality' ? '-reality' : ''}-${crypto.randomBytes(2).toString('hex')}`;
       try {
-        db.prepare('INSERT INTO inbounds(tag, protocol, transport, path, enabled, settings, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(tag, b.protocol, b.transport, b.path, b.enabled ? 1 : 0, JSON.stringify(b.protocol === 'shadowsocks' ? { method: b.method || 'aes-256-gcm' } : {}), Date.now());
+        db.prepare('INSERT INTO inbounds(tag, protocol, transport, path, enabled, settings, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(tag, b.protocol, b.transport, b.path, b.enabled ? 1 : 0, JSON.stringify(inboundSettings(b)), Date.now());
       } catch {
         throw new HttpError(409, 'path already in use');
       }
@@ -354,10 +376,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const id = idParam(req);
       const cur = db.prepare('SELECT * FROM inbounds WHERE id = ?').get(id) as any;
       if (!cur) throw new HttpError(404, 'not found');
-      const b = parseBody(z.object({ enabled: z.boolean().optional(), path: inboundBody.shape.path.optional(), method: z.enum(SS_METHODS).optional() }), req.body);
+      const b = parseBody(z.object({ enabled: z.boolean().optional(), path: inboundBody.shape.path.optional(), method: z.enum(SS_METHODS).optional(), sni: inboundBody.shape.sni, target: inboundBody.shape.target, modes: inboundBody.shape.modes }), req.body);
       if (b.path && reservedPath(b.path)) throw new HttpError(400, 'this path is reserved by the panel');
       const settings = JSON.parse(cur.settings || '{}');
+      if (b.path) {
+        const prob = inboundProblem({ protocol: cur.protocol, transport: cur.transport, path: b.path, security: settings.security });
+        if (prob) throw new HttpError(400, prob);
+      }
       if (b.method && cur.protocol === 'shadowsocks') settings.method = b.method;
+      if (settings.security === 'reality') {
+        if (b.sni) settings.sni = b.sni;
+        if (b.target) settings.target = b.target;
+      }
+      if (b.modes && cur.transport === 'xhttp') settings.modes = b.modes;
       try {
         db.prepare('UPDATE inbounds SET enabled = ?, path = ?, settings = ? WHERE id = ?').run(b.enabled === undefined ? cur.enabled : b.enabled ? 1 : 0, b.path ?? cur.path, JSON.stringify(settings), id);
       } catch {
@@ -764,6 +795,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       },
       memory: process.memoryUsage(),
       os: { total: os.totalmem(), free: os.freemem(), load: os.loadavg(), uptime: os.uptime(), cpus: os.cpus().length, platform: `${process.platform}/${process.arch}` },
+      specs: core.serverSpecs(),
       health: db.prepare('SELECT * FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 24 * 3600_000)
     }));
     s.post('/api/admin/system/capabilities', { preHandler: perm('system.manage') }, async () => {

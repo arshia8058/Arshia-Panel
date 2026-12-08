@@ -60,7 +60,9 @@ export interface Endpoint {
 /** One generated client configuration. */
 export interface ConfigEntry {
   protocol: string; // vless | vmess | trojan | shadowsocks | mtproto
-  transport: string; // ws | httpupgrade | tcp
+  transport: string; // ws | httpupgrade | grpc | xhttp | raw | tcp
+  /** Short label of the client variant (WS, HU, gRPC-multi, XHTTP-packet, REALITY-Vision …). */
+  variant?: string;
   inboundTag: string;
   remark: string;
   link: string;

@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
 import type { AdapterUser, ConfigEntry, Endpoint } from '../types.js';
 
 export const XRAY_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks'] as const;
-export const XRAY_TRANSPORTS = ['ws', 'httpupgrade'] as const;
+export const XRAY_TRANSPORTS = ['ws', 'httpupgrade', 'grpc', 'xhttp', 'raw'] as const;
+export const XHTTP_MODES = ['packet-up', 'stream-up', 'stream-one'] as const;
+export type XhttpMode = (typeof XHTTP_MODES)[number];
 export type XrayProtocol = (typeof XRAY_PROTOCOLS)[number];
 export type XrayTransport = (typeof XRAY_TRANSPORTS)[number];
 
@@ -12,8 +15,63 @@ export interface InboundRow {
   transport: XrayTransport;
   path: string;
   enabled: boolean;
-  settings: { method?: string };
+  settings: InboundSettings;
 }
+
+export interface InboundSettings {
+  method?: string;
+  /** 'reality' = REALITY TLS terminated by Xray (raw TLS on the panel port, routed by SNI). */
+  security?: 'none' | 'reality';
+  /** REALITY: server name clients put in the ClientHello (also the gateway's routing key). */
+  sni?: string;
+  /** REALITY: real TLS site whose handshake is borrowed (host:port). */
+  target?: string;
+  /** XHTTP: client modes offered in subscriptions (the server accepts every mode). */
+  modes?: XhttpMode[];
+  /** Filled at runtime from the encrypted REALITY key (never stored in the inbound row). */
+  realityPublicKey?: string;
+  realityShortId?: string;
+}
+
+/** Xray REALITY key pair + short id (stored encrypted in panel state). */
+export interface RealityKeys {
+  privateKey: string;
+  publicKey: string;
+  shortId: string;
+}
+
+/** x25519 key pair in the encoding Xray uses (raw 32 bytes, base64url without padding). */
+export function newRealityKeys(): RealityKeys {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');
+  const pub = publicKey.export({ format: 'jwk' }).x!;
+  const priv = privateKey.export({ format: 'jwk' }).d!;
+  return { privateKey: priv, publicKey: pub, shortId: crypto.randomBytes(4).toString('hex') };
+}
+
+export const DEFAULT_REALITY = { sni: 'www.microsoft.com', target: 'www.microsoft.com:443', xhttpSni: 'www.apple.com', xhttpTarget: 'www.apple.com:443' };
+
+/** One client-side variant of an inbound (gRPC gun/multi, XHTTP mode). */
+export interface Variant {
+  mode?: string;
+  label: string;
+}
+
+/** Client variants a subscription offers for an inbound. Every one is covered by the real connection tests. */
+export function clientVariants(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>): Variant[] {
+  const reality = ib.settings.security === 'reality';
+  if (ib.transport === 'grpc') return ib.protocol === 'vless' ? [{ mode: 'gun', label: 'gRPC' }, { mode: 'multi', label: 'gRPC-multi' }] : [{ mode: 'gun', label: 'gRPC' }];
+  if (ib.transport === 'xhttp') {
+    const modes = ib.settings.modes?.length ? ib.settings.modes : reality ? (['stream-one', 'stream-up', 'packet-up'] as XhttpMode[]) : (['packet-up', 'stream-up'] as XhttpMode[]);
+    const short: Record<string, string> = { 'packet-up': 'packet', 'stream-up': 'stream', 'stream-one': 'one' };
+    return modes.map((m) => ({ mode: m, label: `${reality ? 'REALITY-' : ''}XHTTP-${short[m]}` }));
+  }
+  if (ib.transport === 'raw') return [{ label: reality ? 'REALITY-Vision' : 'TCP' }];
+  // WebSocket 0-RTT: the first payload rides in the Sec-WebSocket-Protocol header (?ed=2048), saving one round trip
+  if (ib.transport === 'ws' && ib.protocol !== 'shadowsocks') return [{ label: 'WS' }, { mode: 'ed', label: 'WS-0RTT' }];
+  return [{ label: ib.transport === 'httpupgrade' ? 'HU' : ib.transport.toUpperCase() }];
+}
+
+export const EARLY_DATA = 2048;
 
 /** Parameters shared by every serializer (share link, Clash, sing-box, Xray JSON). */
 export interface XrayParams {
@@ -30,6 +88,15 @@ export interface XrayParams {
   sni: string;
   fingerprint: string;
   remark: string;
+  /** 'reality' when the link uses REALITY (then tls is false and pbk/sid are set). */
+  security?: 'reality';
+  pbk?: string;
+  sid?: string;
+  flow?: string;
+  /** XHTTP mode or gRPC mode (gun | multi). */
+  mode?: string;
+  /** Short variant label (WS, HU, gRPC, XHTTP-packet, REALITY-Vision …). */
+  variant?: string;
 }
 
 export const SS_METHODS = ['aes-256-gcm', 'aes-128-gcm', 'chacha20-ietf-poly1305'] as const;
@@ -51,7 +118,7 @@ export function parseEmail(email: string): { userId: number | null; tag: string;
 function clientFor(ib: InboundRow, email: string, uuid: string, password: string): Record<string, unknown> {
   switch (ib.protocol) {
     case 'vless':
-      return { id: uuid, email, level: 0 };
+      return ib.transport === 'raw' && ib.settings.security === 'reality' ? { id: uuid, email, level: 0, flow: 'xtls-rprx-vision' } : { id: uuid, email, level: 0 };
     case 'vmess':
       return { id: uuid, email, level: 0 };
     case 'trojan':
@@ -61,10 +128,16 @@ function clientFor(ib: InboundRow, email: string, uuid: string, password: string
   }
 }
 
-export function streamSettings(transport: XrayTransport, path: string, host = ''): Record<string, unknown> {
+export function streamSettings(transport: XrayTransport, path: string, host = '', mode?: string): Record<string, unknown> {
   if (transport === 'ws') return { network: 'ws', wsSettings: { path, ...(host ? { host } : {}) } };
+  if (transport === 'grpc') return { network: 'grpc', grpcSettings: { serviceName: path.replace(/^\//, ''), ...(mode === 'multi' ? { multiMode: true } : {}) } };
+  if (transport === 'xhttp') return { network: 'xhttp', xhttpSettings: { path, ...(host ? { host } : {}), mode: mode || 'auto' } };
+  if (transport === 'raw') return { network: 'raw' };
   return { network: 'httpupgrade', httpupgradeSettings: { path, ...(host ? { host } : {}) } };
 }
+
+/** Whether the gateway hands this inbound whole TCP connections (with a PROXY v1 header) rather than WS upgrades. */
+export const rawPiped = (ib: Pick<InboundRow, 'transport' | 'settings'>) => ib.transport === 'xhttp' || ib.transport === 'raw' || ib.settings.security === 'reality';
 
 export interface ServerConfigInput {
   inbounds: Array<InboundRow & { internalPort: number }>;
@@ -73,6 +146,9 @@ export interface ServerConfigInput {
   probe: { uuid: string; password: string };
   egress?: Record<string, unknown> | null;
   logLevel?: string;
+  reality?: RealityKeys | null;
+  /** BASE_PATH: cleartext XHTTP requests reach Xray unmodified, so its path includes the prefix. */
+  basePath?: string;
 }
 
 /** Full Xray server configuration. Inbounds listen on loopback only; the panel's gateway forwards to them. */
@@ -89,7 +165,16 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     }
     const settings: Record<string, unknown> =
       ib.protocol === 'vless' ? { clients, decryption: 'none' } : ib.protocol === 'shadowsocks' ? { clients, network: 'tcp' } : { clients };
-    inbounds.push({ tag: ib.tag, listen: '127.0.0.1', port: ib.internalPort, protocol: ib.protocol, settings, streamSettings: { ...streamSettings(ib.transport, ib.path), sockopt: { trustedXForwardedFor: ['X-Forwarded-For'] } } });
+    const reality = ib.settings.security === 'reality';
+    if (reality && !i.reality) continue;
+    const path = ib.transport === 'xhttp' && !reality ? (i.basePath || '') + ib.path : ib.path;
+    const stream: Record<string, unknown> = { ...streamSettings(ib.transport, path), sockopt: rawPiped(ib) ? { acceptProxyProtocol: true } : { trustedXForwardedFor: ['X-Forwarded-For'] } };
+    if (reality) {
+      const target = ib.settings.target || DEFAULT_REALITY.target;
+      stream.security = 'reality';
+      stream.realitySettings = { target, serverNames: [ib.settings.sni || target.split(':')[0]], privateKey: i.reality!.privateKey, shortIds: [i.reality!.shortId] };
+    }
+    inbounds.push({ tag: ib.tag, listen: '127.0.0.1', port: ib.internalPort, protocol: ib.protocol, settings, streamSettings: stream });
   }
   const outbounds: Record<string, unknown>[] = [];
   if (i.egress) outbounds.push({ ...i.egress, tag: 'egress' });
@@ -118,8 +203,9 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
 
 // ------------------------------------------------------------------ client configs
 
-export function paramsFor(user: AdapterUser, ib: InboundRow, ep: Endpoint, remark: string): XrayParams {
-  return {
+export function paramsFor(user: AdapterUser, ib: InboundRow, ep: Endpoint, remark: string, variant: Variant = clientVariants(ib)[0]): XrayParams {
+  const reality = ib.settings.security === 'reality';
+  const base: XrayParams = {
     protocol: ib.protocol,
     transport: ib.transport,
     address: ep.address,
@@ -127,13 +213,22 @@ export function paramsFor(user: AdapterUser, ib: InboundRow, ep: Endpoint, remar
     uuid: ib.protocol === 'vless' || ib.protocol === 'vmess' ? user.creds.uuid : undefined,
     password: ib.protocol === 'trojan' || ib.protocol === 'shadowsocks' ? user.creds.password : undefined,
     method: ib.protocol === 'shadowsocks' ? ib.settings.method || DEFAULT_SS_METHOD : undefined,
-    path: (ep.pathPrefix || '') + ib.path,
+    path: ib.transport === 'grpc' || reality ? ib.path : (ep.pathPrefix || '') + ib.path,
     host: ep.hostHeader || (ep.tls ? ep.sni || ep.address : ''),
     tls: ep.tls,
     sni: ep.tls ? ep.sni || ep.hostHeader || ep.address : '',
     fingerprint: ep.fingerprint || 'chrome',
-    remark
+    remark,
+    variant: variant.label,
+    ...(variant.mode ? { mode: variant.mode } : {})
   };
+  if (ib.transport === 'ws' && variant.mode === 'ed') base.path += `?ed=${EARLY_DATA}`;
+  if (reality) {
+    // REALITY replaces TLS: the panel port must receive the raw ClientHello, so an HTTPS front (ep.tls) does not apply.
+    Object.assign(base, { tls: false, host: '', security: 'reality', sni: ib.settings.sni || (ib.settings.target || DEFAULT_REALITY.target).split(':')[0], pbk: ib.settings.realityPublicKey, sid: ib.settings.realityShortId, fingerprint: ep.fingerprint || 'chrome' });
+    if (ib.transport === 'raw') base.flow = 'xtls-rprx-vision';
+  }
+  return base;
 }
 
 const enc = encodeURIComponent;
@@ -148,10 +243,12 @@ function hostFmt(h: string) {
 export function shareLink(p: XrayParams): string {
   const host = hostFmt(p.address);
   if (p.protocol === 'vmess') {
-    const obj = {
-      v: '2', ps: p.remark, add: p.address, port: String(p.port), id: p.uuid, aid: '0', scy: 'auto', net: p.transport, type: 'none',
-      host: p.host, path: p.path, tls: p.tls ? 'tls' : '', sni: p.sni, fp: p.tls ? p.fingerprint : ''
+    const grpc = p.transport === 'grpc';
+    const obj: Record<string, string | undefined> = {
+      v: '2', ps: p.remark, add: p.address, port: String(p.port), id: p.uuid, aid: '0', scy: 'auto', net: p.transport,
+      type: grpc ? p.mode || 'gun' : 'none', host: p.host, path: grpc ? p.path.replace(/^\//, '') : p.path, tls: p.tls ? 'tls' : '', sni: p.sni, fp: p.tls ? p.fingerprint : ''
     };
+    if (p.transport === 'xhttp') obj.mode = p.mode || 'auto';
     return `vmess://${b64(JSON.stringify(obj))}`;
   }
   if (p.protocol === 'shadowsocks') {
@@ -160,13 +257,31 @@ export function shareLink(p: XrayParams): string {
   }
   const q = new URLSearchParams();
   if (p.protocol === 'vless') q.set('encryption', 'none');
-  q.set('type', p.transport);
-  q.set('path', p.path);
-  if (p.host) q.set('host', p.host);
-  q.set('security', p.tls ? 'tls' : 'none');
-  if (p.tls) {
+  if (p.flow) q.set('flow', p.flow);
+  q.set('type', p.transport === 'raw' ? 'tcp' : p.transport);
+  if (p.transport === 'grpc') {
+    q.set('serviceName', p.path.replace(/^\//, ''));
+    q.set('mode', p.mode || 'gun');
+  } else if (p.transport === 'raw') {
+    q.set('headerType', 'none');
+  } else {
+    q.set('path', p.path);
+    if (p.host) q.set('host', p.host);
+    if (p.transport === 'xhttp') q.set('mode', p.mode || 'auto');
+  }
+  if (p.security === 'reality') {
+    q.set('security', 'reality');
     q.set('sni', p.sni);
     q.set('fp', p.fingerprint);
+    q.set('pbk', p.pbk!);
+    q.set('sid', p.sid!);
+    q.set('spx', '/');
+  } else {
+    q.set('security', p.tls ? 'tls' : 'none');
+    if (p.tls) {
+      q.set('sni', p.sni);
+      q.set('fp', p.fingerprint);
+    }
   }
   const cred = p.protocol === 'vless' ? p.uuid! : enc(p.password!);
   return `${p.protocol}://${cred}@${host}:${p.port}?${q.toString()}#${enc(p.remark)}`;
@@ -177,11 +292,12 @@ export function parseShareLink(link: string): XrayParams {
   const s = link.trim();
   if (s.startsWith('vmess://')) {
     const o = JSON.parse(Buffer.from(s.slice(8), 'base64').toString('utf8'));
-    const net = o.net === 'httpupgrade' ? 'httpupgrade' : o.net === 'ws' ? 'ws' : null;
+    const net = (XRAY_TRANSPORTS as readonly string[]).includes(o.net) && o.net !== 'raw' ? (o.net as XrayTransport) : null;
     if (!net) throw new Error(`unsupported vmess transport: ${o.net}`);
     return {
-      protocol: 'vmess', transport: net, address: o.add, port: Number(o.port), uuid: o.id, path: o.path || '/', host: o.host || '',
-      tls: o.tls === 'tls', sni: o.sni || '', fingerprint: o.fp || 'chrome', remark: o.ps || ''
+      protocol: 'vmess', transport: net, address: o.add, port: Number(o.port), uuid: o.id, path: net === 'grpc' ? '/' + (o.path || '') : o.path || '/', host: o.host || '',
+      tls: o.tls === 'tls', sni: o.sni || '', fingerprint: o.fp || 'chrome', remark: o.ps || '',
+      ...(net === 'grpc' ? { mode: o.type === 'multi' ? 'multi' : 'gun' } : net === 'xhttp' ? { mode: o.mode || 'auto' } : {})
     };
   }
   const u = new URL(s);
@@ -203,34 +319,47 @@ export function parseShareLink(link: string): XrayParams {
     };
   }
   if (proto !== 'vless' && proto !== 'trojan') throw new Error(`unsupported link type: ${proto}`);
-  const type = u.searchParams.get('type') || 'tcp';
-  if (type !== 'ws' && type !== 'httpupgrade') throw new Error(`unsupported transport: ${type}`);
-  const tls = u.searchParams.get('security') === 'tls';
-  return {
-    protocol: proto, transport: type, address, port,
+  const q = u.searchParams;
+  const type = q.get('type') || 'tcp';
+  const transport: XrayTransport | null = type === 'tcp' || type === 'raw' ? 'raw' : (XRAY_TRANSPORTS as readonly string[]).includes(type) ? (type as XrayTransport) : null;
+  if (!transport) throw new Error(`unsupported transport: ${type}`);
+  const security = q.get('security') || 'none';
+  const reality = security === 'reality';
+  const out: XrayParams = {
+    protocol: proto, transport, address, port,
     uuid: proto === 'vless' ? decodeURIComponent(u.username) : undefined,
     password: proto === 'trojan' ? decodeURIComponent(u.username) : undefined,
-    path: u.searchParams.get('path') || '/', host: u.searchParams.get('host') || '', tls,
-    sni: u.searchParams.get('sni') || '', fingerprint: u.searchParams.get('fp') || 'chrome', remark
+    path: transport === 'grpc' ? '/' + (q.get('serviceName') || '') : q.get('path') || '/', host: q.get('host') || '', tls: security === 'tls',
+    sni: q.get('sni') || '', fingerprint: q.get('fp') || 'chrome', remark
   };
+  if (q.get('flow')) out.flow = q.get('flow')!;
+  if (transport === 'grpc') out.mode = q.get('mode') === 'multi' ? 'multi' : 'gun';
+  if (transport === 'xhttp') out.mode = q.get('mode') || 'auto';
+  if (reality) Object.assign(out, { security: 'reality', pbk: q.get('pbk') || '', sid: q.get('sid') || '' });
+  if (transport === 'raw' && !reality && security !== 'tls') throw new Error('plain TCP without TLS/REALITY is not offered by this panel');
+  return out;
 }
 
 /** Xray outbound object for the given parameters. */
 export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragment?: boolean } = {}): Record<string, unknown> {
-  const stream: Record<string, unknown> = { ...streamSettings(p.transport, p.path, p.host), security: p.tls ? 'tls' : 'none' };
-  if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: ['http/1.1'] };
+  const stream: Record<string, unknown> = { ...streamSettings(p.transport, p.path, p.host, p.mode), security: p.security === 'reality' ? 'reality' : p.tls ? 'tls' : 'none' };
+  if (p.security === 'reality') stream.realitySettings = { serverName: p.sni, fingerprint: p.fingerprint || 'chrome', password: p.pbk, shortId: p.sid, spiderX: '/' };
+  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.transport === 'grpc' || p.transport === 'xhttp' ? ['h2', 'http/1.1'] : ['http/1.1'] };
   if (opts.fragment) stream.sockopt = { dialerProxy: 'fragment' };
   let settings: Record<string, unknown>;
-  if (p.protocol === 'vless') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, encryption: 'none' }] }] };
+  if (p.protocol === 'vless') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, encryption: 'none', ...(p.flow ? { flow: p.flow } : {}) }] }] };
   else if (p.protocol === 'vmess') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, security: 'auto' }] }] };
   else if (p.protocol === 'trojan') settings = { servers: [{ address: p.address, port: p.port, password: p.password }] };
   else settings = { servers: [{ address: p.address, port: p.port, method: p.method, password: p.password }] };
   return { tag, protocol: p.protocol, settings, streamSettings: stream };
 }
 
+/** TLS fragmenting only applies when the first packet is a TLS ClientHello on a single connection (TLS / REALITY-Vision; XHTTP's own dialer does not pass through it — verified failing, so not offered). */
+export const fragmentable = (p: XrayParams) => (p.tls && p.transport !== 'xhttp') || (p.security === 'reality' && p.transport === 'raw');
+
 /** Complete Xray client config (v2rayN / Streisand "custom config", also used by the real connection tests). */
 export function xrayClientConfig(list: XrayParams[], opts: { socksPort?: number; httpPort?: number; fragment?: { packets: string; length: string; interval: string } | null } = {}): Record<string, unknown> {
-  const outbounds: Record<string, unknown>[] = list.map((p, i) => outboundFromParams(p, i === 0 ? 'proxy' : `proxy-${i}`, { fragment: !!opts.fragment && p.tls }));
+  const outbounds: Record<string, unknown>[] = list.map((p, i) => outboundFromParams(p, i === 0 ? 'proxy' : `proxy-${i}`, { fragment: !!opts.fragment && fragmentable(p) }));
   if (opts.fragment) outbounds.push({ tag: 'fragment', protocol: 'freedom', settings: { fragment: opts.fragment } });
   outbounds.push({ tag: 'direct', protocol: 'freedom' }, { tag: 'block', protocol: 'blackhole' });
   return {
@@ -247,5 +376,5 @@ export function xrayClientConfig(list: XrayParams[], opts: { socksPort?: number;
 }
 
 export function entryFromParams(p: XrayParams, inboundTag: string, ep: Endpoint): ConfigEntry {
-  return { protocol: p.protocol, transport: p.transport, inboundTag, remark: p.remark, link: shareLink(p), endpoint: ep, params: p as unknown as Record<string, any> };
+  return { protocol: p.protocol, transport: p.transport, variant: p.variant, inboundTag, remark: p.remark, link: shareLink(p), endpoint: ep, params: p as unknown as Record<string, any> };
 }

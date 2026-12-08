@@ -249,9 +249,10 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
         {tab === 'configs' && (
           <div className="space-y-2">
             {!cfgs.data ? <Loading /> : !cfgs.data.items.length ? <EmptyState title={L('کانفیگی نیست', 'No configs')} desc={L('وضعیت کاربر، پروتکل‌های مجاز و سرورها را بررسی کنید.', 'Check the user status, allowed protocols and servers.')} /> : cfgs.data.items.map((c: any, i: number) => (
-              <div key={i} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-2.5">
-                <Badge tone="accent">{c.protocol}</Badge>
-                <span className="ltr min-w-0 flex-1 truncate text-xs">{c.remark}</span>
+              <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl border border-line/70 bg-panel2/40 p-2.5">
+                <Badge tone="accent" className="uppercase">{c.protocol === 'shadowsocks' ? 'SS' : c.protocol}</Badge>
+                {c.variant && <Badge tone="blue">{c.variant}</Badge>}
+                <span className="ltr min-w-0 flex-1 truncate text-xs" title={c.remark}>{c.remark}</span>
                 <CopyButton text={c.link} />
                 <QrButton text={c.link} title={c.remark} />
                 {c.extra?.tme && <CopyButton text={c.extra.tme} label="t.me" />}

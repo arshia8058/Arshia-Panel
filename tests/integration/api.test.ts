@@ -254,3 +254,77 @@ describe('direct IP:port only (no Cloudflare tunnel)', () => {
     expect(row.server_id).toBeNull();
   });
 });
+
+describe('v1.1.0: inbound seeding, upgrade from v1.0.x, per-config exports, specs', () => {
+  it('fresh install seeds 13 inbounds (7 classic + gRPC×3 + XHTTP + REALITY-Vision + REALITY-XHTTP); upgrade from a 7-inbound v1.0.x DB adds only the 6 new ones, keeping paths', async () => {
+    const t2 = await makeApp();
+    const rows = () => t2.ctx.db.prepare('SELECT tag, path, settings FROM inbounds ORDER BY id').all() as any[];
+    expect(rows().map((r) => r.tag)).toEqual(['vless-ws', 'vless-httpupgrade', 'vmess-ws', 'vmess-httpupgrade', 'trojan-ws', 'trojan-httpupgrade', 'shadowsocks-ws', 'vless-grpc', 'vmess-grpc', 'trojan-grpc', 'vless-xhttp', 'vless-reality', 'vless-xhttp-reality']);
+    // the stored REALITY settings never contain the private key (it is encrypted in panel state)
+    expect(rows().some((r) => /privateKey/.test(r.settings))).toBe(false);
+    // simulate a v1.0.1 database: only the 7 classic inbounds and no seed marker
+    const dir = t2.dataDir;
+    t2.ctx.db.prepare("DELETE FROM inbounds WHERE tag NOT IN ('vless-ws','vless-httpupgrade','vmess-ws','vmess-httpupgrade','trojan-ws','trojan-httpupgrade','shadowsocks-ws')").run();
+    t2.ctx.settings.setState('inboundSeed', '');
+    const classic = rows();
+    await t2.close();
+    const t3 = await makeApp(dir);
+    const after = t3.ctx.db.prepare('SELECT tag, path FROM inbounds ORDER BY id').all() as any[];
+    expect(after.slice(0, 7)).toEqual(classic.map((r) => ({ tag: r.tag, path: r.path })));
+    expect(after).toHaveLength(13);
+    const prefix = classic[0].path.split('/')[1];
+    expect(after.find((r) => r.tag === 'vless-grpc').path).toBe(`/${prefix}.vless-grpc`);
+    expect(after.find((r) => r.tag === 'vless-xhttp').path).toBe(`/${prefix}/vless-xh`);
+    // a deleted inbound is not re-added on the next start
+    t3.ctx.db.prepare("DELETE FROM inbounds WHERE tag = 'trojan-grpc'").run();
+    await t3.close();
+    const t4 = await makeApp(dir);
+    expect((t4.ctx.db.prepare('SELECT COUNT(*) c FROM inbounds').get() as any).c).toBe(12);
+    await t4.close();
+  });
+
+  it('rejects inbound combinations the single port cannot serve', async () => {
+    expect((await call('POST', '/api/admin/inbounds', { protocol: 'vmess', transport: 'raw', path: '/abc/raw', security: 'reality' })).status).toBe(400);
+    expect((await call('POST', '/api/admin/inbounds', { protocol: 'vless', transport: 'raw', path: '/abc/raw2' })).status).toBe(400);
+    expect((await call('POST', '/api/admin/inbounds', { protocol: 'shadowsocks', transport: 'grpc', path: '/abc.ss' })).status).toBe(400);
+    expect((await call('POST', '/api/admin/inbounds', { protocol: 'vless', transport: 'grpc', path: '/a/b' })).status).toBe(400);
+  });
+
+  it('dashboard: real server specs and a config count equal to what users actually get', async () => {
+    const d = await call('GET', '/api/admin/dashboard');
+    expect(d.json.specs.cores).toBeGreaterThan(0);
+    expect(d.json.specs.memTotal).toBeGreaterThan(0);
+    expect(d.json.specs.node).toBe(process.version);
+    expect(typeof d.json.specs.os).toBe('string');
+    const users = (await call('GET', '/api/admin/users?pageSize=200')).json.items;
+    let n = 0;
+    for (const u of users) if (u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold') n += (await call('GET', `/api/admin/users/${u.id}/configs`)).json.items.length;
+    expect(d.json.configs).toBe(n);
+  });
+
+  it('per-config exports: ?i=N returns exactly one Xray config / sing-box profile; out of range is 404; page shows Xray/sing-box buttons', async () => {
+    const u = (await call('POST', '/api/admin/users', { username: 'exp1', quotaGb: 1, days: 3 })).json;
+    const sub = new URL((await call('GET', `/api/admin/users/${u.id}`)).json.subscription.urls[0].url).pathname;
+    const x = await t.app.inject({ url: `${sub}?format=xray&i=0` });
+    expect(Array.isArray(JSON.parse(x.body))).toBe(false);
+    expect(JSON.parse(x.body).outbounds[0].tag).toBe('proxy');
+    const sb = JSON.parse((await t.app.inject({ url: `${sub}?format=singbox&i=0` })).body);
+    expect(sb.outbounds.filter((o: any) => ['vless', 'vmess', 'trojan'].includes(o.type))).toHaveLength(1);
+    expect((await t.app.inject({ url: `${sub}?format=xray&i=999` })).statusCode).toBe(404);
+    const html = (await t.app.inject({ url: sub, headers: { 'user-agent': 'Mozilla/5.0 Chrome', accept: 'text/html' } })).body;
+    expect(html).toContain('?format=xray&amp;i=0');
+    expect(html).toContain('↗ sing-box');
+    const en = (await t.app.inject({ url: `${sub}?lang=en`, headers: { 'user-agent': 'Mozilla/5.0 Chrome', accept: 'text/html' } })).body;
+    expect(en).toContain('dir="ltr"');
+    expect(en).toContain('Copy all configs');
+  });
+
+  it('API JSON is brotli/gzip-compressed when the client accepts it', async () => {
+    const cookie = await login(t.app);
+    const r = await t.app.inject({ url: '/api/admin/dashboard', headers: { cookie, 'accept-encoding': 'br, gzip' } });
+    expect(r.headers['content-encoding']).toBe('br');
+    const plain = await t.app.inject({ url: '/api/admin/dashboard', headers: { cookie } });
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(JSON.parse(plain.body).version).toBeTruthy();
+  });
+});

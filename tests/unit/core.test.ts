@@ -171,3 +171,123 @@ describe('QR codes decode back to the config', () => {
     expect(jsQR(px, size, size)?.data).toBe(link);
   });
 });
+
+// ------------------------------------------------------------------ v1.1.0 transports
+import { clientVariants, newRealityKeys, fragmentable, rawPiped } from '../../src/adapters/xray/config.js';
+import { singboxOutbound, singboxSupports } from '../../src/adapters/singbox/format.js';
+import { clashSupports } from '../../src/modules/subscriptions/formats.js';
+import { clientHelloSni } from '../../src/services/gateway.js';
+import { entryFromParams } from '../../src/adapters/xray/config.js';
+import tls from 'node:tls';
+import net from 'node:net';
+
+const keys = newRealityKeys();
+const rib = (transport: 'raw' | 'xhttp', sni: string): InboundRow => ({ id: 9, tag: `vless-${transport}-reality`, protocol: 'vless', transport, path: '/x/xhr', enabled: true, settings: { security: 'reality', sni, target: `${sni}:443`, realityPublicKey: keys.publicKey, realityShortId: keys.shortId } });
+
+describe('v1.1.0 transports: gRPC, XHTTP, REALITY, WS 0-RTT', () => {
+  it('REALITY keys are 32-byte x25519 in base64url (Xray format) and the public key derives from the private one', () => {
+    expect(Buffer.from(keys.privateKey, 'base64url')).toHaveLength(32);
+    expect(Buffer.from(keys.publicKey, 'base64url')).toHaveLength(32);
+    const priv = crypto.createPrivateKey({ key: { kty: 'OKP', crv: 'X25519', d: keys.privateKey, x: keys.publicKey }, format: 'jwk' });
+    expect(crypto.createPublicKey(priv).export({ format: 'jwk' }).x).toBe(keys.publicKey);
+    expect(keys.shortId).toMatch(/^[0-9a-f]{8}$/);
+  });
+
+  it('variants: gRPC gun+multi for VLESS, gun for VMess/Trojan; XHTTP modes; WS + WS-0RTT; SS WS only', () => {
+    expect(clientVariants(ib('vless', 'grpc')).map((v) => v.label)).toEqual(['gRPC', 'gRPC-multi']);
+    expect(clientVariants(ib('trojan', 'grpc')).map((v) => v.mode)).toEqual(['gun']);
+    expect(clientVariants(ib('vless', 'xhttp')).map((v) => v.mode)).toEqual(['packet-up', 'stream-up']);
+    expect(clientVariants(rib('xhttp', 'a.example')).map((v) => v.mode)).toEqual(['stream-one', 'stream-up', 'packet-up']);
+    expect(clientVariants(rib('raw', 'a.example')).map((v) => v.label)).toEqual(['REALITY-Vision']);
+    expect(clientVariants(ib('vmess', 'ws')).map((v) => v.label)).toEqual(['WS', 'WS-0RTT']);
+    expect(clientVariants(ib('shadowsocks', 'ws'))).toHaveLength(1);
+  });
+
+  for (const v of clientVariants(ib('vless', 'grpc')).concat(clientVariants(ib('vless', 'xhttp')))) {
+    it(`vless ${v.label} round-trips through the share link`, () => {
+      const t = v.label.startsWith('gRPC') ? 'grpc' : 'xhttp';
+      const p = paramsFor(user, ib('vless', t), ep, 'r', v);
+      const link = shareLink(p);
+      const back = parseShareLink(link);
+      expect(back.transport).toBe(t);
+      expect(back.mode).toBe(v.mode);
+      expect(back.path).toBe('/x/vless');
+      if (t === 'grpc') expect(link).toContain('serviceName=x%2Fvless'.replace('%2F', '%2F'));
+    });
+  }
+
+  it('vmess gRPC uses net=grpc, type=gun|multi and the service name as path', () => {
+    const p = paramsFor(user, ib('vmess', 'grpc'), ep, 'r', { mode: 'gun', label: 'gRPC' });
+    const o = JSON.parse(Buffer.from(shareLink(p).slice(8), 'base64').toString());
+    expect([o.net, o.type, o.path]).toEqual(['grpc', 'gun', 'x/vmess']);
+    expect(parseShareLink(shareLink(p)).path).toBe('/x/vmess');
+  });
+
+  it('REALITY-Vision link carries pbk/sid/sni/flow, no TLS, and an HTTPS front does not leak in', () => {
+    const p = paramsFor(user, rib('raw', 'www.microsoft.com'), tlsEp, 'r');
+    const link = shareLink(p);
+    for (const s of ['security=reality', `pbk=${keys.publicKey}`, `sid=${keys.shortId}`, 'sni=www.microsoft.com', 'flow=xtls-rprx-vision', 'type=tcp']) expect(link).toContain(s);
+    const back = parseShareLink(link);
+    expect(back.security).toBe('reality');
+    expect(back.tls).toBe(false);
+    expect(back.flow).toBe('xtls-rprx-vision');
+    const ob = outboundOf(back);
+    expect(ob.streamSettings.realitySettings).toMatchObject({ serverName: 'www.microsoft.com', password: keys.publicKey, shortId: keys.shortId });
+    expect(fragmentable(back)).toBe(true);
+  });
+
+  it('REALITY-XHTTP uses the raw inbound path (no BASE_PATH) and is not fragmentable', () => {
+    const p = paramsFor(user, rib('xhttp', 'www.apple.com'), { ...ep, pathPrefix: '/panel' }, 'r', { mode: 'stream-one', label: 'x' });
+    expect(p.path).toBe('/x/xhr');
+    expect(fragmentable(p)).toBe(false);
+  });
+
+  it('WS 0-RTT adds ?ed=2048 and sing-box gets max_early_data', () => {
+    const p = paramsFor(user, ib('vless', 'ws'), ep, 'r', { mode: 'ed', label: 'WS-0RTT' });
+    expect(p.path).toBe('/x/vless?ed=2048');
+    const sb = singboxOutbound(entryFromParams(p, 't', ep), 't') as any;
+    expect(sb.transport).toMatchObject({ type: 'ws', path: '/x/vless', max_early_data: 2048, early_data_header_name: 'Sec-WebSocket-Protocol' });
+  });
+
+  it('sing-box / Clash skip XHTTP and gRPC-multi (no such form there), keep REALITY and gRPC gun', () => {
+    const e = (i: InboundRow, v?: any) => entryFromParams(paramsFor(user, i, ep, 'r', v), i.tag, ep);
+    expect(singboxSupports(e(ib('vless', 'xhttp')))).toBe(false);
+    expect(clashSupports(e(ib('vless', 'grpc'), { mode: 'multi', label: 'gRPC-multi' }))).toBe(false);
+    const sbr = singboxOutbound(e(rib('raw', 'a.example')), 't') as any;
+    expect(sbr.tls.reality).toEqual({ enabled: true, public_key: keys.publicKey, short_id: keys.shortId });
+    expect(sbr.flow).toBe('xtls-rprx-vision');
+    expect((singboxOutbound(e(ib('trojan', 'grpc')), 't') as any).transport).toEqual({ type: 'grpc', service_name: 'x/trojan' });
+    expect(clashProfile([e(rib('raw', 'a.example')), e(ib('vmess', 'grpc'))])).toMatch(/reality-opts:[\s\S]*grpc-service-name: "x\/vmess"/);
+  });
+
+  it('server config: REALITY/XHTTP inbounds accept PROXY protocol, cleartext XHTTP path includes BASE_PATH, REALITY needs keys', () => {
+    const inbounds = [{ ...ib('vless', 'xhttp'), internalPort: 1 }, { ...rib('raw', 'a.example'), internalPort: 2 }, { ...ib('vless', 'grpc'), internalPort: 3 }];
+    const probe = { uuid: crypto.randomUUID(), password: 'x' };
+    const cfg: any = buildServerConfig({ inbounds, users: [user], apiPort: 9, probe, reality: keys, basePath: '/panel' });
+    const xh = cfg.inbounds.find((i: any) => i.port === 1);
+    expect(xh.streamSettings).toMatchObject({ network: 'xhttp', xhttpSettings: { path: '/panel/x/vless' }, sockopt: { acceptProxyProtocol: true } });
+    const re = cfg.inbounds.find((i: any) => i.port === 2);
+    expect(re.streamSettings.realitySettings).toMatchObject({ target: 'a.example:443', serverNames: ['a.example'], privateKey: keys.privateKey });
+    expect(re.settings.clients.every((c: any) => c.flow === 'xtls-rprx-vision')).toBe(true);
+    expect(cfg.inbounds.find((i: any) => i.port === 3).streamSettings.grpcSettings.serviceName).toBe('x/vless');
+    const noKeys: any = buildServerConfig({ inbounds, users: [user], apiPort: 9, probe, reality: null });
+    expect(noKeys.inbounds.some((i: any) => i.port === 2)).toBe(false);
+    expect(rawPiped(rib('raw', 'a')) && rawPiped(ib('vless', 'xhttp')) && !rawPiped(ib('vless', 'ws'))).toBe(true);
+  });
+
+  it('gateway reads the SNI from a real TLS ClientHello', async () => {
+    const hello = await new Promise<Buffer>((resolve) => {
+      const srv = net.createServer((s) => s.once('data', (d) => { resolve(d); s.destroy(); srv.close(); }));
+      srv.listen(0, '127.0.0.1', () => {
+        const c = tls.connect({ host: '127.0.0.1', port: (srv.address() as net.AddressInfo).port, servername: 'www.Example.org', rejectUnauthorized: false });
+        c.on('error', () => undefined);
+      });
+    });
+    expect(clientHelloSni(hello)).toBe('www.example.org');
+    expect(clientHelloSni(Buffer.from('GET / HTTP/1.1\r\n'))).toBeNull();
+  });
+});
+
+function outboundOf(p: any) {
+  return xrayClientConfig([p]).outbounds && (xrayClientConfig([p]) as any).outbounds[0];
+}

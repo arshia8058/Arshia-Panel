@@ -20,8 +20,8 @@ export function Button({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: BtnVariant; size?: 'sm' | 'md'; loading?: boolean; icon?: string }) {
   const v = {
-    primary: 'bg-accent text-black dark:text-black hover:brightness-110 border-transparent shadow-sm shadow-accent/20',
-    secondary: 'bg-panel2 border-line text-fg hover:border-accent/60',
+    primary: 'bg-gradient-to-l from-accent to-emerald-400 text-black dark:text-black hover:brightness-110 border-transparent shadow-lg shadow-accent/25',
+    secondary: 'bg-panel2/80 border-line text-fg hover:border-accent/60',
     ghost: 'border-transparent text-muted hover:text-fg hover:bg-panel2',
     danger: 'bg-bad/10 border-bad/30 text-bad hover:bg-bad/20'
   }[variant];
@@ -29,7 +29,7 @@ export function Button({
     <button
       type="button"
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border font-medium transition active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50',
+        'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border font-medium transition active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50',
         size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-10 px-3.5 text-sm',
         v,
         className
@@ -65,8 +65,8 @@ export function Card({ title, action, children, className, bodyClass }: { title?
   return (
     <section className={cx('card min-w-0 animate-fadeIn', className)}>
       {(title || action) && (
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <h2 className="text-sm font-semibold">{title}</h2>
+        <div className="flex items-center justify-between gap-3 border-b border-line/60 px-4 py-3.5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold"><span className="h-3.5 w-1 rounded-full bg-accent shadow-[0_0_10px_rgb(var(--accent)/.7)]" aria-hidden />{title}</h2>
           {action}
         </div>
       )}
@@ -77,14 +77,19 @@ export function Card({ title, action, children, className, bodyClass }: { title?
 
 export function StatCard({ label, value, hint, tone = 'default', icon }: { label: string; value: ReactNode; hint?: ReactNode; tone?: 'default' | 'ok' | 'bad' | 'warn' | 'accent'; icon?: string }) {
   const toneCls = { default: 'text-fg', ok: 'text-ok', bad: 'text-bad', warn: 'text-warn', accent: 'text-accent' }[tone];
+  const bubble = { default: 'bg-panel2 text-muted', ok: 'bg-ok/15 text-ok', bad: 'bg-bad/15 text-bad', warn: 'bg-warn/15 text-warn', accent: 'bg-accent/15 text-accent' }[tone];
   return (
-    <div className="card animate-fadeIn p-4">
-      <div className="flex items-center justify-between text-xs text-muted">
-        <span>{label}</span>
-        {icon && <Icon name={icon} className="h-4 w-4 opacity-70" />}
+    <div className="card relative min-w-0 animate-fadeIn overflow-hidden p-4">
+      <div className="flex items-start justify-between gap-2">
+        <span className="text-xs leading-5 text-muted">{label}</span>
+        {icon && (
+          <span className={cx('grid h-8 w-8 shrink-0 place-items-center rounded-xl', bubble)}>
+            <Icon name={icon} className="h-4 w-4" />
+          </span>
+        )}
       </div>
-      <div className={cx('num mt-2 text-2xl font-bold', toneCls)}>{value}</div>
-      {hint && <div className="mt-1 text-xs text-muted">{hint}</div>}
+      <div className={cx('num mt-1.5 truncate text-[22px] font-bold leading-tight sm:text-2xl', toneCls)}>{value}</div>
+      {hint && <div className="mt-1 truncate text-[11.5px] text-muted">{hint}</div>}
     </div>
   );
 }
@@ -98,7 +103,7 @@ export function PageHeader({ eyebrow, title, desc, actions }: { eyebrow: string;
     <div className="mb-5 flex animate-fadeIn flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         <div className="ltr text-[10px] font-semibold uppercase tracking-[.2em] text-accent">{eyebrow}</div>
-        <h1 className="mt-1 text-xl font-bold sm:text-2xl">{title}</h1>
+        <h1 className="mt-1 text-[22px] font-extrabold tracking-tight sm:text-[28px]">{title}</h1>
         {desc && <p className="mt-1 max-w-2xl text-sm text-muted">{desc}</p>}
         {extra && <div className="mt-3">{extra}</div>}
       </div>

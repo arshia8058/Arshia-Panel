@@ -15,7 +15,17 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 800,
-    modulePreload: { polyfill: false }
+    modulePreload: { polyfill: false },
+    rollupOptions: {
+      output: {
+        // stable vendor chunks: cached across panel updates and never re-downloaded with page code
+        manualChunks(id) {
+          if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react';
+          if (/node_modules[\\/](recharts|d3-|victory-vendor|lodash|react-smooth|recharts-scale|decimal\.js-light|eventemitter3|tiny-invariant|clsx|fast-equals|react-is|prop-types)/.test(id)) return 'charts';
+          return undefined;
+        }
+      }
+    }
   },
   server: {
     proxy: { '/api': 'http://127.0.0.1:3000', '/v1': 'http://127.0.0.1:3000' }

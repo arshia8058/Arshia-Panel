@@ -22,8 +22,15 @@ export function detectFormat(ua: string, accept: string, explicit?: string): Sub
 
 const yq = (s: string | number | boolean) => (typeof s === 'string' ? JSON.stringify(s) : String(s));
 
+/** Clash Meta (mihomo) form: no XHTTP and no gRPC "multi" mode there, so those configs are left out of Clash profiles. */
+export function clashSupports(e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
+  if (e.protocol === 'mtproto') return false;
+  const p = e.params as XrayParams;
+  return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
+}
+
 function clashProxy(e: ConfigEntry, name: string): string | null {
-  if (e.protocol === 'mtproto') return null;
+  if (!clashSupports(e)) return null;
   const p = e.params as XrayParams;
   const L: string[] = [`  - name: ${yq(name)}`, `    server: ${yq(p.address)}`, `    port: ${p.port}`, '    udp: true'];
   if (p.protocol === 'shadowsocks') {
@@ -35,11 +42,23 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
   if (p.protocol === 'vless') L.push('    type: vless', `    uuid: ${yq(p.uuid!)}`);
   else if (p.protocol === 'vmess') L.push('    type: vmess', `    uuid: ${yq(p.uuid!)}`, '    alterId: 0', '    cipher: auto');
   else L.push('    type: trojan', `    password: ${yq(p.password!)}`);
-  L.push('    network: ws', `    tls: ${p.tls}`);
+  if (p.security === 'reality') {
+    L.push('    network: tcp', '    tls: true', `    servername: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`, '    reality-opts:', `      public-key: ${yq(p.pbk!)}`, `      short-id: ${yq(p.sid!)}`);
+    if (p.flow) L.push(`    flow: ${p.flow}`);
+    return L.join('\n');
+  }
+  L.push(`    network: ${p.transport === 'grpc' ? 'grpc' : 'ws'}`, `    tls: ${p.tls}`);
   if (p.tls) L.push(`    servername: ${yq(p.sni)}`, `    sni: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`);
   if (p.protocol === 'trojan' && !p.tls) L.push('    skip-cert-verify: false');
-  L.push('    ws-opts:', `      path: ${yq(p.path)}`);
+  if (p.transport === 'grpc') {
+    L.push('    grpc-opts:', `      grpc-service-name: ${yq(p.path.replace(/^\//, ''))}`);
+    return L.join('\n');
+  }
+  const [wsPath, wsQuery] = p.path.split('?');
+  const ed = Number(new URLSearchParams(wsQuery || '').get('ed') || 0);
+  L.push('    ws-opts:', `      path: ${yq(wsPath)}`);
   if (p.host) L.push('      headers:', `        Host: ${yq(p.host)}`);
+  if (ed) L.push(`      max-early-data: ${ed}`, '      early-data-header-name: Sec-WebSocket-Protocol');
   if (p.transport === 'httpupgrade') L.push('      v2ray-http-upgrade: true');
   return L.join('\n');
 }
@@ -87,7 +106,7 @@ export function clashProfile(entries: ConfigEntry[]): string {
   ].join('\n');
 }
 
-export function render(format: SubFormat, entries: ConfigEntry[], opts: { fragment: { packets: string; length: string; interval: string } }): { body: string; type: string; ext: string } {
+export function render(format: SubFormat, entries: ConfigEntry[], opts: { fragment: { packets: string; length: string; interval: string }; single?: boolean }): { body: string; type: string; ext: string } {
   const links = entries.map((e) => e.link);
   switch (format) {
     case 'plain':
@@ -101,7 +120,7 @@ export function render(format: SubFormat, entries: ConfigEntry[], opts: { fragme
       const xs = entries.filter((e) => e.protocol !== 'mtproto').map((e) => e.params as XrayParams);
       // v2rayN / Streisand accept an array of complete configs ("custom config" subscription)
       const arr = xs.map((p) => xrayClientConfig([p], { fragment: format === 'fragment' ? opts.fragment : null }));
-      return { body: JSON.stringify(arr, null, 2), type: 'application/json; charset=utf-8', ext: 'json' };
+      return { body: JSON.stringify(opts.single ? arr[0] ?? {} : arr, null, 2), type: 'application/json; charset=utf-8', ext: 'json' };
     }
     default:
       return { body: Buffer.from(links.join('\n'), 'utf8').toString('base64'), type: 'text/plain; charset=utf-8', ext: 'txt' };

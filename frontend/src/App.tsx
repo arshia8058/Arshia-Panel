@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { get, post, onUnauthorized } from './lib/api';
 import { useHashRoute } from './lib/hooks';
 import { Layout, NAV } from './components/Layout';
@@ -6,17 +6,19 @@ import { ConfirmProvider, Loading, ToastProvider } from './components/ui';
 import { L } from './lib/i18n';
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
-import { UsersPage } from './pages/Users';
-import { ConfigurationsPage } from './pages/Configurations';
-import { SubscriptionsPage } from './pages/Subscriptions';
-import { ProtocolsPage } from './pages/Protocols';
-import { MtprotoPage } from './pages/Mtproto';
-import { ServersPage } from './pages/Servers';
-import { AnalyticsPage } from './pages/Analytics';
-import { LogsPage } from './pages/Logs';
-import { BotPage } from './pages/Bot';
-import { SettingsPage } from './pages/Settings';
-import { HealthPage } from './pages/Health';
+
+// Every page except the dashboard is its own chunk, fetched when first opened (first load ships only what it shows).
+const UsersPage = lazy(() => import('./pages/Users').then((m) => ({ default: m.UsersPage })));
+const ConfigurationsPage = lazy(() => import('./pages/Configurations').then((m) => ({ default: m.ConfigurationsPage })));
+const SubscriptionsPage = lazy(() => import('./pages/Subscriptions').then((m) => ({ default: m.SubscriptionsPage })));
+const ProtocolsPage = lazy(() => import('./pages/Protocols').then((m) => ({ default: m.ProtocolsPage })));
+const MtprotoPage = lazy(() => import('./pages/Mtproto').then((m) => ({ default: m.MtprotoPage })));
+const ServersPage = lazy(() => import('./pages/Servers').then((m) => ({ default: m.ServersPage })));
+const AnalyticsPage = lazy(() => import('./pages/Analytics').then((m) => ({ default: m.AnalyticsPage })));
+const LogsPage = lazy(() => import('./pages/Logs').then((m) => ({ default: m.LogsPage })));
+const BotPage = lazy(() => import('./pages/Bot').then((m) => ({ default: m.BotPage })));
+const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
+const HealthPage = lazy(() => import('./pages/Health').then((m) => ({ default: m.HealthPage })));
 
 export interface AuthStatus {
   setupRequired: boolean;
@@ -88,7 +90,9 @@ export function App() {
               }
             }}
           >
-            <Page route={route} navigate={navigate} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
+            <Suspense fallback={<Loading />}>
+              <Page route={route} navigate={navigate} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
+            </Suspense>
           </Layout>
         )}
       </ConfirmProvider>

@@ -113,7 +113,7 @@ function linkToOutbound(link) {
   // minimal independent parser (does not reuse the panel's code on purpose)
   if (link.startsWith('vmess://')) {
     const o = JSON.parse(Buffer.from(link.slice(8), 'base64').toString());
-    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, tls: o.tls === 'tls', sni: o.sni, settings: (a, p) => ({ vnext: [{ address: a, port: p, users: [{ id: o.id, security: 'auto' }] }] }) };
+    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, mode: o.net === 'grpc' ? o.type : o.mode, tls: o.tls === 'tls', sni: o.sni, settings: (a, p) => ({ vnext: [{ address: a, port: p, users: [{ id: o.id, security: 'auto' }] }] }) };
   }
   const u = new URL(link);
   const proto = u.protocol.slice(0, -1);
@@ -124,10 +124,26 @@ function linkToOutbound(link) {
   }
   const q = u.searchParams;
   const cred = decodeURIComponent(u.username);
+  const flow = q.get('flow');
   return {
-    protocol: proto, addr: u.hostname, port: +u.port, net: q.get('type'), path: q.get('path'), host: q.get('host'), tls: q.get('security') === 'tls', sni: q.get('sni'),
-    settings: (a, p) => (proto === 'vless' ? { vnext: [{ address: a, port: p, users: [{ id: cred, encryption: 'none' }] }] } : { servers: [{ address: a, port: p, password: cred }] })
+    protocol: proto, addr: u.hostname, port: +u.port, net: q.get('type'), path: q.get('type') === 'grpc' ? q.get('serviceName') : q.get('path'), host: q.get('host'), mode: q.get('mode'),
+    tls: q.get('security') === 'tls', reality: q.get('security') === 'reality' ? { serverName: q.get('sni'), fingerprint: q.get('fp') || 'chrome', password: q.get('pbk'), shortId: q.get('sid'), spiderX: q.get('spx') || '/' } : null, sni: q.get('sni'),
+    settings: (a, p) => (proto === 'vless' ? { vnext: [{ address: a, port: p, users: [{ id: cred, encryption: 'none', ...(flow ? { flow } : {}) }] }] } : { servers: [{ address: a, port: p, password: cred }] })
   };
+}
+
+function streamOf(o) {
+  const h = o.host || undefined;
+  let ss;
+  if (o.net === 'ws') ss = { network: 'ws', wsSettings: { path: o.path, host: h } };
+  else if (o.net === 'httpupgrade') ss = { network: 'httpupgrade', httpupgradeSettings: { path: o.path, host: h } };
+  else if (o.net === 'grpc') ss = { network: 'grpc', grpcSettings: { serviceName: o.path, multiMode: o.mode === 'multi' } };
+  else if (o.net === 'xhttp') ss = { network: 'xhttp', xhttpSettings: { path: o.path, host: h, mode: o.mode || 'auto' } };
+  else if (o.net === 'tcp' || o.net === 'raw') ss = { network: 'raw' };
+  else throw new Error(`unknown transport ${o.net}`);
+  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host } });
+  if (o.reality) Object.assign(ss, { security: 'reality', realitySettings: o.reality });
+  return ss;
 }
 
 async function runClient(link) {
@@ -135,13 +151,12 @@ async function runClient(link) {
   const addr = connectHost || o.addr;
   const port = connectPort || o.port;
   const socks = await freePort();
-  const ss = o.net === 'ws' ? { network: 'ws', wsSettings: { path: o.path, host: o.host || undefined } } : { network: 'httpupgrade', httpupgradeSettings: { path: o.path, host: o.host || undefined } };
-  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host } });
-  const cfg = { log: { loglevel: 'warning' }, inbounds: [{ listen: '127.0.0.1', port: socks, protocol: 'socks', settings: { udp: false } }], outbounds: [{ protocol: o.protocol, settings: o.settings(addr, port), streamSettings: ss }] };
+  const cfg = { log: { loglevel: 'warning' }, inbounds: [{ listen: '127.0.0.1', port: socks, protocol: 'socks', settings: { udp: false } }], outbounds: [{ protocol: o.protocol, settings: o.settings(addr, port), streamSettings: streamOf(o) }] };
   const f = path.join(tmp, `c-${socks}.json`);
   fs.writeFileSync(f, JSON.stringify(cfg));
   const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore' });
   for (let i = 0; i < 40; i++) { if (await new Promise((r) => { const s = net.connect(socks, '127.0.0.1', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); })) break; await sleep(150); }
+  await sleep(300);
   return { p, socks, o };
 }
 
@@ -156,6 +171,7 @@ function curlVia(socks, url = target) {
 }
 
 const xrayLinks = links.filter((l) => !l.startsWith('tg://'));
+const variants = [];
 for (const link of xrayLinks) {
   const name = decodeURIComponent(link.startsWith('vmess://') ? JSON.parse(Buffer.from(link.slice(8), 'base64').toString()).ps : new URL(link).hash.slice(1));
   const { p, socks } = await runClient(link);
@@ -163,8 +179,11 @@ for (const link of xrayLinks) {
   // a bigger download to produce measurable traffic
   const big = curlVia(socks, args['big-url'] || 'http://speed.cloudflare.com/__down?bytes=2000000');
   p.kill('SIGKILL');
-  record(`real traffic via ${name}`, r.ok, `HTTP ${r.code} in ${r.time}s; 2 MB download HTTP ${big.code} (${big.size} bytes)`);
+  const okBig = big.ok && big.size >= 1_900_000;
+  record(`real traffic via ${name}`, r.ok && okBig, `HTTP ${r.code} in ${r.time}s; 2 MB download HTTP ${big.code} (${big.size} bytes)`);
+  variants.push({ name, ok: r.ok && okBig });
 }
+record(`subscription carries ≥ 12 Xray configs, all passing real traffic`, xrayLinks.length >= 12 && variants.every((v) => v.ok), `${variants.filter((v) => v.ok).length}/${xrayLinks.length}`);
 
 const tg = links.find((l) => l.startsWith('tg://'));
 if (tg) {
@@ -185,45 +204,63 @@ record('traffic accounted to the user (Xray stats + MTProto counters)', after.us
 const traffic = await api('GET', `/api/admin/users/${user.id}/traffic`);
 record('per-day traffic series populated', traffic.days.length > 0 && traffic.days[0].down > 0, JSON.stringify(traffic.days.slice(-1)));
 
-// Xray JSON (v2rayN custom config) format: run the first generated config with a real Xray client
-{
-  const arr = await (await fetch(`${localSub}?format=xray`)).json();
-  const cfg = arr[0];
+// Per-config exports (the "Xray", "Fragment" and "sing-box" buttons of the subscription page): every one is run with a real client
+async function runXrayJson(cfg) {
   const socks = await freePort();
   cfg.inbounds = [{ listen: '127.0.0.1', port: socks, protocol: 'socks' }];
   if (connectHost) for (const ob of cfg.outbounds) for (const v of [...(ob.settings?.vnext || []), ...(ob.settings?.servers || [])]) { v.address = connectHost; if (connectPort) v.port = connectPort; }
-  const f = path.join(tmp, 'xjson.json');
+  const f = path.join(tmp, `xjson-${socks}.json`);
   fs.writeFileSync(f, JSON.stringify(cfg));
   const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore' });
   await sleep(1500);
   const r = curlVia(socks);
   p.kill('SIGKILL');
-  record('format=xray: generated full client config works with a real Xray client', r.ok, `HTTP ${r.code}`);
+  return r;
+}
+{
+  const all = await (await fetch(`${localSub}?format=xray`)).json();
+  record('format=xray: one full client config per Xray link', Array.isArray(all) && all.length === xrayLinks.length, `${all.length} configs`);
+  let ok = 0, frag = 0, fragOk = 0;
+  for (let i = 0; i < xrayLinks.length; i++) {
+    const one = await (await fetch(`${localSub}?format=xray&i=${i}`)).json();
+    const r = await runXrayJson(one);
+    if (r.ok) ok++; else console.log(`  xray json #${i} (${one.remarks}) failed: HTTP ${r.code}`);
+    if (/security=reality/.test(xrayLinks[i]) && /type=tcp/.test(xrayLinks[i])) {
+      frag++;
+      const fr = await runXrayJson(await (await fetch(`${localSub}?format=fragment&i=${i}`)).json());
+      if (fr.ok) fragOk++; else console.log(`  fragment #${i} failed: HTTP ${fr.code}`);
+    }
+  }
+  record('format=xray&i=N: every per-config Xray JSON passes real traffic', ok === xrayLinks.length, `${ok}/${xrayLinks.length}`);
+  record('format=fragment&i=N: every TLS-Fragment export (REALITY-Vision links) passes real traffic', frag > 0 && fragOk === frag, `${fragOk}/${frag}`);
 }
 
 if (args.singbox) {
-  const prof = await (await fetch(`${localSub}?format=singbox`)).json();
-  const mixed = await freePort();
-  prof.inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: mixed }];
-  prof.route.auto_detect_interface = false;
-  prof.dns = { servers: [{ tag: 'local', type: 'local' }], final: 'local' };
-  prof.route.default_domain_resolver = 'local';
-  // pick a non-shadowsocks outbound (v2ray-plugin is an external SIP003 binary for sing-box)
-  const first = prof.outbounds.find((o) => ['vless', 'vmess', 'trojan'].includes(o.type));
-  if (connectHost) for (const o of prof.outbounds) if (o.server) { o.server = connectHost; if (connectPort) o.server_port = connectPort; }
-  prof.outbounds = prof.outbounds.filter((o) => o.type !== 'shadowsocks').map((o) => (o.outbounds ? { ...o, outbounds: o.outbounds.filter((t) => prof.outbounds.some((x) => x.tag === t && x.type !== 'shadowsocks') || t === 'Auto Select') } : o));
-  prof.outbounds.find((o) => o.tag === 'Select').default = first.tag;
-  const f = path.join(tmp, 'sb.json');
-  fs.writeFileSync(f, JSON.stringify(prof));
-  let check = 'ok';
-  try { execFileSync(args.singbox, ['check', '-c', f], { encoding: 'utf8', stdio: 'pipe' }); } catch (e) { check = (e.stderr || e.message).toString().slice(0, 300); }
-  record('format=singbox: profile passes `sing-box check`', check === 'ok', check);
-  const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore' });
-  await sleep(2500);
-  let r;
-  try { r = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '20', '-x', `socks5h://127.0.0.1:${mixed}`, target], { encoding: 'utf8' }); } catch (e) { r = 'ERR ' + e.message.split('\n')[0]; }
-  p.kill('SIGKILL');
-  record(`format=singbox: real sing-box client passes traffic (outbound "${first.tag}")`, r === '204' || r === '200', `HTTP ${r}`);
+  let tested = 0, passed = 0, checkFail = '';
+  for (let i = 0; i < xrayLinks.length; i++) {
+    const prof = await (await fetch(`${localSub}?format=singbox&i=${i}`)).json();
+    const first = prof.outbounds.find((o) => ['vless', 'vmess', 'trojan'].includes(o.type));
+    if (!first) continue; // shadowsocks needs the external v2ray-plugin; XHTTP / gRPC-multi have no sing-box form
+    tested++;
+    const mixed = await freePort();
+    prof.inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: mixed }];
+    prof.route.auto_detect_interface = false;
+    prof.dns = { servers: [{ tag: 'local', type: 'local' }], final: 'local' };
+    prof.route.default_domain_resolver = 'local';
+    if (connectHost) for (const o of prof.outbounds) if (o.server) { o.server = connectHost; if (connectPort) o.server_port = connectPort; }
+    prof.outbounds.find((o) => o.tag === 'Select').default = first.tag;
+    const f = path.join(tmp, `sb-${i}.json`);
+    fs.writeFileSync(f, JSON.stringify(prof));
+    try { execFileSync(args.singbox, ['check', '-c', f], { encoding: 'utf8', stdio: 'pipe' }); } catch (e) { checkFail ||= `${first.tag}: ${(e.stderr || e.message).toString().slice(0, 200)}`; continue; }
+    const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore' });
+    await sleep(2500);
+    let r;
+    try { r = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '20', '-x', `socks5h://127.0.0.1:${mixed}`, target], { encoding: 'utf8' }); } catch (e) { r = 'ERR'; }
+    p.kill('SIGKILL');
+    if (r === '204' || r === '200') passed++; else console.log(`  sing-box "${first.tag}" failed: HTTP ${r}`);
+  }
+  record('format=singbox&i=N: every sing-box export passes `sing-box check`', !checkFail && tested > 0, checkFail || `${tested} profiles`);
+  record('format=singbox&i=N: real sing-box client passes traffic for every sing-box-capable config', tested > 0 && passed === tested, `${passed}/${tested}`);
 }
 
 // enforcement: suspend → links must stop working; reactivate → work again; expiry → stop

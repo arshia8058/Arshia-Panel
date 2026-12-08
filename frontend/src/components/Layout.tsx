@@ -81,7 +81,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
                 key={n.id}
                 title={n.label}
                 onClick={() => go(n.id)}
-                className={cx('relative flex items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] transition', p.route === n.id ? 'bg-accent/10 font-semibold text-accent' : 'text-muted hover:bg-panel2 hover:text-fg')}
+                className={cx('relative flex items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] transition', p.route === n.id ? 'bg-gradient-to-l from-accent/15 to-transparent font-semibold text-accent' : 'text-muted hover:bg-panel2 hover:text-fg')}
               >
                 {p.route === n.id && <span className={cx('absolute inset-y-1.5 w-[3px] rounded-full bg-accent', isFa ? 'right-0' : 'left-0')} aria-hidden />}
                 <Icon name={n.icon} className="h-[18px] w-[18px] shrink-0" />
@@ -115,7 +115,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
   );
   return (
     <div className="flex min-h-screen">
-      <aside className={cx('sticky top-0 hidden h-screen shrink-0 flex-col border-line bg-side lg:flex', isFa ? 'border-l' : 'border-r', collapsed ? 'w-[76px]' : 'w-64')}>
+      <aside className={cx('sticky top-0 hidden h-screen shrink-0 flex-col border-line/60 bg-side/70 backdrop-blur-xl lg:flex', isFa ? 'border-l' : 'border-r', collapsed ? 'w-[76px]' : 'w-64')}>
         <div className="flex items-center justify-between px-4 py-4">
           <Logo version={p.version} collapsed={collapsed} />
           {!collapsed && <IconButton icon="chevron" label={L('جمع کردن', 'Collapse')} onClick={() => setCollapsed(true)} />}
@@ -131,7 +131,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
       {open && (
         <div className="fixed inset-0 z-50 lg:hidden" onClick={() => setOpen(false)}>
           <div className="absolute inset-0 bg-black/60" />
-          <aside className={cx('absolute inset-y-0 flex w-72 flex-col bg-side animate-fadeIn', isFa ? 'right-0' : 'left-0')} onClick={(e) => e.stopPropagation()}>
+          <aside className={cx('absolute inset-y-0 flex w-72 flex-col bg-side/95 backdrop-blur-xl animate-fadeIn', isFa ? 'right-0' : 'left-0')} onClick={(e) => e.stopPropagation()}>
             <div className="px-4 py-4">
               <Logo version={p.version} />
             </div>
@@ -141,23 +141,23 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
         </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-line bg-bg/85 px-4 py-3 backdrop-blur lg:hidden">
+        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-line/60 bg-bg/70 px-4 py-3 backdrop-blur-xl lg:hidden">
           <IconButton icon="menu" label="menu" onClick={() => setOpen(true)} />
           <Logo version={p.version} />
         </header>
         {!p.online && <div className="bg-bad/15 px-4 py-2 text-center text-xs text-bad">{L('ارتباط با سرور قطع است؛ اطلاعات قبلی نمایش داده می‌شود.', 'Connection lost — showing the last loaded data.')}</div>}
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10 animate-fadeIn">{p.children}</main>
-        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-side/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+        <nav className="fixed inset-x-3 bottom-3 z-30 grid grid-cols-5 rounded-2xl border border-line/70 bg-side/80 pb-[env(safe-area-inset-bottom)] shadow-2xl shadow-black/40 backdrop-blur-xl lg:hidden">
           {MOBILE_NAV.map((id) => {
             const n = NAV.find((x) => x.id === id)!;
             return (
-              <button key={id} onClick={() => go(id)} className={cx('flex flex-col items-center gap-0.5 py-2 text-[10.5px]', p.route === id ? 'text-accent' : 'text-muted')}>
+              <button key={id} onClick={() => go(id)} className={cx('flex flex-col items-center gap-0.5 whitespace-nowrap py-2.5 text-[10.5px]', p.route === id ? 'text-accent drop-shadow-[0_0_6px_rgb(var(--accent)/.6)]' : 'text-muted')}>
                 <Icon name={n.icon} className="h-5 w-5" />
                 {n.label}
               </button>
             );
           })}
-          <button onClick={() => setOpen(true)} className="flex flex-col items-center gap-0.5 py-2 text-[10.5px] text-muted">
+          <button onClick={() => setOpen(true)} className="flex flex-col items-center gap-0.5 whitespace-nowrap py-2.5 text-[10.5px] text-muted">
             <Icon name="dots" className="h-5 w-5" />
             {L('بیشتر', 'More')}
           </button>

@@ -1,21 +1,42 @@
 import type { ConfigEntry } from '../types.js';
 import type { XrayParams } from '../xray/config.js';
 
-/** sing-box outbound for one Xray-family config (sing-box ≥ 1.11 schema). MTProto is not a sing-box protocol. */
-export function singboxOutbound(e: ConfigEntry, tag: string): Record<string, unknown> | null {
-  if (e.protocol === 'mtproto') return null;
+/** Whether sing-box can express this config: sing-box has no XHTTP transport and no gRPC "multi" mode. */
+export function singboxSupports(e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
+  if (e.protocol === 'mtproto') return false;
   const p = e.params as XrayParams;
-  const tls = p.tls ? { tls: { enabled: true, server_name: p.sni || p.host || p.address, utls: { enabled: true, fingerprint: p.fingerprint || 'chrome' } } } : {};
+  return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
+}
+
+/** sing-box outbound for one Xray-family config (sing-box ≥ 1.11 schema). MTProto / XHTTP / gRPC-multi have no sing-box form. */
+export function singboxOutbound(e: ConfigEntry, tag: string): Record<string, unknown> | null {
+  if (!singboxSupports(e)) return null;
+  const p = e.params as XrayParams;
+  const utls = { enabled: true, fingerprint: p.fingerprint || 'chrome' };
+  const tls =
+    p.security === 'reality'
+      ? { tls: { enabled: true, server_name: p.sni, utls, reality: { enabled: true, public_key: p.pbk, short_id: p.sid } } }
+      : p.tls
+        ? { tls: { enabled: true, server_name: p.sni || p.host || p.address, utls } }
+        : {};
   if (p.protocol === 'shadowsocks') {
     const opts = ['mode=websocket', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
     return { type: 'shadowsocks', tag, server: p.address, server_port: p.port, method: p.method, password: p.password, plugin: 'v2ray-plugin', plugin_opts: opts };
   }
   const transport =
     p.transport === 'ws'
-      ? { type: 'ws', path: p.path, ...(p.host ? { headers: { Host: p.host } } : {}) }
-      : { type: 'httpupgrade', path: p.path, ...(p.host ? { host: p.host } : {}) };
-  const base = { tag, server: p.address, server_port: p.port, transport, ...tls };
-  if (p.protocol === 'vless') return { type: 'vless', ...base, uuid: p.uuid };
+      ? (() => {
+          const [path, q] = p.path.split('?');
+          const ed = Number(new URLSearchParams(q || '').get('ed') || 0);
+          return { type: 'ws', path, ...(p.host ? { headers: { Host: p.host } } : {}), ...(ed ? { max_early_data: ed, early_data_header_name: 'Sec-WebSocket-Protocol' } : {}) };
+        })()
+      : p.transport === 'grpc'
+        ? { type: 'grpc', service_name: p.path.replace(/^\//, '') }
+        : p.transport === 'raw'
+          ? null
+          : { type: 'httpupgrade', path: p.path, ...(p.host ? { host: p.host } : {}) };
+  const base = { tag, server: p.address, server_port: p.port, ...(transport ? { transport } : {}), ...tls };
+  if (p.protocol === 'vless') return { type: 'vless', ...base, uuid: p.uuid, ...(p.flow ? { flow: p.flow } : {}) };
   if (p.protocol === 'vmess') return { type: 'vmess', ...base, uuid: p.uuid, security: 'auto', alter_id: 0 };
   return { type: 'trojan', ...base, password: p.password };
 }

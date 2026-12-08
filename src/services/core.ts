@@ -16,7 +16,7 @@ import { MtprotoAdapter } from '../adapters/mtproto/service.js';
 import { mtprotoProbe } from '../adapters/mtproto/client.js';
 import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
-import { DEFAULT_SS_METHOD, parseEmail, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
+import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
 import type { Gateway } from './gateway.js';
@@ -49,15 +49,39 @@ export interface TestResult {
   detail?: string;
 }
 
-const DEFAULT_INBOUNDS: Array<{ protocol: InboundRow['protocol']; transport: InboundRow['transport'] }> = [
-  { protocol: 'vless', transport: 'ws' },
-  { protocol: 'vless', transport: 'httpupgrade' },
-  { protocol: 'vmess', transport: 'ws' },
-  { protocol: 'vmess', transport: 'httpupgrade' },
-  { protocol: 'trojan', transport: 'ws' },
-  { protocol: 'trojan', transport: 'httpupgrade' },
-  { protocol: 'shadowsocks', transport: 'ws' }
+/** Arm Ltd. CPU part numbers (MIDR) → core name, for hosts whose /proc/cpuinfo has no model name (most ARM servers). */
+const ARM_PARTS: Record<string, string> = {
+  '0xd03': 'Cortex-A53', '0xd04': 'Cortex-A35', '0xd05': 'Cortex-A55', '0xd07': 'Cortex-A57', '0xd08': 'Cortex-A72', '0xd09': 'Cortex-A73', '0xd0a': 'Cortex-A75',
+  '0xd0b': 'Cortex-A76', '0xd0c': 'Neoverse-N1', '0xd0d': 'Cortex-A77', '0xd40': 'Neoverse-V1', '0xd41': 'Cortex-A78', '0xd44': 'Cortex-X1', '0xd46': 'Cortex-A510',
+  '0xd47': 'Cortex-A710', '0xd48': 'Cortex-X2', '0xd49': 'Neoverse-N2', '0xd4f': 'Neoverse-V2', '0xd80': 'Cortex-A520', '0xd81': 'Cortex-A720', '0xd84': 'Neoverse-V3', '0xd8e': 'Neoverse-N3'
+};
+
+interface DefaultInbound {
+  tag: string;
+  protocol: InboundRow['protocol'];
+  transport: InboundRow['transport'];
+  /** path suffix after the random prefix ('/x' style); gRPC service names are '<prefix>.<suffix>' */
+  suffix: string;
+  settings?: InboundSettings;
+}
+const DEFAULT_INBOUNDS: DefaultInbound[] = [
+  { tag: 'vless-ws', protocol: 'vless', transport: 'ws', suffix: 'vless-ws' },
+  { tag: 'vless-httpupgrade', protocol: 'vless', transport: 'httpupgrade', suffix: 'vless-hu' },
+  { tag: 'vmess-ws', protocol: 'vmess', transport: 'ws', suffix: 'vmess-ws' },
+  { tag: 'vmess-httpupgrade', protocol: 'vmess', transport: 'httpupgrade', suffix: 'vmess-hu' },
+  { tag: 'trojan-ws', protocol: 'trojan', transport: 'ws', suffix: 'trojan-ws' },
+  { tag: 'trojan-httpupgrade', protocol: 'trojan', transport: 'httpupgrade', suffix: 'trojan-hu' },
+  { tag: 'shadowsocks-ws', protocol: 'shadowsocks', transport: 'ws', suffix: 'ss-ws', settings: { method: DEFAULT_SS_METHOD } },
+  // v1.1.0
+  { tag: 'vless-grpc', protocol: 'vless', transport: 'grpc', suffix: 'vless-grpc' },
+  { tag: 'vmess-grpc', protocol: 'vmess', transport: 'grpc', suffix: 'vmess-grpc' },
+  { tag: 'trojan-grpc', protocol: 'trojan', transport: 'grpc', suffix: 'trojan-grpc' },
+  { tag: 'vless-xhttp', protocol: 'vless', transport: 'xhttp', suffix: 'vless-xh', settings: { modes: ['packet-up', 'stream-up'] } },
+  { tag: 'vless-reality', protocol: 'vless', transport: 'raw', suffix: 'vless-reality', settings: { security: 'reality', sni: DEFAULT_REALITY.sni, target: DEFAULT_REALITY.target } },
+  { tag: 'vless-xhttp-reality', protocol: 'vless', transport: 'xhttp', suffix: 'vless-xhr', settings: { security: 'reality', sni: DEFAULT_REALITY.xhttpSni, target: DEFAULT_REALITY.xhttpTarget, modes: ['stream-one', 'stream-up', 'packet-up'] } }
 ];
+/** Bumped when DEFAULT_INBOUNDS gains entries; existing installs get the missing ones once (deleted ones are not re-added later). */
+const INBOUND_SEED_VERSION = 2;
 
 export class PanelCore {
   readonly users: UserService;
@@ -98,7 +122,9 @@ export class PanelCore {
       log,
       beforeRestart: () => this.collectTraffic(),
       testResults: () => this.testResults('xray'),
-      remark: (u, ib, ep) => this.remark(u.username, ib.protocol, ib.transport, ep.name)
+      remark: (u, ib, ep, v) => this.remark(u.username, ib.protocol, v.label, ep.name),
+      reality: () => this.realityKeys(),
+      basePath: o.basePath
     });
     this.mtproto = new MtprotoAdapter({
       enabled: () => settings.mtproto.enabled && this.protocolEnabled('mtproto'),
@@ -116,19 +142,43 @@ export class PanelCore {
 
   private seed() {
     const now = Date.now();
-    const n = (this.db.prepare('SELECT COUNT(*) c FROM inbounds').get() as { c: number }).c;
-    if (n === 0) {
-      const prefix = '/' + randomToken(9).replace(/[^A-Za-z0-9]/g, 'x');
+    const seeded = Number(this.settings.getState('inboundSeed') || 0);
+    if (seeded < INBOUND_SEED_VERSION) {
+      const rows = this.db.prepare('SELECT tag, path FROM inbounds').all() as Array<{ tag: string; path: string }>;
+      // reuse the install's random path prefix so new transports look like the existing ones
+      const existing = rows.map((r) => /^(\/[A-Za-z0-9]+)\//.exec(r.path)?.[1]).find(Boolean);
+      const prefix = existing || '/' + randomToken(9).replace(/[^A-Za-z0-9]/g, 'x');
+      const have = new Set(rows.map((r) => r.tag));
+      const paths = new Set(rows.map((r) => r.path));
       const ins = this.db.prepare('INSERT INTO inbounds(tag, protocol, transport, path, enabled, settings, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)');
-      for (const d of DEFAULT_INBOUNDS) {
-        const tag = `${d.protocol}-${d.transport}`;
-        ins.run(tag, d.protocol, d.transport, `${prefix}/${d.protocol}-${d.transport === 'ws' ? 'ws' : 'hu'}`, JSON.stringify(d.protocol === 'shadowsocks' ? { method: DEFAULT_SS_METHOD } : {}), now);
+      // first install: everything; upgrade from seed v1 (v1.0.x): only the v1.1.0 additions
+      const list = rows.length === 0 ? DEFAULT_INBOUNDS : DEFAULT_INBOUNDS.slice(seeded >= 1 || rows.length ? 7 : 0);
+      for (const d of list) {
+        if (have.has(d.tag)) continue;
+        const path = d.transport === 'grpc' ? `/${prefix.slice(1)}.${d.suffix}` : `${prefix}/${d.suffix}`;
+        if (paths.has(path)) continue;
+        ins.run(d.tag, d.protocol, d.transport, path, JSON.stringify(d.settings ?? {}), now);
       }
+      this.settings.setState('inboundSeed', String(INBOUND_SEED_VERSION));
     }
+    if (!this.settings.getState('reality')) this.settings.setState('reality', this.box.encrypt(JSON.stringify(newRealityKeys())));
     for (const p of ['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto']) this.db.prepare('INSERT OR IGNORE INTO protocols(name) VALUES (?)').run(p);
     const kinds = new Set((this.db.prepare('SELECT kind FROM servers').all() as Array<{ kind: string }>).map((r) => r.kind));
     if (!kinds.has('auto')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Direct', 'auto', '', 0, 0, 1, ?, 'Public address of this panel (IP:port or domain)')").run(now);
     if (!this.settings.getState('probe')) this.settings.setState('probe', this.box.encrypt(JSON.stringify({ uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() })));
+  }
+
+  private realityCache: RealityKeys | null = null;
+  realityKeys(): RealityKeys | null {
+    if (this.realityCache) return this.realityCache;
+    const enc = this.settings.getState('reality');
+    if (!enc) return null;
+    try {
+      this.realityCache = JSON.parse(this.box.decrypt(enc));
+    } catch {
+      return null;
+    }
+    return this.realityCache;
   }
 
   probe(): { uuid: string; password: string; mtSecret: string } {
@@ -136,9 +186,13 @@ export class PanelCore {
   }
 
   listInbounds(): InboundRow[] {
-    return (this.db.prepare('SELECT * FROM inbounds ORDER BY id').all() as any[]).map((r) => ({
-      id: r.id, tag: r.tag, protocol: r.protocol, transport: r.transport, path: r.path, enabled: !!r.enabled && this.protocolEnabled(r.protocol), settings: JSON.parse(r.settings || '{}')
-    }));
+    const keys = this.realityKeys();
+    const enabled = new Map((this.db.prepare('SELECT name, enabled FROM protocols').all() as Array<{ name: string; enabled: number }>).map((r) => [r.name, !!r.enabled]));
+    return (this.db.prepare('SELECT * FROM inbounds ORDER BY id').all() as any[]).map((r) => {
+      const settings: InboundSettings = JSON.parse(r.settings || '{}');
+      if (settings.security === 'reality' && keys) Object.assign(settings, { realityPublicKey: keys.publicKey, realityShortId: keys.shortId });
+      return { id: r.id, tag: r.tag, protocol: r.protocol, transport: r.transport, path: r.path, enabled: !!r.enabled && (enabled.get(r.protocol) ?? true), settings };
+    });
   }
 
   rawInbounds() {
@@ -166,9 +220,11 @@ export class PanelCore {
     this.db.prepare('UPDATE protocols SET settings = ?, last_test_at = ?, last_test_ok = ? WHERE name = ?').run(JSON.stringify(s), res.at, res.ok ? 1 : 0, name);
   }
 
-  remark(username: string, protocol: string, transport: string, server: string) {
+  /** `prefix · user · PROTO-variant · server` (variant labels: WS, HU, gRPC, XHTTP-packet, REALITY-Vision …). */
+  remark(username: string, protocol: string, variant: string, server: string) {
     const pre = this.settings.network.remarkPrefix;
-    return `${pre ? pre + ' · ' : ''}${username} · ${protocol.toUpperCase()}-${transport === 'httpupgrade' ? 'HU' : transport.toUpperCase()} · ${server}`;
+    const v = variant === 'httpupgrade' ? 'HU' : variant === 'ws' ? 'WS' : variant;
+    return `${pre ? pre + ' · ' : ''}${username} · ${protocol === 'shadowsocks' ? 'SS' : protocol.toUpperCase()}-${v} · ${server}`;
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -427,16 +483,25 @@ export class PanelCore {
     if (!ib) return { ok: false, at, error: 'inbound not found' };
     if (!ib.enabled) return { ok: false, at, error: 'inbound disabled' };
     if (this.xray.state !== 'running' || !this.xray.binary) return { ok: false, at, error: `xray is ${this.xray.state}` };
+    // every client variant (gRPC gun/multi, each XHTTP mode) is tested; the inbound passes only if all pass
+    const rs = await Promise.all(clientVariants(ib).map((v) => this.testVariant(ib, v, ep)));
+    const bad = rs.find((r) => !r.ok);
+    return { ok: !bad, at, ms: Math.max(...rs.map((r) => r.ms ?? 0)), error: bad ? bad.error : null, detail: rs.map((r) => r.detail || r.error).join(' · ') };
+  }
+
+  private async testVariant(ib: InboundRow, v: Variant, ep: Endpoint): Promise<TestResult & { detail?: string }> {
+    const at = Date.now();
+    const tag = ib.tag;
     const target = new URL(process.env.CONNTEST_URL || 'http://www.gstatic.com/generate_204');
-    const link = shareLink(this.xray.paramsForProbe(ib, ep));
+    const link = shareLink(this.xray.paramsForProbe(ib, ep, v));
     const params = parseShareLink(link);
     const socksPort = await freePort();
     const httpPort = await freePort();
     const dir = path.join(this.o.dataDir, 'tmp');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, `client-${tag}-${process.pid}-${Date.now()}.json`);
+    const file = path.join(dir, `client-${tag}-${v.mode || 'd'}-${process.pid}-${Date.now()}.json`);
     fs.writeFileSync(file, JSON.stringify(xrayClientConfig([params], { socksPort, httpPort })), { mode: 0o600 });
-    const proc = spawn(this.xray.binary.path, ['run', '-c', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(this.xray.binary!.path, ['run', '-c', file], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     proc.stdout?.on('data', (d) => (out += d));
     proc.stderr?.on('data', (d) => (out += d));
@@ -451,9 +516,9 @@ export class PanelCore {
       const r = await rawHttpGet(sock, target.hostname, target.pathname + target.search);
       const ms = Date.now() - t1;
       const ok = r.status >= 200 && r.status < 400;
-      return { ok, at, ms, error: ok ? null : `HTTP ${r.status}`, detail: `GET ${target} via ${ib.protocol}/${ib.transport} → HTTP ${r.status}, ${r.bytes} bytes` };
+      return { ok, at, ms, error: ok ? null : `${v.label}: HTTP ${r.status}`, detail: `${ib.protocol}/${v.label} → HTTP ${r.status}` };
     } catch (e) {
-      return { ok: false, at, error: (e as Error).message };
+      return { ok: false, at, error: `${v.label}: ${(e as Error).message}` };
     } finally {
       proc.kill('SIGKILL');
       fs.rmSync(file, { force: true });
@@ -498,11 +563,113 @@ export class PanelCore {
     const rows: Array<{ name: string; label: StatusLabel; text: { en: string; fa: string }; enabled: boolean; detail: string }> = [];
     for (const p of ['vless', 'vmess', 'trojan', 'shadowsocks']) {
       const label = this.protocolEnabled('xray') && this.protocolEnabled(p) ? this.xray.status(p) : 'service_offline';
-      rows.push({ name: p, label, text: STATUS_TEXT[label], enabled: this.protocolEnabled(p), detail: p === 'shadowsocks' ? 'Shadowsocks over WebSocket (v2ray-plugin compatible framing); verified with an Xray client.' : 'WebSocket and HTTPUpgrade transports through the panel port.' });
+      rows.push({ name: p, label, text: STATUS_TEXT[label], enabled: this.protocolEnabled(p), detail: p === 'shadowsocks' ? 'WebSocket (v2ray-plugin framing), verified with an Xray client.' : p === 'vless' ? 'WS · HU · gRPC · XHTTP · REALITY (Vision, XHTTP)' : 'WS · HU · gRPC' });
     }
     const ml = this.mtproto.status();
-    rows.push({ name: 'mtproto', label: ml, text: STATUS_TEXT[ml], enabled: this.protocolEnabled('mtproto'), detail: 'Userland obfuscated2 proxy with "dd" secrets on the panel TCP port. Fake-TLS ("ee") secrets and ad tags are not implemented.' });
+    rows.push({ name: 'mtproto', label: ml, text: STATUS_TEXT[ml], enabled: this.protocolEnabled('mtproto'), detail: 'obfuscated2 "dd" secrets on the panel port (no Fake-TLS / ad tag)' });
     return rows;
+  }
+
+  private specsStatic: { os: string; kernel: string; arch: string; cpuModel: string; cores: number; cpuMHz: number | null; virt: string | null } | null = null;
+  /** Real host specifications (static parts read once, counters read on every call). */
+  serverSpecs() {
+    if (!this.specsStatic) {
+      const cpus = os.cpus();
+      let osName = `${os.type()} ${os.release()}`;
+      try {
+        const rel = fs.readFileSync('/etc/os-release', 'utf8');
+        osName = /^PRETTY_NAME="?([^"\n]+)"?/m.exec(rel)?.[1] ?? osName;
+      } catch {
+        /* not linux */
+      }
+      let model = cpus[0]?.model?.trim() || '';
+      if (!model || model === 'unknown' || /^0x[0-9a-f]+$/i.test(model)) {
+        try {
+          const ci = fs.readFileSync('/proc/cpuinfo', 'utf8');
+          model = /^(?:model name|Hardware)\s*:\s*(.+)$/m.exec(ci)?.[1]?.trim() || '';
+          const part = /^CPU part\s*:\s*(0x[0-9a-f]+)/im.exec(ci)?.[1]?.toLowerCase();
+          if (!model && part) model = ARM_PARTS[part] ? `ARM ${ARM_PARTS[part]}` : `ARM (part ${part})`;
+        } catch {
+          /* ignore */
+        }
+      }
+      let virt: string | null = null;
+      try {
+        if (fs.existsSync('/.dockerenv')) virt = 'docker';
+        else if (/docker|containerd|kubepods|lxc/.test(fs.readFileSync('/proc/1/cgroup', 'utf8'))) virt = 'container';
+      } catch {
+        /* ignore */
+      }
+      this.specsStatic = { os: osName, kernel: os.release(), arch: process.arch, cpuModel: model || 'unknown', cores: cpus.length || os.availableParallelism?.() || 0, cpuMHz: cpus[0]?.speed || null, virt };
+    }
+    let disk: { total: number; free: number } | null = null;
+    try {
+      const st = fs.statfsSync(this.o.dataDir);
+      disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
+    } catch {
+      /* statfs unavailable */
+    }
+    let net: { rx: number; tx: number; ifaces: string[] } | null = null;
+    try {
+      let rx = 0;
+      let tx = 0;
+      const ifaces: string[] = [];
+      for (const line of fs.readFileSync('/proc/net/dev', 'utf8').split('\n').slice(2)) {
+        const m = /^\s*([^:]+):\s*(\d+)(?:\s+\d+){7}\s+(\d+)/.exec(line);
+        if (!m || m[1] === 'lo') continue;
+        ifaces.push(m[1]);
+        rx += Number(m[2]);
+        tx += Number(m[3]);
+      }
+      net = { rx, tx, ifaces };
+    } catch {
+      /* not linux */
+    }
+    // container memory limit (cgroup v2 / v1) — what the panel can really use on a hosted container
+    let memLimit: number | null = null;
+    for (const f of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      try {
+        const v = fs.readFileSync(f, 'utf8').trim();
+        if (/^\d+$/.test(v) && Number(v) < os.totalmem()) memLimit = Number(v);
+        break;
+      } catch {
+        /* absent */
+      }
+    }
+    return {
+      ...this.specsStatic,
+      memTotal: os.totalmem(),
+      memFree: os.freemem(),
+      memLimit,
+      disk,
+      net,
+      hostUptimeSec: Math.round(os.uptime()),
+      panelUptimeSec: Math.round(process.uptime()),
+      load: os.loadavg(),
+      node: process.version,
+      xray: this.xray.binary?.version ?? null
+    };
+  }
+
+  /** Number of generated configs for these users, computed without building links (was N × configsFor). */
+  configCount(users: UserRow[]): number {
+    const servers = this.listServers().filter((s) => s.enabled && this.endpointFor(s));
+    const inbounds = this.protocolEnabled('xray') ? this.listInbounds().filter((i) => i.enabled && (i.settings.security !== 'reality' || i.settings.realityPublicKey)) : [];
+    const perProto = new Map<string, number>();
+    for (const ib of inbounds) perProto.set(ib.protocol, (perProto.get(ib.protocol) ?? 0) + clientVariants(ib).length);
+    const mt = this.mtproto.health().running;
+    const custom = new Map((this.db.prepare('SELECT c.user_id u, COUNT(*) n FROM configurations c JOIN inbounds i ON i.id = c.inbound_id WHERE c.enabled = 1 AND i.enabled = 1 GROUP BY c.user_id').all() as Array<{ u: number; n: number }>).map((r) => [r.u, r.n]));
+    let n = 0;
+    for (const u of users) {
+      if (u.effectiveStatus !== 'active' && u.effectiveStatus !== 'on_hold') continue;
+      for (const s of servers) {
+        const ok = (p: string) => u.allowedProtocols.includes(p) && (!s.protocols.length || s.protocols.includes(p));
+        for (const [p, c] of perProto) if (ok(p)) n += c;
+        if (mt && ok('mtproto')) n += 1;
+      }
+      n += custom.get(u.id) ?? 0;
+    }
+    return n;
   }
 
   dashboard() {
@@ -512,8 +679,9 @@ export class PanelCore {
     const total = this.db.prepare('SELECT COALESCE(SUM(lifetime_used),0) t FROM users').get() as { t: number };
     const byProto = this.db.prepare('SELECT protocol, SUM(up+down) bytes FROM traffic_logs WHERE bucket >= ? GROUP BY protocol ORDER BY bytes DESC').all(since);
     const dist = new Map<string, number>();
-    for (const u of this.users.all()) for (const p of u.allowedProtocols) dist.set(p, (dist.get(p) ?? 0) + 1);
-    const configs = this.users.all().reduce((n, u) => n + (u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' ? this.configsFor(u.id).length : 0), 0);
+    const all = this.users.all();
+    for (const u of all) for (const p of u.allowedProtocols) dist.set(p, (dist.get(p) ?? 0) + 1);
+    const configs = this.configCount(all);
     return {
       users: counts,
       online: { count: this.online.size, measuredAt: this.onlineAt || null },
