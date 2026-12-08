@@ -153,9 +153,18 @@ export class SysResources {
     let cgroup: MemoryInfo['cgroup'] = null;
     if (this.v2) {
       cgroup = 'v2';
-      limit = this.minOver(this.v2chain(), (d) => num(read(this.root, `${d}/memory.max`))); // "max" → null
-      usage = num(read(this.root, `${this.v2}/memory.current`));
-      inactive = statField(read(this.root, `${this.v2}/memory.stat`), 'inactive_file');
+      // the tightest limit in the chain, with the usage of the cgroup that limit applies to (a parent's limit is
+      // shared by all its children, so the parent's usage is what counts against it)
+      let at = this.v2;
+      for (const d of this.v2chain()) {
+        const v = num(read(this.root, `${d}/memory.max`)); // "max" → null
+        if (v != null && (limit == null || v < limit)) {
+          limit = v;
+          at = d;
+        }
+      }
+      usage = num(read(this.root, `${at}/memory.current`));
+      inactive = statField(read(this.root, `${at}/memory.stat`), 'inactive_file');
     } else if (this.v1?.memory) {
       cgroup = 'v1';
       limit = num(read(this.root, `${this.v1.memory}/memory.limit_in_bytes`));

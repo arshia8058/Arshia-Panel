@@ -856,7 +856,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       services: {
         xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, restarts: core.xray.restarts },
         mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
-        publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort },
+        publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort, learned: ctx.publicUrl.savedOrigin || null, httpsName: core.httpsName()?.name ?? null },
         gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
       },
       memory: process.memoryUsage(),

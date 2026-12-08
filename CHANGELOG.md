@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.3.1] - 2026-12-09
+Bug-fix release: wrong "Direct" address behind an HTTPS edge, wrong server country, host instead of container resources.
+- **"Direct" configs pointed at the HTTPS edge on port 80 (critical).** An admin visit through the HTTPS name (e.g. a hosting
+  provider's edge / Cloudflare) whose edge does not send `X-Forwarded-Proto: https` was learned as the panel's *direct* address
+  (`http://<edge name>` → port 80, no TLS). A saved domain beats the host's allocated / detected IP, so every "Direct" config
+  (TROJAN-HU, TROJAN-WS-0RTT, VLESS-XHTTP … · Direct) and the direct subscription URL used `<edge name>:80` with security none.
+  Now only a direct visit can teach the direct address: no proxy / CDN headers (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`,
+  `CF-*`) and a Host port the panel is really reachable on (listen port, or the configured public link port behind NAT). At start an
+  already-saved origin that is the HTTPS name, https, or on another port is forgotten (logged), so an upgraded install goes back to
+  the IP:port / `DIRECT_DOMAIN` without any action. `GET /api/admin/system` shows the learned origin (`publicAddress.learned`).
+- **Wrong server country (🇺🇸 for a server in the Netherlands).** The flag was looked up for the Direct server's address — which the bug
+  above had turned into the edge name, whose IP belongs to the edge (US). The HTTPS name is now never used for GeoIP. The lookup asks
+  all providers at once and needs a majority (a 1:1 disagreement is "unknown", never a guess; a single answer while the others fail
+  is accepted); the name is derived from the code (flag and name always agree); the cache is per IP (a changed A record is followed
+  within 10 min) under a new key, so a wrong country cached by 1.2.x / 1.3.0 is never read again.
+- **Memory / CPU / disk showed the host, not the container.** `os.totalmem()` / `os.cpus()` describe the host (e.g. 64 GiB on a 4 GiB
+  container). Now read from the process's cgroup (v2: `memory.max`, `memory.current` − `inactive_file`, `cpu.max`,
+  `cpuset.cpus.effective`, `cpu.stat`, including limits on a parent cgroup; v1: `memory.limit_in_bytes`, `usage_in_bytes`,
+  `cpu.cfs_quota_us`, `cpuacct.usage`), the smaller of cgroup and host wins, used + free = total, each value labelled
+  container / host. CPU % is the whole container (panel + Xray) relative to its quota (was the panel process alone, relative to one
+  core). Disk is the data directory's file system. Dashboard, Monitoring, Health and `/api/admin/{dashboard,monitor,system}` use it.
+- **Units:** sizes were divided by 1024 but labelled KB/MB/GB; now KiB/MiB/GiB/TiB.
+- Tests: cgroup v1/v2 fixtures (`ARSHIA_SYS_ROOT`), GeoIP consensus / stale cache / IP change, edge-visit integration test (fails on
+  1.3.0: Direct became `<edge>:80`), an authorization matrix (every admin route × owner/admin/operator/viewer, 401 without a session,
+  CSRF). `scripts/edge/start-edge.sh` can emulate an edge without `X-Forwarded-Proto` (`EDGE_NO_PROTO=1`); `real-connectivity
+  --edge-name` now logs in through the edge and checks the Direct server and learned address afterwards (CI uses `--edge-no-proto`).
+
 ## [1.3.0] - 2026-12-08
 Real benchmark per config, Smart Connection, a Monitoring page and a measured performance review (docs/PERFORMANCE.md).
 - **Benchmark & Smart (new page).** The admin runs a real benchmark through Loopback or any configured server: every enabled config

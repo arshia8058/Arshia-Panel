@@ -147,7 +147,7 @@ jobs:
       - name: HTTPS name (PUBLIC_DOMAIN) through the emulated h2 edge — default WS/WS-0RTT/HU + XHTTP packet-up (alpn h2) on https :443, sub-check import + real traffic + long-lived (75 s)
         run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --xray client/xray --singbox client/sing-box --long 75 --report real-edge.json
       - name: HTTPS name with "XHTTP on HTTPS domain" off — WS/HU only on https :443, real traffic
-        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --edge-xhttp-off --xray client/xray --singbox client/sing-box --report real-edge-xhttp-off.json
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --edge-xhttp-off --edge-no-proto --xray client/xray --singbox client/sing-box --report real-edge-xhttp-off.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -3,8 +3,11 @@
 # TLS termination with a certificate for NAME, HTTP/2 + HTTP/1.1 to clients (like Cloudflare), HTTP/1.1 to the origin, WebSocket upgrades, X-Forwarded-*,
 # pooled keep-alive upstream connections (one origin connection carries many clients' requests), no buffering.
 # usage: start-edge.sh <name> <listen port> <panel host:port> <work dir>      (DOCKER=1 → nginx:alpine on host network)
+# EDGE_NO_PROTO=1: do not send X-Forwarded-Proto (an edge that only forwards Host / X-Forwarded-For / X-Forwarded-Host)
 set -e
 NAME=$1; LISTEN=$2; UP=$3; DIR=$4
+PROTO_LINE='proxy_set_header X-Forwarded-Proto https;'
+[ "$EDGE_NO_PROTO" = "1" ] && PROTO_LINE='# no X-Forwarded-Proto (EDGE_NO_PROTO=1)'
 mkdir -p "$DIR/tmp"
 cd "$DIR"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Arshia test CA" -keyout ca.key -out ca.pem >/dev/null 2>&1
@@ -34,7 +37,7 @@ http {
       proxy_set_header Upgrade \$http_upgrade;
       proxy_set_header Connection \$connection_upgrade;
       proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto https;
+      $PROTO_LINE
       proxy_set_header X-Forwarded-Host \$host;
       proxy_buffering off;
       proxy_request_buffering off;

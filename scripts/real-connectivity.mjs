@@ -19,6 +19,7 @@
  *          --long <secs>  long-lived check: every Xray link and every sing-box profile keeps one tunnel streaming from a local
  *                         slow server for <secs> s at the same time, and one MTProto connection answers resPQ every 15 s
  *                         (the panel this script starts gets ARSHIA_EGRESS_ALLOW_PRIVATE=1 so its Xray may reach the local server)
+ *          --edge-no-proto  the emulated edge does not send X-Forwarded-Proto
  *          --expect-host <host> --expect-port <port>  assert every link / the subscription URL / the MTProto link use exactly this direct address
  */
 import { spawn, execFileSync } from 'node:child_process';
@@ -76,7 +77,7 @@ let caFile = args.ca ? path.resolve(args.ca) : null;
 if (edgeName && !args.url && !edgePort) {
   edgePort = await freePort();
   const dir = path.join(tmp, 'edge');
-  execFileSync('sh', [path.resolve('scripts/edge/start-edge.sh'), edgeName, String(edgePort), new URL(base).host, dir], { stdio: 'inherit' });
+  execFileSync('sh', [path.resolve('scripts/edge/start-edge.sh'), edgeName, String(edgePort), new URL(base).host, dir], { stdio: 'inherit', env: { ...process.env, ...(args['edge-no-proto'] ? { EDGE_NO_PROTO: '1' } : {}) } });
   caFile = path.join(dir, 'ca.pem');
   process.on('exit', () => { try { execFileSync('nginx', ['-c', path.join(dir, 'nginx.conf'), '-s', 'stop'], { stdio: 'ignore' }); } catch {} });
 }
@@ -109,6 +110,25 @@ if (!args.url && !edgeName) {
   record('no domain: READY block shows the panel URL on the public IP:port', panelLog.includes('READY') && ready.includes(`Panel URL:             ${want}`), want);
   const nag = panelLog.match(/.*(domain|PUBLIC_DOMAIN|DIRECT_DOMAIN|HTTPS name|⚠).*/i);
   record('no domain: no domain warning or nag in the console', !nag, nag ? nag[0].trim().slice(0, 120) : 'clean');
+}
+
+// Admin visit through the HTTPS edge (as on Altare): it must never become the Direct server's address (1.3.0 learned
+// `<edge name>:80` from such a visit and every "Direct" config pointed at the edge on port 80 without TLS).
+if (edgeName) {
+  const https = await import('node:https');
+  const viaEdge = (p) => new Promise((resolve, reject) => {
+    const rq = https.request({ host: '127.0.0.1', port: edgePort, servername: edgeName, path: p, method: 'GET', ca: fs.readFileSync(caFile), headers: { host: edgeName, cookie } }, (res) => { let b = ''; res.on('data', (d) => (b += d)); res.on('end', () => resolve({ status: res.statusCode, body: b })); });
+    rq.on('error', reject);
+    rq.end();
+  });
+  const r1 = await viaEdge('/api/admin/dashboard');
+  const r2 = await viaEdge('/api/admin/servers');
+  record('admin login session works through the HTTPS edge (Host rewritten)', r1.status === 200 && r2.status === 200, `${r1.status}/${r2.status}`);
+  const sys = await api('GET', '/api/admin/system');
+  const learned = sys.services.publicAddress.learned;
+  record('admin visit through the HTTPS edge does not become the direct address', !learned || !new URL(learned).hostname.endsWith(edgeName), String(learned));
+  const auto = (await api('GET', '/api/admin/servers')).items.find((x) => x.kind === 'auto');
+  record('Direct server stays on the direct IP:port after an edge visit', auto?.endpoint && auto.endpoint.address === args['expect-host'] && auto.endpoint.port === Number(args['expect-port']) && !auto.endpoint.tls, auto?.endpoint ? `${auto.endpoint.address}:${auto.endpoint.port}` : 'none');
 }
 
 // --edge-xhttp-off: turn Settings → Network → "XHTTP on HTTPS domain" off (default on since 1.2.0) before reading the subscription

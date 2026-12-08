@@ -155,13 +155,14 @@ describe('v1.3.1 container resources from cgroup (fixtures)', () => {
       'sys/fs/cgroup/memory.max': 'max',
       'sys/fs/cgroup/slice/cgroup.controllers': 'memory',
       'sys/fs/cgroup/slice/memory.max': String(4 * GiB),
+      'sys/fs/cgroup/slice/memory.current': String(3 * GiB),
       'sys/fs/cgroup/slice/ct/cgroup.controllers': 'memory',
       'sys/fs/cgroup/slice/ct/memory.max': 'max',
       'sys/fs/cgroup/slice/ct/memory.current': String(1 * GiB),
       'sys/fs/cgroup/slice/ct/cpu.max': 'max 100000'
     });
     const r = new SysResources(root, host);
-    expect(r.memory()).toMatchObject({ scope: 'container', total: 4 * GiB, used: 1 * GiB });
+    expect(r.memory()).toMatchObject({ scope: 'container', total: 4 * GiB, used: 3 * GiB }); // the parent's usage counts against the parent's limit
     expect(r.cpu()).toMatchObject({ scope: 'host', effective: 32, quota: null });
   });
   it('cgroup v1 limits; "unlimited" v1 value means the host', () => {
