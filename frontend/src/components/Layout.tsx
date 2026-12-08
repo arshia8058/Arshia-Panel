@@ -3,30 +3,29 @@ import type { ReactNode } from 'react';
 import { Icon } from './icons';
 import { cx, IconButton } from './ui';
 import { useApi } from '../lib/hooks';
-import { fa } from '../lib/format';
+import { L, isFa, setLang } from '../lib/i18n';
 
 export const NAV = [
-  { id: 'dashboard', label: 'داشبورد', icon: 'dashboard', group: 'main', desc: 'وضعیت کلی Router، مصرف و آدرس اتصال' },
-  { id: 'providers', label: 'Providerها', icon: 'providers', group: 'main', desc: 'اتصال به سرویس‌دهنده‌ها، کلیدها و تست اتصال' },
-  { id: 'models', label: 'مدل‌ها', icon: 'models', group: 'main', desc: 'مدل‌های دریافت‌شده از Providerها، دسترسی و Aliasها' },
-  { id: 'combos', label: 'Combo Models', icon: 'combo', group: 'main', desc: 'زنجیرهٔ مرتب مدل‌ها با Failover خودکار' },
-  { id: 'testing', label: 'تست مدل‌ها', icon: 'flask', group: 'main', desc: 'ارسال درخواست واقعی به مدل‌ها و تاریخچهٔ تست' },
-  { id: 'keys', label: 'کلیدهای API', icon: 'keys', group: 'usage', desc: 'کلیدهای اختصاصی ArshiaRouter و مصرف هر کلید' },
-  { id: 'analytics', label: 'مصرف و آمار', icon: 'analytics', group: 'usage', desc: 'درخواست‌ها، توکن‌ها، تأخیر و هزینه' },
-  { id: 'logs', label: 'گزارش‌ها', icon: 'logs', group: 'usage', desc: 'تاریخچهٔ درخواست‌ها و رخدادهای سیستم' },
-  { id: 'settings', label: 'تنظیمات', icon: 'settings', group: 'system', desc: 'عمومی، Router، امنیت و پشتیبان' }
+  { id: 'dashboard', label: L('داشبورد', 'Dashboard'), icon: 'dashboard', group: 'main' },
+  { id: 'users', label: L('کاربران', 'Users'), icon: 'users', group: 'main' },
+  { id: 'configurations', label: L('کانفیگ‌ها', 'Configurations'), icon: 'config', group: 'main' },
+  { id: 'subscriptions', label: L('اشتراک‌ها', 'Subscriptions'), icon: 'sub', group: 'main' },
+  { id: 'protocols', label: L('پروتکل‌ها', 'Protocols'), icon: 'protocol', group: 'net' },
+  { id: 'mtproto', label: L('پروکسی تلگرام', 'Telegram Proxy'), icon: 'telegram', group: 'net' },
+  { id: 'servers', label: L('سرورها', 'Servers'), icon: 'server', group: 'net' },
+  { id: 'analytics', label: L('آمار ترافیک', 'Traffic Analytics'), icon: 'analytics', group: 'ops' },
+  { id: 'logs', label: L('گزارش فعالیت', 'Activity Logs'), icon: 'activity', group: 'ops' },
+  { id: 'bot', label: L('ربات تلگرام', 'Telegram Bot'), icon: 'bot', group: 'ops' },
+  { id: 'settings', label: L('تنظیمات', 'Settings'), icon: 'settings', group: 'system' },
+  { id: 'health', label: L('سلامت سیستم', 'System Health'), icon: 'health', group: 'system' }
 ];
-
-const GROUPS: Array<{ id: string; label: string }> = [
-  { id: 'main', label: 'Router' },
-  { id: 'usage', label: 'مصرف' },
-  { id: 'system', label: 'سیستم' }
+const GROUPS = [
+  { id: 'main', label: L('مدیریت', 'Manage') },
+  { id: 'net', label: L('شبکه', 'Network') },
+  { id: 'ops', label: L('پایش', 'Monitor') },
+  { id: 'system', label: L('سیستم', 'System') }
 ];
-
-/** Old routes kept working after the v1.1 page reorganisation. */
-export const ROUTE_ALIASES: Record<string, string> = { router: 'settings', requests: 'logs' };
-
-const MOBILE_NAV = ['dashboard', 'providers', 'combos', 'testing'];
+const MOBILE_NAV = ['dashboard', 'users', 'subscriptions', 'protocols'];
 
 export function useTheme(): [string, () => void] {
   const [theme, setTheme] = useState(() => {
@@ -38,7 +37,6 @@ export function useTheme(): [string, () => void] {
   });
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111111' : '#f6f6f5');
     try {
       localStorage.setItem('arshia-theme', theme);
     } catch {
@@ -48,231 +46,123 @@ export function useTheme(): [string, () => void] {
   return [theme, () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))];
 }
 
-function Logo({ name, version }: { name: string; version?: string }) {
+function Logo({ version, collapsed }: { version?: string; collapsed?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <img src="favicon.svg" alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-accent/10" />
-      <div className="min-w-0 leading-tight">
-        <div className="ltr truncate text-[15px] font-bold">{name}</div>
-        <div className="ltr text-[10px] text-muted">AI Model Router{version ? ` · v${version}` : ''}</div>
-      </div>
+      <img src="favicon.svg" alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-accent/20" />
+      {!collapsed && (
+        <div className="min-w-0 leading-tight">
+          <div className="ltr truncate text-[15px] font-bold">Arshia-Panel</div>
+          <div className="ltr text-[10px] text-muted">Multi-protocol{version ? ` · v${version}` : ''}</div>
+        </div>
+      )}
     </div>
   );
 }
 
-export function Layout({
-  route,
-  onNavigate,
-  children,
-  username,
-  instanceName,
-  online,
-  onLogout,
-  version
-}: {
-  route: string;
-  onNavigate: (r: string) => void;
-  children: ReactNode;
-  username: string;
-  instanceName: string;
-  online: boolean;
-  onLogout: () => void;
-  version?: string;
-}) {
-  const [drawer, setDrawer] = useState(false);
+export function Layout(p: { route: string; onNavigate: (r: string) => void; children: ReactNode; username: string; role: string; online: boolean; onLogout: () => void; version?: string; permissions: string[] }) {
   const [theme, toggleTheme] = useTheme();
-  const overview = useApi<any>('/api/admin/overview', { interval: 10_000 }).data;
-  const update = overview?.update as { available: boolean; latest: string | null } | undefined;
-  const current = NAV.find((n) => n.id === route) ?? NAV[0];
-
-  useEffect(() => setDrawer(false), [route]);
-
-  const navList = (
-    <nav className="flex flex-col gap-4 px-3" aria-label="منوی اصلی">
+  const [open, setOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('arshia-collapsed') === '1');
+  const notes = useApi<{ unread: number }>('/api/admin/notifications', { interval: 60_000 });
+  useEffect(() => localStorage.setItem('arshia-collapsed', collapsed ? '1' : '0'), [collapsed]);
+  const go = (id: string) => {
+    p.onNavigate(id);
+    setOpen(false);
+  };
+  const nav = (
+    <nav className="flex flex-col gap-4 px-3" aria-label="menu">
       {GROUPS.map((g) => (
         <div key={g.id}>
-          <div className="mb-1 px-3 text-[10.5px] font-semibold uppercase tracking-wider text-muted/70">{g.label}</div>
+          {!collapsed && <div className="mb-1 px-3 text-[10.5px] font-semibold uppercase tracking-wider text-muted/70">{g.label}</div>}
           <div className="flex flex-col gap-0.5">
             {NAV.filter((n) => n.group === g.id).map((n) => (
-              <a
+              <button
                 key={n.id}
-                href={`#/${n.id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigate(n.id);
-                }}
-                aria-current={route === n.id ? 'page' : undefined}
-                className={cx(
-                  'group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[13.5px] transition',
-                  route === n.id ? 'bg-accent/10 font-semibold text-accent' : 'text-muted hover:bg-panel2 hover:text-fg'
-                )}
+                title={n.label}
+                onClick={() => go(n.id)}
+                className={cx('relative flex items-center gap-3 rounded-xl px-3 py-2 text-[13.5px] transition', p.route === n.id ? 'bg-accent/10 font-semibold text-accent' : 'text-muted hover:bg-panel2 hover:text-fg')}
               >
-                {route === n.id && <span className="absolute inset-y-1.5 right-0 w-[3px] rounded-full bg-accent" aria-hidden />}
+                {p.route === n.id && <span className={cx('absolute inset-y-1.5 w-[3px] rounded-full bg-accent', isFa ? 'right-0' : 'left-0')} aria-hidden />}
                 <Icon name={n.icon} className="h-[18px] w-[18px] shrink-0" />
-                {n.label}
-                {n.id === 'settings' && update?.available && (
-                  <span className="mr-auto rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white" title={`نسخهٔ جدید ${update.latest} موجود است`}>
-                    جدید
-                  </span>
-                )}
-              </a>
+                {!collapsed && <span className="truncate">{n.label}</span>}
+                {!collapsed && n.id === 'dashboard' && !!notes.data?.unread && <span className="ms-auto rounded-full bg-accent px-1.5 text-[10px] font-bold text-black">{notes.data.unread}</span>}
+              </button>
             ))}
           </div>
         </div>
       ))}
     </nav>
   );
-
-  return (
-    <div className="min-h-screen lg:pr-64">
-      {/* desktop sidebar (right side in RTL) */}
-      <aside className="fixed inset-y-0 right-0 z-30 hidden w-64 flex-col border-l border-line bg-side lg:flex">
-        <div className="px-5 py-5">
-          <Logo name={instanceName} version={version} />
+  const foot = (
+    <div className="mt-auto space-y-2 border-t border-line p-3 text-xs">
+      {!collapsed && (
+        <div className="flex items-center justify-between px-1">
+          <span className="truncate">
+            {p.username} <span className="text-muted">· {p.role}</span>
+          </span>
+          <span className={cx('h-2 w-2 rounded-full', p.online ? 'bg-ok' : 'bg-bad')} title={p.online ? 'online' : 'offline'} />
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto pb-3">{navList}</div>
-        <div className="space-y-2 px-3 pb-3">
-          <UpdateNotice update={update} onOpen={() => setDrawer(false)} />
-          <LiveStatus online={online} data={overview} />
-        </div>
-        <div className="border-t border-line p-3">
-          <div className="flex items-center justify-between rounded-lg px-2 py-1.5">
-            <div className="min-w-0">
-              <div className="truncate text-sm font-medium">{username}</div>
-              <div className="text-[11px] text-muted">مدیر سیستم</div>
-            </div>
-            <IconButton icon="logout" label="خروج" onClick={onLogout} />
-          </div>
-        </div>
-      </aside>
-
-      {/* mobile drawer */}
-      <div className={cx('fixed inset-0 z-40 lg:hidden', drawer ? 'pointer-events-auto' : 'pointer-events-none')}>
-        <button aria-label="بستن منو" tabIndex={-1} className={cx('absolute inset-0 bg-black/50 transition-opacity', drawer ? 'opacity-100' : 'opacity-0')} onClick={() => setDrawer(false)} />
-        <aside className={cx('absolute inset-y-0 right-0 flex w-72 max-w-[85vw] flex-col border-l border-line bg-side shadow-2xl transition-transform', drawer ? 'translate-x-0' : 'translate-x-full')}>
-          <div className="flex items-center justify-between px-5 py-4">
-            <Logo name={instanceName} version={version} />
-            <IconButton icon="close" label="بستن منو" onClick={() => setDrawer(false)} />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">{navList}</div>
-          <div className="space-y-2 px-3 py-2">
-            <UpdateNotice update={update} onOpen={() => setDrawer(false)} />
-            <LiveStatus online={online} data={overview} />
-          </div>
-          <div className="mt-auto border-t border-line p-3">
-            <button onClick={onLogout} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-bad hover:bg-bad/10">
-              <Icon name="logout" className="h-[18px] w-[18px]" />
-              خروج ({username})
-            </button>
-          </div>
-        </aside>
+      )}
+      <div className={cx('flex gap-1', collapsed && 'flex-col')}>
+        <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={L('تم', 'Theme')} onClick={toggleTheme} />
+        <button className="rounded-lg px-2 text-xs text-muted hover:bg-panel2 hover:text-fg" onClick={() => setLang(isFa ? 'en' : 'fa')}>
+          {isFa ? 'EN' : 'فا'}
+        </button>
+        <IconButton icon="logout" label={L('خروج', 'Log out')} onClick={p.onLogout} />
       </div>
-
-      {/* top bar */}
-      <header className="sticky top-0 z-20 border-b border-line bg-bg/85 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1400px] items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-2">
-            <IconButton icon="menu" label="باز کردن منو" className="lg:hidden" onClick={() => setDrawer(true)} />
-            <div className="min-w-0 leading-tight">
-              <div className="truncate text-[15px] font-bold">{current.label}</div>
-              <div className="hidden truncate text-[11px] text-muted sm:block">{current.desc}</div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className={cx('hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] sm:inline-flex', online ? 'border-ok/30 text-ok' : 'border-bad/30 text-bad')}>
-              <span className={cx('h-1.5 w-1.5 rounded-full', online ? 'bg-ok' : 'bg-bad')} />
-              {online ? 'متصل' : 'قطع ارتباط'}
-            </span>
-            <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label="تغییر تم" onClick={toggleTheme} />
-          </div>
+    </div>
+  );
+  return (
+    <div className="flex min-h-screen">
+      <aside className={cx('sticky top-0 hidden h-screen shrink-0 flex-col border-line bg-side lg:flex', isFa ? 'border-l' : 'border-r', collapsed ? 'w-[76px]' : 'w-64')}>
+        <div className="flex items-center justify-between px-4 py-4">
+          <Logo version={p.version} collapsed={collapsed} />
+          {!collapsed && <IconButton icon="chevron" label={L('جمع کردن', 'Collapse')} onClick={() => setCollapsed(true)} />}
         </div>
-      </header>
-
-      <main className="mx-auto max-w-[1400px] px-4 pb-28 pt-5 sm:px-6 lg:pb-10">{children}</main>
-
-      {/* mobile bottom navigation */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-side/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden" aria-label="ناوبری سریع">
-        <div className="grid grid-cols-5">
+        {collapsed && (
+          <div className="px-3 pb-2">
+            <IconButton icon="menu" label={L('باز کردن', 'Expand')} onClick={() => setCollapsed(false)} />
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-y-auto pb-4">{nav}</div>
+        {foot}
+      </aside>
+      {open && (
+        <div className="fixed inset-0 z-50 lg:hidden" onClick={() => setOpen(false)}>
+          <div className="absolute inset-0 bg-black/60" />
+          <aside className={cx('absolute inset-y-0 flex w-72 flex-col bg-side animate-fadeIn', isFa ? 'right-0' : 'left-0')} onClick={(e) => e.stopPropagation()}>
+            <div className="px-4 py-4">
+              <Logo version={p.version} />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">{nav}</div>
+            {foot}
+          </aside>
+        </div>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-line bg-bg/85 px-4 py-3 backdrop-blur lg:hidden">
+          <IconButton icon="menu" label="menu" onClick={() => setOpen(true)} />
+          <Logo version={p.version} />
+        </header>
+        {!p.online && <div className="bg-bad/15 px-4 py-2 text-center text-xs text-bad">{L('ارتباط با سرور قطع است؛ اطلاعات قبلی نمایش داده می‌شود.', 'Connection lost — showing the last loaded data.')}</div>}
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10 animate-fadeIn">{p.children}</main>
+        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-side/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
           {MOBILE_NAV.map((id) => {
             const n = NAV.find((x) => x.id === id)!;
             return (
-              <a
-                key={id}
-                href={`#/${id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigate(id);
-                }}
-                className={cx('flex flex-col items-center gap-1 py-2 text-[10px]', route === id ? 'text-accent' : 'text-muted')}
-              >
+              <button key={id} onClick={() => go(id)} className={cx('flex flex-col items-center gap-0.5 py-2 text-[10.5px]', p.route === id ? 'text-accent' : 'text-muted')}>
                 <Icon name={n.icon} className="h-5 w-5" />
                 {n.label}
-              </a>
+              </button>
             );
           })}
-          <button onClick={() => setDrawer(true)} className={cx('flex flex-col items-center gap-1 py-2 text-[10px]', !MOBILE_NAV.includes(route) ? 'text-accent' : 'text-muted')}>
-            <span className="relative">
-              <Icon name="dots" className="h-5 w-5" />
-              {update?.available && <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-accent" aria-label="نسخهٔ جدید" />}
-            </span>
-            بیشتر
+          <button onClick={() => setOpen(true)} className="flex flex-col items-center gap-0.5 py-2 text-[10.5px] text-muted">
+            <Icon name="dots" className="h-5 w-5" />
+            {L('بیشتر', 'More')}
           </button>
-        </div>
-      </nav>
-    </div>
-  );
-}
-
-function UpdateNotice({ update, onOpen }: { update?: { available: boolean; latest: string | null }; onOpen?: () => void }) {
-  if (!update?.available) return null;
-  return (
-    <a
-      href="#/settings?tab=update"
-      onClick={(e) => {
-        e.preventDefault();
-        window.location.hash = '#/settings?tab=update';
-        onOpen?.();
-      }}
-      className="flex items-center gap-2 rounded-xl border border-accent/40 bg-accent/10 p-3 text-[11.5px] font-medium text-accent hover:bg-accent/15"
-    >
-      <Icon name="download" className="h-4 w-4 shrink-0" />
-      <span>
-        نسخهٔ جدید <span className="ltr">v{update.latest}</span> منتشر شده است
-        <span className="block text-[10.5px] font-normal opacity-80">برای نصب: تنظیمات ← سیستم</span>
-      </span>
-    </a>
-  );
-}
-
-/** Real-time router status (polled from the overview endpoint while the tab is visible). */
-function LiveStatus({ online, data }: { online: boolean; data: any }) {
-  const st: string = !online ? 'offline' : data?.routerStatus ?? 'loading';
-  const map: Record<string, { label: string; tone: string }> = {
-    healthy: { label: 'Router سالم است', tone: 'ok' },
-    degraded: { label: 'برخی Providerها مشکل دارند', tone: 'warn' },
-    down: { label: 'هیچ Provider سالمی نیست', tone: 'bad' },
-    no_providers: { label: 'Providerی تعریف نشده', tone: 'warn' },
-    offline: { label: 'ارتباط با سرور قطع است', tone: 'bad' },
-    loading: { label: 'در حال بررسی…', tone: 'muted' }
-  };
-  const m = map[st] ?? map.loading;
-  const color = m.tone === 'ok' ? 'bg-ok' : m.tone === 'warn' ? 'bg-warn' : m.tone === 'bad' ? 'bg-bad' : 'bg-muted';
-  return (
-    <div className="rounded-xl border border-line bg-panel2/60 p-3 text-[11.5px]">
-      <div className="flex items-center gap-2 font-medium">
-        <span className="relative flex h-2.5 w-2.5">
-          {m.tone === 'ok' && <span className={cx('absolute inline-flex h-full w-full animate-ping rounded-full opacity-60', color)} />}
-          <span className={cx('relative inline-flex h-2.5 w-2.5 rounded-full', color)} />
-        </span>
-        {m.label}
+        </nav>
       </div>
-      {data && online && (
-        <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-muted">
-          <span>Provider: {fa(data.providers.healthy)}/{fa(data.providers.enabled)}</span>
-          <span>در جریان: {fa(data.inflight)}</span>
-          <span>۲۴س: {fa(data.totals24h.requests)} درخواست</span>
-        </div>
-      )}
     </div>
   );
 }

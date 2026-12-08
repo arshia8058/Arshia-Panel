@@ -1,336 +1,187 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useApi } from '../lib/hooks';
-import { api, post, put } from '../lib/api';
-import { ago, bytes, dateTime, duration, fa } from '../lib/format';
-import { Badge, Button, Card, ErrorBanner, Field, HeaderExtra, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
-import { RouterPage } from './Router';
+import { del, post, put, withBase } from '../lib/api';
+import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Toggle, useConfirm, useToast } from '../components/ui';
+import { L } from '../lib/i18n';
+import { ago, bytes, dateTime } from '../lib/format';
 import { UpdatePanel } from './UpdatePanel';
+import type { Can } from '../App';
 
-type SettingsTab = 'general' | 'router' | 'security' | 'system';
+type Tab = 'general' | 'network' | 'security' | 'admins' | 'backup' | 'maintenance' | 'update';
 
-export function SettingsPage({ onChanged, initialTab }: { onChanged: () => void; initialTab?: SettingsTab }) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'general');
-  useEffect(() => {
-    const on = () => window.location.hash.includes('tab=update') && setTab('system');
-    window.addEventListener('hashchange', on);
-    return () => window.removeEventListener('hashchange', on);
-  }, []);
-  const tabs = (
-    <Tabs
-      value={tab}
-      onChange={setTab}
-      items={[
-        { value: 'general', label: 'عمومی و دسترسی' },
-        { value: 'router', label: 'Router و Routing' },
-        { value: 'security', label: 'امنیت' },
-        { value: 'system', label: 'سیستم و به‌روزرسانی' }
-      ]}
-    />
-  );
+export function SettingsPage({ can, onChanged }: { can: Can; onChanged: () => void }) {
+  const [tab, setTab] = useState<Tab>('general');
+  const items: Array<{ value: Tab; label: string }> = [
+    { value: 'general', label: L('عمومی', 'General') },
+    { value: 'network', label: L('شبکه و لینک‌ها', 'Network & links') },
+    { value: 'security', label: L('امنیت حساب', 'Account security') },
+    ...(can('admins.manage') ? [{ value: 'admins' as Tab, label: L('مدیران', 'Admins') }] : []),
+    ...(can('backup.manage') ? [{ value: 'backup' as Tab, label: L('پشتیبان', 'Backup') }] : []),
+    ...(can('system.manage') ? [{ value: 'maintenance' as Tab, label: L('نگهداری', 'Maintenance') }, { value: 'update' as Tab, label: L('به‌روزرسانی', 'Update') }] : [])
+  ];
   return (
-    <HeaderExtra.Provider value={tabs}>
-      {tab === 'router' ? (
-        <RouterPage />
-      ) : (
-        <>
-          <PageHeader eyebrow="Settings" title="تنظیمات" desc="تنظیمات عمومی و دسترسی، Router، امنیت، به‌روزرسانی، نگهداری گزارش‌ها و پشتیبان‌گیری." />
-          {tab === 'general' && (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <GeneralSettings onChanged={onChanged} />
-            </div>
-          )}
-          {tab === 'security' && (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <SecuritySettings />
-            </div>
-          )}
-          {tab === 'system' && (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <UpdatePanel />
-              <SystemInfo />
-              <BackupRestore />
-            </div>
-          )}
-        </>
-      )}
-    </HeaderExtra.Provider>
+    <div className="space-y-4">
+      <PageHeader eyebrow={L('سیستم', 'System')} title={L('تنظیمات', 'Settings')} />
+      <div className="overflow-x-auto"><Tabs value={tab} onChange={setTab} items={items} /></div>
+      {tab === 'general' && <SectionForm section="general" can={can} onSaved={onChanged} fields={[['instanceName', L('نام پنل', 'Panel name'), 'text'], ['defaultLanguage', L('زبان پیش‌فرض', 'Default language'), ['fa', 'en']], ['sessionTtlHours', L('مدت نشست (ساعت)', 'Session lifetime (hours)'), 'number'], ['adminRateLimitPerMin', L('سقف درخواست API در دقیقه', 'Admin API requests/min per IP'), 'number'], ['eventRetentionDays', L('نگهداری رخدادها (روز)', 'Event retention (days)'), 'number'], ['trafficRetentionDays', L('نگهداری آمار ترافیک (روز)', 'Traffic retention (days)'), 'number']]} />}
+      {tab === 'network' && <SectionForm section="network" can={can} fields={[['linkHost', L('آدرس عمومی در لینک‌ها (خالی = تشخیص خودکار)', 'Public host in links (empty = auto)'), 'text'], ['linkPort', L('پورت عمومی (۰ = خودکار)', 'Public port (0 = auto)'), 'number'], ['linkTls', L('آدرس عمومی TLS دارد (پشت HTTPS)', 'Public address uses TLS (behind HTTPS)'), 'bool'], ['remarkPrefix', L('پیشوند نام کانفیگ', 'Config name prefix'), 'text'], ['subUpdateHours', L('بازهٔ به‌روزرسانی اشتراک در اپ (ساعت)', 'Client refresh interval (hours)'), 'number'], ['tunnelProtocol', L('پروتکل تونل Cloudflare', 'Cloudflare tunnel protocol'), ['http2', 'quic', 'auto']], ['fragmentPackets', 'Fragment packets', 'text'], ['fragmentLength', 'Fragment length', 'text'], ['fragmentInterval', 'Fragment interval', 'text']]} />}
+      {tab === 'security' && <Security />}
+      {tab === 'admins' && <Admins />}
+      {tab === 'backup' && <Backup />}
+      {tab === 'maintenance' && <Maintenance />}
+      {tab === 'update' && <UpdatePanel />}
+    </div>
   );
 }
 
-function GeneralSettings({ onChanged }: { onChanged: () => void }) {
-  const { data, error, loading, reload } = useApi<any>('/api/admin/settings');
+function SectionForm({ section, fields, can, onSaved }: { section: string; fields: Array<[string, string, string | string[]]>; can: Can; onSaved?: () => void }) {
+  const { data, reload } = useApi<any>('/api/admin/settings');
+  const [patch, setPatch] = useState<Record<string, unknown>>({});
   const toast = useToast();
-  const [f, setF] = useState<any>(null);
-  const [cors, setCors] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (data) {
-      setF(data);
-      setCors((data.corsOrigins ?? []).join('\n'));
-    }
-  }, [data]);
-  if (loading || !f) return <Card title="تنظیمات عمومی"><Loading /></Card>;
-  const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
-  const save = async () => {
-    setBusy(true);
-    try {
-      await put('/api/admin/settings', { ...f, corsOrigins: cors.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean) });
-      toast('تنظیمات ذخیره شد');
-      reload();
-      onChanged();
-    } catch (e) {
-      toast((e as Error).message, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
+  if (!data) return <Loading />;
+  const cur = { ...data[section], ...patch };
+  const ro = !can('settings.write');
   return (
-    <Card title="تنظیمات عمومی" action={<Button size="sm" variant="primary" loading={busy} onClick={save}>ذخیره</Button>}>
-      <ErrorBanner error={error} />
-      <div className="space-y-4">
-        <Field label="نام نمونه" hint="در عنوان پنل نمایش داده می‌شود"><Input value={f.instanceName} onChange={(e) => set('instanceName', e.target.value)} /></Field>
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5">
-          <div><div className="text-sm">الزام کلید API برای /v1</div><div className="text-[11px] text-muted">اگر خاموش باشد هر کسی به آدرس سرور دسترسی دارد می‌تواند از Router استفاده کند.</div></div>
-          <Toggle checked={f.requireApiKey} onChange={(v) => set('requireApiKey', v)} />
-        </div>
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5">
-          <div><div className="text-sm">اجازهٔ آدرس‌های محلی/خصوصی برای Providerها</div><div className="text-[11px] text-muted">برای Ollama/LM Studio روی همین سرور لازم است. در غیر این صورت خاموش بماند (محافظت SSRF).</div></div>
-          <Toggle checked={f.allowPrivateProviderUrls} onChange={(v) => set('allowPrivateProviderUrls', v)} />
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="نگهداری تاریخچه (روز)" hint="درخواست‌ها، اجرای Comboها و تست مدل‌ها؛ هر ساعت و هنگام تغییر پاک‌سازی می‌شود"><NumberInput value={f.logRetentionDays} onChange={(v) => set('logRetentionDays', v ?? 30)} min={1} /></Field>
-          <Field label="نگهداری گزارش‌های سیستم (روز)"><NumberInput value={f.eventRetentionDays} onChange={(v) => set('eventRetentionDays', v ?? 30)} min={1} /></Field>
-          <Field label="مدت اعتبار نشست مدیر (ساعت)"><NumberInput value={f.sessionTtlHours} onChange={(v) => set('sessionTtlHours', v ?? 168)} min={1} /></Field>
-          <Field label="محدودیت درخواست پنل در دقیقه (هر IP)"><NumberInput value={f.adminRateLimitPerMin} onChange={(v) => set('adminRateLimitPerMin', v ?? 600)} min={30} /></Field>
-          <Field label="محدودیت /v1 در دقیقه (هر IP)" hint="۰ = غیرفعال"><NumberInput value={f.gatewayRateLimitPerMinPerIp} onChange={(v) => set('gatewayRateLimitPerMinPerIp', v ?? 0)} min={0} /></Field>
-          <Field label="حداکثر حجم درخواست (MB)" hint="پس از راه‌اندازی مجدد اعمال می‌شود"><NumberInput value={f.maxRequestBodyMb} onChange={(v) => set('maxRequestBodyMb', v ?? 25)} min={1} max={100} /></Field>
-        </div>
-        <Field label="Originهای مجاز CORS برای /v1" hint="هر خط یک origin مثل https://app.example.com — خالی = بدون CORS (امن‌ترین). * یعنی همه.">
-          <Textarea className="ltr font-mono text-xs" value={cors} onChange={(e) => setCors(e.target.value)} />
-        </Field>
+    <Card>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {fields.map(([k, label, type]) => (
+          <Field key={k} label={label}>
+            {Array.isArray(type) ? <Select disabled={ro} value={String(cur[k])} onChange={(e) => setPatch({ ...patch, [k]: e.target.value })}>{type.map((o) => <option key={o}>{o}</option>)}</Select>
+              : type === 'bool' ? <Toggle disabled={ro} checked={!!cur[k]} onChange={(v) => setPatch({ ...patch, [k]: v })} />
+              : type === 'number' ? <NumberInput value={cur[k] as number} onChange={(v) => setPatch({ ...patch, [k]: v ?? 0 })} />
+              : <Input disabled={ro} className="ltr" value={String(cur[k] ?? '')} onChange={(e) => setPatch({ ...patch, [k]: e.target.value })} />}
+          </Field>
+        ))}
       </div>
+      {!ro && <div className="mt-4"><Button variant="primary" disabled={!Object.keys(patch).length} onClick={async () => { try { await put(`/api/admin/settings/${section}`, patch); setPatch({}); reload(); onSaved?.(); toast(L('ذخیره شد', 'Saved')); } catch (e) { toast((e as Error).message, 'bad'); } }}>{L('ذخیره', 'Save')}</Button></div>}
     </Card>
   );
 }
 
-function SecuritySettings() {
-  const toast = useToast();
+function Security() {
   const me = useApi<any>('/api/auth/me');
   const sessions = useApi<any>('/api/auth/sessions');
-  const [cur, setCur] = useState('');
-  const [next, setNext] = useState('');
-  const [next2, setNext2] = useState('');
-  const [busy, setBusy] = useState(false);
-  const change = async () => {
-    if (next !== next2) return toast('تکرار رمز یکسان نیست', 'bad');
-    setBusy(true);
-    try {
-      await post('/api/auth/password', { currentPassword: cur, newPassword: next });
-      toast('رمز عبور تغییر کرد؛ نشست‌های دیگر بسته شدند');
-      setCur('');
-      setNext('');
-      setNext2('');
-      sessions.reload();
-    } catch (e) {
-      toast((e as Error).message, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Card title="امنیت حساب">
-      <div className="space-y-4">
-        {me.data && <div className="text-xs text-muted">کاربر: <b className="ltr text-fg">{me.data.username}</b> · آخرین تغییر رمز: {dateTime(me.data.passwordChangedAt)}</div>}
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="رمز فعلی"><Input className="ltr" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} /></Field>
-          <Field label="رمز جدید"><Input className="ltr" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field>
-          <Field label="تکرار رمز جدید"><Input className="ltr" type="password" autoComplete="new-password" value={next2} onChange={(e) => setNext2(e.target.value)} /></Field>
-        </div>
-        <Button variant="primary" size="sm" loading={busy} disabled={!cur || !next} onClick={change}>تغییر رمز عبور</Button>
-        <div className="border-t border-line pt-3">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted">نشست‌های فعال</span>
-            <Button size="sm" variant="ghost" onClick={async () => { await post('/api/auth/sessions/revoke-others'); toast('سایر نشست‌ها بسته شدند'); sessions.reload(); }}>بستن سایر نشست‌ها</Button>
-          </div>
-          <ul className="space-y-1.5">
-            {sessions.data?.items?.map((s: any) => (
-              <li key={s.id} className="flex items-center justify-between gap-2 rounded-lg bg-panel2 px-3 py-2 text-xs">
-                <span className="min-w-0 flex-1 overflow-hidden">
-                  <span className="ltr block truncate" title={s.userAgent}>{s.userAgent || 'نامشخص'}</span>
-                  <span className="ltr text-muted">{s.ip}</span>
-                </span>
-                <span className="shrink-0 text-muted">{s.id === sessions.data.current ? <Badge tone="ok">همین دستگاه</Badge> : ago(s.lastSeenAt)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-    </Card>
-  );
-}
-
-function SystemInfo() {
-  const { data, reload } = useApi<any>('/api/admin/system', { interval: 15_000 });
+  const [pw, setPw] = useState({ currentPassword: '', newPassword: '' });
+  const [tfa, setTfa] = useState<any>(null);
+  const [code, setCode] = useState('');
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<unknown>, ok: string) => { try { await fn(); toast(ok); me.reload(); sessions.reload(); } catch (e) { toast((e as Error).message, 'bad'); } };
   return (
-    <Card title="اطلاعات سیستم" action={<Button size="sm" variant="ghost" loading={busy} onClick={async () => { setBusy(true); try { const r = await post('/api/admin/maintenance/prune'); toast(`پاک‌سازی: ${fa(r.requests)} درخواست، ${fa(r.comboRuns)} اجرای Combo، ${fa(r.modelTests)} تست و ${fa(r.events)} رخداد قدیمی`); reload(); } finally { setBusy(false); } }}>پاک‌سازی داده‌های قدیمی</Button>}>
-      {!data ? <Loading /> : (
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-          {[
-            ['نسخه', data.version],
-            ['Node.js', data.node],
-            ['سیستم', data.platform],
-            ['مدت اجرا', duration(data.uptimeSec)],
-            ['حافظهٔ مصرفی (RSS)', bytes(data.memory.rss)],
-            ['Heap', `${bytes(data.memory.heapUsed)} / ${bytes(data.memory.heapTotal)}`],
-            ['حجم دیتابیس', bytes(data.dbSize)],
-            ['نسخهٔ Schema', fa(data.schemaVersion)],
-            ['رکورد درخواست', fa(data.counts.requests)],
-            ['رکورد رخداد', fa(data.counts.events)],
-            ['درخواست جاری', fa(data.inflight)],
-            ['پورت', data.port ? `${data.port} (${data.portSource})` : 'سوکت هاست'],
-            ['منبع کلید رمزنگاری', data.encryptionKeySource === 'env' ? 'متغیر محیطی' : 'فایل secret.key']
-          ].map(([k, v]) => (
-            <div key={k as string}><dt className="text-muted">{k}</dt><dd className="ltr text-right font-medium">{v}</dd></div>
-          ))}
-          {data.publicUrl && <div className="col-span-2"><dt className="text-muted">آدرس عمومی پنل</dt><dd className="ltr break-all text-left font-mono">{data.publicUrl}</dd></div>}
-          {data.apiBaseUrl && <div className="col-span-2"><dt className="text-muted">Base URL برای کلاینت‌ها</dt><dd className="ltr break-all text-left font-mono">{data.apiBaseUrl}</dd></div>}
-          <div className="col-span-2"><dt className="text-muted">پوشهٔ داده</dt><dd className="ltr break-all text-left font-mono">{data.dataDir}</dd></div>
-        </dl>
-      )}
-    </Card>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title={L('تغییر رمز عبور', 'Change password')}>
+        <div className="space-y-3">
+          <Field label={L('رمز فعلی', 'Current password')}><Input type="password" className="ltr" value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} /></Field>
+          <Field label={L('رمز جدید', 'New password')}><Input type="password" className="ltr" value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} /></Field>
+          <Button variant="primary" onClick={() => run(() => post('/api/auth/password', pw), L('رمز تغییر کرد؛ نشست‌های دیگر بسته شدند', 'Password changed; other sessions revoked'))}>{L('تغییر رمز', 'Change')}</Button>
+        </div>
+      </Card>
+      <Card title={L('تأیید دومرحله‌ای (TOTP)', 'Two-factor authentication (TOTP)')}>
+        {!me.data ? <Loading /> : me.data.totpEnabled ? (
+          <div className="space-y-3"><Badge tone="ok">{L('فعال', 'Enabled')}</Badge><Field label={L('برای غیرفعال‌کردن رمز را وارد کنید', 'Password to disable')}><Input type="password" className="ltr" value={code} onChange={(e) => setCode(e.target.value)} /></Field><Button variant="danger" onClick={() => run(() => post('/api/auth/2fa/disable', { password: code }), L('غیرفعال شد', 'Disabled'))}>{L('غیرفعال‌سازی', 'Disable')}</Button></div>
+        ) : tfa ? (
+          <div className="space-y-3">
+            <div className="mx-auto w-48 rounded-xl bg-white p-2 [&_svg]:h-auto [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: tfa.qr }} />
+            <code className="ltr block break-all text-center text-xs">{tfa.secret}</code>
+            <Field label={L('کد ۶ رقمی اپ', '6-digit code from the app')}><Input className="ltr" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} /></Field>
+            <Button variant="primary" onClick={() => run(async () => { await post('/api/auth/2fa/enable', { code }); setTfa(null); setCode(''); }, L('فعال شد', 'Enabled'))}>{L('تأیید و فعال‌سازی', 'Verify & enable')}</Button>
+          </div>
+        ) : <Button onClick={async () => setTfa(await post('/api/auth/2fa/setup'))}>{L('راه‌اندازی 2FA', 'Set up 2FA')}</Button>}
+      </Card>
+      <Card title={L('نشست‌های فعال', 'Active sessions')} className="lg:col-span-2" action={<Button size="sm" onClick={() => run(() => post('/api/auth/sessions/revoke-others'), L('بسته شد', 'Revoked'))}>{L('بستن بقیه', 'Revoke others')}</Button>}>
+        {sessions.data?.items.map((s: any) => (
+          <div key={s.id} className="ltr flex flex-wrap items-center gap-2 border-b border-line py-2 text-xs last:border-0">
+            <span>{s.ip}</span><span className="min-w-0 flex-1 truncate text-muted">{s.userAgent}</span><span className="text-muted">{ago(s.lastSeenAt)}</span>
+            {s.id === sessions.data.current ? <Badge tone="ok">{L('این نشست', 'current')}</Badge> : <Button size="sm" variant="ghost" onClick={() => run(() => post('/api/auth/sessions/revoke', { id: s.id }), 'OK')}>{L('بستن', 'Revoke')}</Button>}
+          </div>
+        ))}
+      </Card>
+    </div>
   );
 }
 
-function BackupRestore() {
+function Admins() {
+  const { data, reload } = useApi<any>('/api/admin/admins');
+  const [add, setAdd] = useState<any>(null);
   const toast = useToast();
   const confirm = useConfirm();
-  const [pass, setPass] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [file, setFile] = useState<any>(null);
-  const [fileName, setFileName] = useState('');
-  const [rpass, setRpass] = useState('');
-  const [preview, setPreview] = useState<any>(null);
-  const [mode, setMode] = useState<'merge' | 'replace'>('merge');
-  const [includeSettings, setIncludeSettings] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const doExport = async () => {
-    setBusy(true);
-    try {
-      const data = await post('/api/admin/backup/export', pass ? { passphrase: pass } : {});
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `arshiarouter-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      toast(pass ? 'پشتیبان همراه با کلیدهای رمزنگاری‌شده دانلود شد' : 'پشتیبان (بدون کلیدهای Provider) دانلود شد');
-    } catch (e) {
-      toast((e as Error).message, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadFile = async (f: File) => {
-    try {
-      const text = await f.text();
-      setFile(JSON.parse(text));
-      setFileName(f.name);
-      setPreview(null);
-    } catch {
-      toast('فایل JSON معتبر نیست', 'bad');
-    }
-  };
-
-  const doPreview = async () => {
-    setBusy(true);
-    try {
-      setPreview(await api('POST', '/api/admin/backup/preview', { backup: file, passphrase: rpass || undefined }));
-    } catch (e) {
-      toast((e as Error).message, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const doRestore = async () => {
-    if (mode === 'replace' && !(await confirm({ title: 'جایگزینی کامل', message: 'همهٔ Providerها، کلیدها، مدل‌ها، Aliasها و کلیدهای API فعلی حذف و با محتوای فایل جایگزین می‌شوند.', confirmText: 'جایگزین کن', danger: true }))) return;
-    setBusy(true);
-    try {
-      const r = await api('POST', '/api/admin/backup/restore', { backup: file, passphrase: rpass || undefined, mode, includeSettings });
-      toast(`بازیابی شد: ${fa(r.providers)} Provider، ${fa(r.keys)} کلید، ${fa(r.models)} مدل، ${fa(r.aliases)} Alias، ${fa(r.apiKeys)} کلید API${r.keysSkipped ? ` (${fa(r.keysSkipped)} کلید بدون رمز رد شد)` : ''}`);
-      setPreview(null);
-      setFile(null);
-      setFileName('');
-    } catch (e) {
-      toast((e as Error).message, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  if (!data) return <Loading />;
+  const act = async (fn: () => Promise<unknown>) => { try { await fn(); reload(); } catch (e) { toast((e as Error).message, 'bad'); } };
   return (
-    <Card title="پشتیبان‌گیری و بازیابی" className="lg:col-span-2">
-      <div className="grid gap-6 lg:grid-cols-2">
-        <div className="space-y-3">
-          <div className="text-sm font-semibold">دریافت پشتیبان</div>
-          <p className="text-xs leading-6 text-muted">شامل Providerها، مدل‌ها، Aliasها، کلیدهای API (به‌صورت hash) و تنظیمات. کلیدهای Provider فقط در صورت تعیین رمز، رمزنگاری‌شده با همان رمز در فایل قرار می‌گیرند. تاریخچهٔ درخواست‌ها در پشتیبان نیست.</p>
-          <Field label="رمز فایل پشتیبان (اختیاری، حداقل ۸ نویسه)"><Input className="ltr" type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} /></Field>
-          <Button variant="primary" icon="download" loading={busy} onClick={doExport} disabled={!!pass && pass.length < 8}>دانلود فایل پشتیبان</Button>
+    <Card title={L('مدیران و نقش‌ها', 'Admins & roles')} action={<Button size="sm" icon="plus" onClick={() => setAdd({ username: '', password: '', role: 'operator' })}>{L('مدیر جدید', 'New admin')}</Button>}>
+      <p className="mb-2 text-xs text-muted">{L('owner: همه‌چیز · admin: همه‌چیز جز مدیریت مدیران · operator: کاربران، اشتراک‌ها و کانفیگ‌ها · viewer: فقط مشاهده', 'owner: everything · admin: all but admin management · operator: users, subscriptions, configs · viewer: read-only')}</p>
+      {data.items.map((a: any) => (
+        <div key={a.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 text-sm last:border-0">
+          <span className="ltr font-medium">{a.username}</span>
+          {a.totpEnabled && <Badge tone="ok">2FA</Badge>}
+          {a.disabled && <Badge tone="bad">{L('غیرفعال', 'disabled')}</Badge>}
+          <span className="text-xs text-muted">{L('آخرین ورود', 'last login')}: {ago(a.lastLoginAt)}</span>
+          <Select className="ms-auto w-32" value={a.role} onChange={(e) => act(() => put(`/api/admin/admins/${a.id}`, { role: e.target.value }))}>{data.roles.map((r: string) => <option key={r}>{r}</option>)}</Select>
+          <Button size="sm" variant="ghost" onClick={() => act(() => put(`/api/admin/admins/${a.id}`, { disabled: !a.disabled }))}>{a.disabled ? L('فعال', 'Enable') : L('غیرفعال', 'Disable')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { const p = prompt(L('رمز جدید', 'New password')); if (p) act(() => put(`/api/admin/admins/${a.id}`, { password: p })); }}>{L('رمز جدید', 'Reset password')}</Button>
+          <Button size="sm" variant="ghost" icon="trash" onClick={async () => { if (await confirm({ title: L('حذف مدیر', 'Delete admin'), message: a.username, danger: true })) act(() => del(`/api/admin/admins/${a.id}`)); }} />
         </div>
-        <div className="space-y-3">
-          <div className="text-sm font-semibold">بازیابی</div>
-          <input ref={inputRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => e.target.files?.[0] && loadFile(e.target.files[0])} />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button icon="upload" onClick={() => inputRef.current?.click()}>انتخاب فایل</Button>
-            {fileName && <span className="ltr text-xs text-muted">{fileName}</span>}
+      ))}
+      {add && (
+        <Modal open onClose={() => setAdd(null)} title={L('مدیر جدید', 'New admin')} footer={<Button variant="primary" onClick={() => act(async () => { await post('/api/admin/admins', add); setAdd(null); })}>{L('ساخت', 'Create')}</Button>}>
+          <div className="space-y-3">
+            <Field label={L('نام کاربری', 'Username')}><Input className="ltr" value={add.username} onChange={(e) => setAdd({ ...add, username: e.target.value })} /></Field>
+            <Field label={L('رمز', 'Password')}><Input type="password" className="ltr" value={add.password} onChange={(e) => setAdd({ ...add, password: e.target.value })} /></Field>
+            <Field label={L('نقش', 'Role')}><Select value={add.role} onChange={(e) => setAdd({ ...add, role: e.target.value })}>{data.roles.map((r: string) => <option key={r}>{r}</option>)}</Select></Field>
           </div>
-          {file && (
-            <>
-              <Field label="رمز فایل (اگر هنگام دریافت تعیین شده)"><Input className="ltr" type="password" value={rpass} onChange={(e) => setRpass(e.target.value)} /></Field>
-              <Button size="sm" loading={busy} onClick={doPreview}>پیش‌نمایش</Button>
-            </>
-          )}
-        </div>
-      </div>
-      {preview && (
-        <Modal open onClose={() => setPreview(null)} title="پیش‌نمایش بازیابی" footer={preview.valid ? <><Button variant="primary" loading={busy} onClick={doRestore}>بازیابی</Button><Button variant="ghost" onClick={() => setPreview(null)}>انصراف</Button></> : <Button onClick={() => setPreview(null)}>بستن</Button>}>
-          {!preview.valid ? (
-            <div className="rounded-lg border border-bad/30 bg-bad/10 p-3 text-xs text-bad">{preview.error}</div>
-          ) : (
-            <div className="space-y-3 text-sm">
-              <div className="text-xs text-muted">تاریخ فایل: {dateTime(preview.createdAt)}</div>
-              <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                {[['Provider', preview.counts.providers], ['کلید Provider', preview.counts.keys], ['مدل', preview.counts.models], ['Alias', preview.counts.aliases], ['کلید API', preview.counts.apiKeys]].map(([k, v]) => (
-                  <div key={k as string} className="rounded-lg bg-panel2 p-2"><div className="num text-lg font-bold">{fa(v as number)}</div><div className="text-muted">{k}</div></div>
-                ))}
-              </div>
-              {preview.hasSecrets ? (
-                <Badge tone={preview.secretsUnlocked ? 'ok' : 'warn'}>{preview.secretsUnlocked ? 'کلیدهای Provider قابل بازیابی هستند' : 'رمز وارد نشده؛ کلیدهای Provider بازیابی نمی‌شوند'}</Badge>
-              ) : (
-                <Badge tone="warn">فایل بدون کلیدهای Provider است</Badge>
-              )}
-              {(preview.conflicts.providers.length > 0 || preview.conflicts.aliases.length > 0 || preview.conflicts.apiKeys > 0) && (
-                <div className="rounded-lg border border-warn/30 bg-warn/10 p-3 text-xs text-warn">
-                  موارد تکراری (در حالت ادغام نادیده گرفته می‌شوند): {[...preview.conflicts.providers, ...preview.conflicts.aliases].join('، ')} {preview.conflicts.apiKeys ? `· ${fa(preview.conflicts.apiKeys)} کلید API` : ''}
-                </div>
-              )}
-              <Field label="حالت بازیابی">
-                <Select value={mode} onChange={(e) => setMode(e.target.value as any)}>
-                  <option value="merge">ادغام (موارد موجود حفظ می‌شوند)</option>
-                  <option value="replace">جایگزینی کامل</option>
-                </Select>
-              </Field>
-              {mode === 'merge' && (
-                <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={includeSettings} onChange={(e) => setIncludeSettings(e.target.checked)} /> تنظیمات Router و عمومی هم بازیابی شوند</label>
-              )}
-            </div>
-          )}
         </Modal>
       )}
+    </Card>
+  );
+}
+
+function Backup() {
+  const snaps = useApi<any>('/api/admin/backup/snapshots');
+  const [imp, setImp] = useState<{ file: any; preview: any } | null>(null);
+  const toast = useToast();
+  const confirm = useConfirm();
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card title={L('پشتیبان کاربران (JSON)', 'Users backup (JSON)')}>
+        <p className="mb-3 text-xs text-muted">{L('شامل اطلاعات دسترسی کاربران است؛ فایل را خصوصی نگه دارید. در بازیابی، کاربران موجود بدون تأیید شما جایگزین نمی‌شوند.', 'Contains user credentials — keep it private. On restore, existing users are never replaced without your choice.')}</p>
+        <div className="flex flex-wrap gap-2">
+          <a className="inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-panel2 px-3.5 text-sm" href={withBase('/api/admin/backup/users')}>{L('دریافت فایل', 'Download')}</a>
+          <label className="inline-flex h-10 cursor-pointer items-center rounded-xl border border-line bg-panel2 px-3.5 text-sm">{L('بازیابی از فایل…', 'Restore from file…')}<input type="file" accept="application/json" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; try { const file = JSON.parse(await f.text()); setImp({ file, preview: await post('/api/admin/backup/users/preview', file) }); } catch (err) { toast((err as Error).message, 'bad'); } e.target.value = ''; }} /></label>
+        </div>
+      </Card>
+      <Card title={L('نسخه‌های کامل دیتابیس', 'Full database snapshots')} action={<Button size="sm" icon="plus" onClick={async () => { await post('/api/admin/backup/snapshots', {}); snaps.reload(); toast(L('ساخته شد', 'Created')); }}>{L('ساخت نسخه', 'Create snapshot')}</Button>}>
+        <p className="mb-2 text-xs text-muted">{L('کلید رمزگذاری (data/secret.key) را هم جداگانه نگه دارید؛ بدون آن اطلاعات رمزگذاری‌شده روی سرور دیگر قابل خواندن نیست.', 'Also keep data/secret.key; without it the encrypted fields cannot be read on another server.')}</p>
+        {snaps.data?.items.map((s: any) => (
+          <div key={s.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 text-xs last:border-0">
+            <span className="ltr min-w-0 flex-1 truncate">{s.file}</span><span className="text-muted">{bytes(s.size)} · {dateTime(s.ts)}</span>
+            {s.exists && <a className="text-accent" href={withBase(`/api/admin/backup/snapshots/${s.id}/download`)}>{L('دریافت', 'Download')}</a>}
+            {s.exists && <Button size="sm" variant="ghost" onClick={async () => { if (await confirm({ title: L('بازیابی دیتابیس', 'Restore database'), message: L('دیتابیس فعلی با این نسخه جایگزین می‌شود (نسخهٔ فعلی به‌صورت pre-restore نگه داشته می‌شود) و برنامه دوباره راه‌اندازی می‌شود.', 'The current database will be replaced (kept as .pre-restore) and the app restarts.'), danger: true })) { const r = await post<any>(`/api/admin/backup/snapshots/${s.id}/restore`, { confirm: true }); toast(r.restart); } }}>{L('بازیابی', 'Restore')}</Button>}
+            <Button size="sm" variant="ghost" icon="trash" onClick={async () => { await del(`/api/admin/backup/snapshots/${s.id}`); snaps.reload(); }} />
+          </div>
+        ))}
+      </Card>
+      {imp && (
+        <Modal open onClose={() => setImp(null)} title={L('پیش‌نمایش بازیابی', 'Restore preview')} footer={<><Button variant="primary" onClick={async () => { const r = await post<any>('/api/admin/backup/users/import', { backup: imp.file, mode: 'merge', confirm: true }); toast(`+${r.added} · ${r.skipped} skipped`); setImp(null); }}>{L('ادغام (فقط کاربران جدید)', 'Merge (new users only)')}</Button><Button variant="danger" onClick={async () => { const r = await post<any>('/api/admin/backup/users/import', { backup: imp.file, mode: 'overwrite', confirm: true }); toast(`+${r.added} · ${r.replaced} replaced`); setImp(null); }}>{L('جایگزینی تکراری‌ها', 'Also replace duplicates')}</Button></>}>
+          <div className="space-y-2 text-sm">
+            <div>{L('کل', 'Total')}: {imp.preview.total} · {L('جدید', 'new')}: {imp.preview.new.length} · {L('تکراری', 'duplicates')}: {imp.preview.duplicates.length} · {L('نامعتبر', 'invalid')}: {imp.preview.invalid.length}</div>
+            {!!imp.preview.duplicates.length && <div className="ltr text-xs text-muted">{imp.preview.duplicates.map((d: any) => `${d.username}${d.sameCredentials ? ' (same creds)' : ''}`).join(', ')}</div>}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function Maintenance() {
+  const [out, setOut] = useState<string>('');
+  const run = async (op: string) => setOut(JSON.stringify((await post<any>(`/api/admin/maintenance/${op}`)).result, null, 1));
+  return (
+    <Card title={L('نگهداری دیتابیس', 'Database maintenance')}>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => run('integrity')}>{L('بررسی سلامت', 'Integrity check')}</Button>
+        <Button onClick={() => run('prune')}>{L('پاک‌سازی سوابق قدیمی', 'Prune old records')}</Button>
+        <Button onClick={() => run('vacuum')}>VACUUM</Button>
+      </div>
+      {out && <pre className="ltr mt-3 max-h-60 overflow-auto rounded-lg bg-panel2 p-2 text-xs">{out}</pre>}
     </Card>
   );
 }

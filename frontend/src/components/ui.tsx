@@ -1,3 +1,4 @@
+import { L } from '../lib/i18n';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ReactNode, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { Icon } from './icons';
@@ -19,7 +20,7 @@ export function Button({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: BtnVariant; size?: 'sm' | 'md'; loading?: boolean; icon?: string }) {
   const v = {
-    primary: 'bg-accent text-white hover:brightness-110 border-transparent shadow-sm shadow-accent/20',
+    primary: 'bg-accent text-black dark:text-black hover:brightness-110 border-transparent shadow-sm shadow-accent/20',
     secondary: 'bg-panel2 border-line text-fg hover:border-accent/60',
     ghost: 'border-transparent text-muted hover:text-fg hover:bg-panel2',
     danger: 'bg-bad/10 border-bad/30 text-bad hover:bg-bad/20'
@@ -267,7 +268,7 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
       >
         <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
           <h3 className="font-semibold">{title}</h3>
-          <IconButton icon="close" label="بستن" onClick={() => closeRef.current()} />
+          <IconButton icon="close" label={L('بستن', 'Close')} onClick={() => closeRef.current()} />
         </div>
         <div ref={bodyRef} data-dialog-body className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">{children}</div>
         {footer && <div data-dialog-footer className="flex shrink-0 flex-wrap justify-start gap-2 border-t border-line px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</div>}
@@ -298,11 +299,10 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         footer={
           <>
             <Button variant={state?.danger ? 'danger' : 'primary'} onClick={() => close(true)}>
-              {state?.confirmText ?? 'تأیید'}
+              {state?.confirmText ?? L('تأیید', 'Confirm')}
             </Button>
             <Button variant="ghost" onClick={() => close(false)}>
-              انصراف
-            </Button>
+              {L('انصراف', 'Cancel')}            </Button>
           </>
         }
       >
@@ -369,8 +369,7 @@ export function ErrorBanner({ error, onRetry }: { error: string | null; onRetry?
       </span>
       {onRetry && (
         <Button size="sm" variant="ghost" onClick={onRetry}>
-          تلاش دوباره
-        </Button>
+          {L('تلاش دوباره', 'Retry')}        </Button>
       )}
     </div>
   );
@@ -393,11 +392,9 @@ export function Pagination({ page, pageSize, total, onPage }: { page: number; pa
       </span>
       <div className="flex gap-1">
         <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)}>
-          قبلی
-        </Button>
+          {L('قبلی', 'Previous')}        </Button>
         <Button size="sm" variant="secondary" disabled={page >= pages} onClick={() => onPage(page + 1)}>
-          بعدی
-        </Button>
+          {L('بعدی', 'Next')}        </Button>
       </div>
     </div>
   );

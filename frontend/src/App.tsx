@@ -1,23 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { get, post, onUnauthorized } from './lib/api';
 import { useHashRoute } from './lib/hooks';
-import { Layout, NAV, ROUTE_ALIASES } from './components/Layout';
+import { Layout, NAV } from './components/Layout';
 import { ConfirmProvider, Loading, ToastProvider } from './components/ui';
+import { L } from './lib/i18n';
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
-import { ProvidersPage } from './pages/Providers';
-import { ModelsPage } from './pages/Models';
-import { CombosPage } from './pages/Combos';
-import { ModelTestingPage } from './pages/ModelTesting';
-import { ApiKeysPage } from './pages/ApiKeys';
+import { UsersPage } from './pages/Users';
+import { ConfigurationsPage } from './pages/Configurations';
+import { SubscriptionsPage } from './pages/Subscriptions';
+import { ProtocolsPage } from './pages/Protocols';
+import { MtprotoPage } from './pages/Mtproto';
+import { ServersPage } from './pages/Servers';
 import { AnalyticsPage } from './pages/Analytics';
 import { LogsPage } from './pages/Logs';
+import { BotPage } from './pages/Bot';
 import { SettingsPage } from './pages/Settings';
+import { HealthPage } from './pages/Health';
 
-interface AuthStatus {
+export interface AuthStatus {
   setupRequired: boolean;
   authenticated: boolean;
   username: string | null;
+  role: string | null;
+  permissions: string[];
   instanceName: string;
   version: string;
 }
@@ -25,8 +31,7 @@ interface AuthStatus {
 export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [online, setOnline] = useState(true);
-  const [rawRoute, navigate] = useHashRoute();
-  const route = ROUTE_ALIASES[rawRoute] ?? rawRoute;
+  const [route, navigate] = useHashRoute();
 
   const refresh = useCallback(async () => {
     try {
@@ -59,13 +64,7 @@ export function App() {
     if (status?.instanceName) document.title = `${NAV.find((n) => n.id === route)?.label ?? ''} · ${status.instanceName}`;
   }, [route, status?.instanceName]);
 
-  if (!status) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        {online ? <Loading /> : <div className="text-sm text-bad">ارتباط با سرور برقرار نشد. در حال تلاش دوباره…</div>}
-      </div>
-    );
-  }
+  if (!status) return <div className="flex min-h-screen items-center justify-center">{online ? <Loading /> : <div className="text-sm text-bad">{L('ارتباط با سرور برقرار نشد…', 'Cannot reach the server…')}</div>}</div>;
 
   return (
     <ToastProvider>
@@ -77,7 +76,8 @@ export function App() {
             route={route}
             onNavigate={navigate}
             username={status.username ?? ''}
-            instanceName={status.instanceName}
+            role={status.role ?? ''}
+            permissions={status.permissions}
             online={online}
             version={status.version}
             onLogout={async () => {
@@ -88,7 +88,7 @@ export function App() {
               }
             }}
           >
-            <Page route={route} navigate={navigate} onSettingsChanged={refresh} />
+            <Page route={route} navigate={navigate} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
           </Layout>
         )}
       </ConfirmProvider>
@@ -96,24 +96,32 @@ export function App() {
   );
 }
 
-function Page({ route, navigate, onSettingsChanged }: { route: string; navigate: (r: string) => void; onSettingsChanged: () => void }) {
+export type Can = (perm: string) => boolean;
+
+function Page({ route, navigate, can, onChanged }: { route: string; navigate: (r: string) => void; can: Can; onChanged: () => void }) {
   switch (route) {
-    case 'providers':
-      return <ProvidersPage />;
-    case 'models':
-      return <ModelsPage />;
-    case 'combos':
-      return <CombosPage />;
-    case 'testing':
-      return <ModelTestingPage />;
-    case 'keys':
-      return <ApiKeysPage />;
+    case 'users':
+      return <UsersPage can={can} />;
+    case 'configurations':
+      return <ConfigurationsPage can={can} />;
+    case 'subscriptions':
+      return <SubscriptionsPage can={can} />;
+    case 'protocols':
+      return <ProtocolsPage can={can} />;
+    case 'mtproto':
+      return <MtprotoPage can={can} />;
+    case 'servers':
+      return <ServersPage can={can} />;
     case 'analytics':
       return <AnalyticsPage />;
     case 'logs':
-      return <LogsPage />;
+      return <LogsPage can={can} />;
+    case 'bot':
+      return <BotPage can={can} />;
     case 'settings':
-      return <SettingsPage onChanged={onSettingsChanged} initialTab={window.location.hash.includes('router') ? 'router' : window.location.hash.includes('update') ? 'system' : undefined} />;
+      return <SettingsPage can={can} onChanged={onChanged} />;
+    case 'health':
+      return <HealthPage can={can} />;
     default:
       return <DashboardPage navigate={navigate} />;
   }

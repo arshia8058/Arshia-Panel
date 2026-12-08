@@ -1,188 +1,123 @@
+import { Area, AreaChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useApi } from '../lib/hooks';
-import { Badge, Card, EmptyState, ErrorBanner, Loading, PageHeader, StatCard, StatusDot, Button, IconButton, useToast } from '../components/ui';
-import { AreaChart, BarList, Ring } from '../components/charts';
-import { ago, compact, copyText, duration, fa, ms, pct, timeOnly, usd } from '../lib/format';
-import { BASE } from '../lib/api';
+import { Card, ErrorBanner, Loading, PageHeader, StatCard, Badge } from '../components/ui';
+import { L } from '../lib/i18n';
+import { bytes, ago, duration, fa, timeOnly } from '../lib/format';
+import { StatusLabel } from '../lib/common';
 
-export const STATUS_LABEL: Record<string, { label: string; tone: 'ok' | 'bad' | 'warn' | 'default' }> = {
-  healthy: { label: 'سالم', tone: 'ok' },
-  degraded: { label: 'ناپایدار', tone: 'warn' },
-  down: { label: 'از دسترس خارج', tone: 'bad' },
-  disabled: { label: 'غیرفعال', tone: 'default' },
-  no_keys: { label: 'بدون کلید', tone: 'warn' },
-  no_providers: { label: 'بدون Provider', tone: 'warn' }
-};
+const COLORS = ['#39ff88', '#22c55e', '#60a5fa', '#f59e0b', '#a78bfa', '#f472b6'];
 
 export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
-  const { data, error, loading, reload } = useApi<any>('/api/admin/overview', { interval: 15_000 });
-  if (loading && !data) return <Loading />;
-  const d = data;
-  const t = d?.totals24h ?? {};
-  const rs = STATUS_LABEL[d?.routerStatus] ?? STATUS_LABEL.healthy;
+  const { data: d, error, reload } = useApi<any>('/api/admin/dashboard', { interval: 15_000 });
+  if (error && !d) return <ErrorBanner error={error} onRetry={reload} />;
+  if (!d) return <Loading />;
+  const u = d.users;
   return (
-    <>
-      <PageHeader
-        eyebrow="Dashboard"
-        title="داشبورد"
-        desc="نمای کلی وضعیت Router، مصرف و سلامت Providerها در ۲۴ ساعت گذشته."
-        actions={
-          <Button icon="refresh" size="sm" onClick={reload}>
-            به‌روزرسانی
-          </Button>
-        }
-      />
-      <ErrorBanner error={error} onRetry={reload} />
-      {d && (
-        <div className="space-y-4">
-          <ConnectionCard />
-          {d.providers.total === 0 && (
-            <Card>
-              <EmptyState
-                icon="providers"
-                title="هنوز Providerی اضافه نشده است"
-                desc="برای شروع، یک Provider سازگار با OpenAI (یا Anthropic) اضافه کنید، مدل‌ها را دریافت کنید و یک کلید API بسازید."
-                action={
-                  <Button variant="primary" icon="plus" onClick={() => navigate('providers')}>
-                    افزودن Provider
-                  </Button>
-                }
-              />
-            </Card>
-          )}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard label="درخواست‌ها (۲۴ ساعت)" value={compact(t.requests)} hint={`کل: ${compact(d.totalsAll.requests)}`} icon="requests" />
-            <StatCard label="موفق / ناموفق" value={<span><span className="text-ok">{compact(t.success)}</span><span className="mx-1 text-muted">/</span><span className="text-bad">{compact(t.failed)}</span></span>} hint={`نرخ موفقیت: ${pct(t.success, t.requests)}`} icon="check" />
-            <StatCard label="مصرف توکن (۲۴ ساعت)" value={compact((t.promptTokens ?? 0) + (t.completionTokens ?? 0))} hint={`ورودی ${compact(t.promptTokens)} · خروجی ${compact(t.completionTokens)}`} icon="bolt" />
-            <StatCard label="میانگین زمان پاسخ" value={ms(t.avgLatency)} hint={`اولین بایت: ${ms(t.avgTtfb)}`} icon="router" />
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-3">
-            <Card title="فعالیت ۲۴ ساعت اخیر" className="lg:col-span-2">
-              <AreaChart
-                data={d.series}
-                xLabel={timeOnly}
-                series={[
-                  { key: 'success', label: 'موفق', color: 'rgb(var(--accent))' },
-                  { key: 'failed', label: 'ناموفق', color: 'rgb(var(--bad))' }
-                ]}
-              />
-            </Card>
-            <Card title="سلامت Router" action={<Badge tone={rs.tone}>{rs.label}</Badge>}>
-              <div className="flex items-center gap-4">
-                <Ring value={d.providers.enabled ? d.providers.healthy / d.providers.enabled : 0} label="Provider سالم" tone={rs.tone === 'bad' ? 'rgb(var(--bad))' : rs.tone === 'warn' ? 'rgb(var(--warn))' : 'rgb(var(--accent))'} />
-                <dl className="flex-1 space-y-2 text-sm">
-                  <div className="flex justify-between"><dt className="text-muted">Providerها</dt><dd className="num">{fa(d.providers.healthy)} از {fa(d.providers.enabled)} فعال</dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">مدل‌ها</dt><dd className="num">{fa(d.models.enabled)} / {fa(d.models.total)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">دسترسی تأییدشده</dt><dd className="num"><button className="hover:text-accent" onClick={() => navigate('testing')}>{fa(d.models.testOk ?? 0)} از {fa(d.models.tested ?? 0)} تست‌شده</button></dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">Combo Models</dt><dd className="num"><button className="hover:text-accent" onClick={() => navigate('combos')}>{fa(d.models.combos ?? 0)}</button></dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">Aliasها</dt><dd className="num">{fa(d.models.aliases)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">کلیدهای فعال</dt><dd className="num">{fa(d.apiKeys.active)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">درخواست جاری</dt><dd className="num">{fa(d.inflight)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-muted">مدت اجرا</dt><dd>{duration(d.uptimeSec)}</dd></div>
-                </dl>
+    <div className="space-y-5">
+      <PageHeader eyebrow="Arshia-Panel" title={L('داشبورد', 'Dashboard')} desc={L('همهٔ اعداد از داده‌های واقعی همین سرور خوانده می‌شوند.', 'Every number below is measured on this server.')} />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
+        <StatCard label={L('کل کاربران', 'Total users')} value={fa(u.total)} icon="users" />
+        <StatCard label={L('فعال', 'Active')} value={fa(u.active + u.on_hold)} tone="ok" hint={u.on_hold ? `${fa(u.on_hold)} ${L('در انتظار اتصال', 'on hold')}` : undefined} />
+        <StatCard label={L('آنلاین', 'Online now')} value={fa(d.online.count)} tone="accent" hint={d.online.measuredAt ? ago(d.online.measuredAt) : L('هنوز اندازه‌گیری نشده', 'not measured yet')} />
+        <StatCard label={L('معلق', 'Suspended')} value={fa(u.suspended)} />
+        <StatCard label={L('منقضی', 'Expired')} value={fa(u.expired)} tone={u.expired ? 'bad' : 'default'} />
+        <StatCard label={L('اتمام حجم', 'Limited')} value={fa(u.limited)} tone={u.limited ? 'warn' : 'default'} />
+        <StatCard label={L('کانفیگ‌های فعال', 'Active configs')} value={fa(d.configs)} icon="config" />
+        <StatCard label={L('ترافیک ۳۰ روز', 'Traffic (30 d)')} value={bytes(d.traffic30d.up + d.traffic30d.down)} hint={`↑ ${bytes(d.traffic30d.up)} ↓ ${bytes(d.traffic30d.down)}`} />
+        <StatCard label={L('سرعت لحظه‌ای', 'Live rate')} value={`${bytes(d.liveRate.down)}/s`} hint={`↑ ${bytes(d.liveRate.up)}/s · ${fa(d.activeTunnels)} ${L('اتصال', 'conns')}`} />
+        <StatCard label={L('آپتایم پنل', 'Panel uptime')} value={duration(d.system.uptimeSec)} />
+        <StatCard label={L('حافظهٔ پنل', 'Panel memory')} value={bytes(d.system.rss)} hint={`${L('آزاد سیستم', 'host free')}: ${bytes(d.system.memFree)}`} />
+        <StatCard label={L('کل مصرف', 'Lifetime traffic')} value={bytes(d.lifetimeTraffic)} />
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card title={L('وضعیت پروتکل‌ها', 'Protocol status')} className="lg:col-span-2" action={<button className="text-xs text-accent" onClick={() => navigate('protocols')}>{L('جزئیات', 'Details')}</button>}>
+          <div className="divide-y divide-line">
+            {d.protocols.map((p: any) => (
+              <div key={p.name} className="flex items-center justify-between gap-3 py-2.5">
+                <div>
+                  <div className="ltr font-medium uppercase">{p.name}</div>
+                  <div className="text-xs text-muted">{p.detail}</div>
+                </div>
+                <StatusLabel label={p.label} />
               </div>
-            </Card>
+            ))}
           </div>
-
-          <div className="grid gap-4 lg:grid-cols-3">
-            <Card title="وضعیت Providerها" action={<Button size="sm" variant="ghost" onClick={() => navigate('providers')}>مدیریت</Button>}>
-              {d.providers.list.length ? (
-                <ul className="space-y-2">
-                  {d.providers.list.map((p: any) => {
-                    const s = STATUS_LABEL[p.status] ?? STATUS_LABEL.healthy;
-                    return (
-                      <li key={p.id} className="flex items-center justify-between gap-2 rounded-lg bg-panel2 px-3 py-2">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <StatusDot tone={s.tone === 'default' ? 'muted' : s.tone} />
-                          <span className="ltr truncate text-sm font-medium">{p.name}</span>
-                        </span>
-                        <span className="flex items-center gap-2 text-[11px] text-muted">
-                          {fa(p.keys)} کلید · {fa(p.models)} مدل
-                          <Badge tone={s.tone}>{s.label}</Badge>
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <div className="py-6 text-center text-sm text-muted">Providerی وجود ندارد</div>
-              )}
-            </Card>
-            <Card title="پرمصرف‌ترین مدل‌ها">
-              <BarList items={d.topModels.map((m: any) => ({ label: m.model ?? '—', value: m.requests, sub: `${compact((m.promptTokens ?? 0) + (m.completionTokens ?? 0))} توکن` }))} />
-            </Card>
-            <Card title="خطاهای اخیر" action={<Button size="sm" variant="ghost" onClick={() => navigate('requests')}>همه</Button>}>
-              {d.recentErrors.length ? (
-                <ul className="space-y-2">
-                  {d.recentErrors.map((e: any) => (
-                    <li key={e.id} className="rounded-lg bg-panel2 px-3 py-2 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="ltr truncate font-medium">{e.model}</span>
-                        <Badge tone="bad">{fa(e.status)}</Badge>
-                      </div>
-                      <div className="ltr mt-1 truncate text-muted" title={e.error}>{e.error}</div>
-                      <div className="mt-0.5 text-[10px] text-muted">{e.provider} · {ago(e.ts)}</div>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="py-6 text-center text-sm text-muted">خطایی ثبت نشده است</div>
-              )}
-            </Card>
+        </Card>
+        <Card title={L('سرویس‌ها', 'Services')}>
+          <div className="space-y-3 text-sm">
+            <Row k="Xray-core" v={<Badge tone={d.services.xray.state === 'running' ? 'ok' : 'bad'}>{d.services.xray.state}{d.services.xray.version ? ` v${d.services.xray.version}` : ''}</Badge>} />
+            {d.services.xray.error && <div className="text-xs text-bad">{d.services.xray.error}</div>}
+            <Row k="MTProto" v={<Badge tone={d.services.mtproto.running ? 'ok' : 'default'}>{d.services.mtproto.detail}</Badge>} />
+            <Row k={L('تونل Cloudflare', 'Cloudflare tunnel')} v={<Badge tone={d.services.tunnel.state === 'online' ? 'ok' : 'default'}>{d.services.tunnel.state}</Badge>} />
+            <Row k={L('ربات تلگرام', 'Telegram bot')} v={<Badge tone={d.services.bot.enabled ? (d.services.bot.lastError ? 'warn' : 'ok') : 'default'}>{d.services.bot.enabled ? L('فعال', 'on') : L('خاموش', 'off')}</Badge>} />
+            <Row k={L('بار سیستم', 'Load')} v={<span className="ltr">{d.system.load.map((x: number) => x.toFixed(2)).join(' / ')}</span>} />
           </div>
-          <div className="text-left text-[11px] text-muted">هزینهٔ تخمینی ۲۴ ساعت: <span className="num">{usd(t.cost)}</span> · Retry: {fa(t.retries)} · Fallback: {fa(t.fallbacks)}</div>
-        </div>
-      )}
-    </>
-  );
-}
-
-const SOURCE_FA: Record<string, string> = {
-  FORCE_HOST: 'متغیر FORCE_HOST',
-  PUBLIC_BASE_URL: 'متغیر PUBLIC_BASE_URL',
-  DOMAIN: 'متغیر DOMAIN',
-  RAILWAY_PUBLIC_DOMAIN: 'دامنهٔ Railway',
-  RENDER_EXTERNAL_URL: 'آدرس Render',
-  REPLIT_DEV_DOMAIN: 'دامنهٔ Replit',
-  SERVER_IP: 'IP سرور از هاست',
-  P_SERVER_IP: 'IP سرور از هاست',
-  saved: 'ذخیره‌شده از بازدید قبلی پنل',
-  learned: 'آدرسی که همین الان با آن وارد پنل شدید',
-  discovered: 'تشخیص خودکار IP عمومی',
-  fallback: 'پیش‌فرض محلی (آدرس عمومی پیدا نشد)'
-};
-
-function CopyRow({ label, value }: { label: string; value: string }) {
-  const toast = useToast();
-  return (
-    <div>
-      <div className="mb-1 text-xs text-muted">{label}</div>
-      <div className="flex items-center gap-2">
-        <code className="ltr flex-1 break-all rounded-lg bg-panel2 px-3 py-2 text-xs">{value}</code>
-        <IconButton icon="copy" label={`کپی ${label}`} onClick={async () => toast((await copyText(value)) ? 'کپی شد' : 'کپی ناموفق بود', 'ok')} />
+        </Card>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card title={L('CPU و اتصال‌ها (۶ ساعت)', 'CPU & connections (6 h)')} className="lg:col-span-2">
+          {d.health.length < 2 ? (
+            <div className="py-10 text-center text-sm text-muted">{L('نمونه‌ها هر دقیقه ثبت می‌شوند…', 'Samples are recorded every minute…')}</div>
+          ) : (
+            <div className="ltr h-48">
+              <ResponsiveContainer>
+                <AreaChart data={d.health}>
+                  <XAxis dataKey="ts" tickFormatter={timeOnly} fontSize={11} stroke="#6b7a70" />
+                  <YAxis fontSize={11} stroke="#6b7a70" width={32} />
+                  <Tooltip labelFormatter={(t) => timeOnly(Number(t))} contentStyle={{ background: '#111412', border: '1px solid #232b25' }} />
+                  <Area type="monotone" dataKey="cpu_pct" name="CPU %" stroke="#39ff88" fill="#39ff8833" />
+                  <Area type="monotone" dataKey="conns" name={L('اتصال', 'conns')} stroke="#60a5fa" fill="#60a5fa22" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
+        <Card title={L('توزیع پروتکل (کاربران)', 'Protocol distribution (users)')}>
+          {!d.protocolDistribution.length ? (
+            <div className="py-10 text-center text-sm text-muted">{L('هنوز کاربری نیست', 'No users yet')}</div>
+          ) : (
+            <div className="ltr h-48">
+              <ResponsiveContainer>
+                <PieChart>
+                  <Pie data={d.protocolDistribution} dataKey="users" nameKey="protocol" innerRadius={45} outerRadius={70} paddingAngle={2}>
+                    {d.protocolDistribution.map((_: any, i: number) => (
+                      <Cell key={i} fill={COLORS[i % COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip contentStyle={{ background: '#111412', border: '1px solid #232b25' }} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Card>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title={L('فعالیت‌های اخیر', 'Recent activity')} action={<button className="text-xs text-accent" onClick={() => navigate('logs')}>{L('همه', 'All')}</button>}>
+          {!d.recentActivity.length ? <div className="text-sm text-muted">—</div> : d.recentActivity.map((a: any) => (
+            <div key={a.id} className="flex justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
+              <span className="ltr truncate">{a.actor} · {a.action}{a.target ? ` · ${a.target}` : ''}</span>
+              <span className="shrink-0 text-muted">{ago(a.ts)}</span>
+            </div>
+          ))}
+        </Card>
+        <Card title={`${L('اعلان‌ها', 'Notifications')}${d.notifications.unread ? ` (${fa(d.notifications.unread)})` : ''}`}>
+          {!d.notifications.items.length ? <div className="text-sm text-muted">{L('اعلانی نیست', 'No notifications')}</div> : d.notifications.items.map((n: any) => (
+            <div key={n.id} className="flex justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
+              <span className={n.level === 'error' ? 'text-bad' : n.level === 'warn' ? 'text-warn' : ''}>{n.title}</span>
+              <span className="shrink-0 text-muted">{ago(n.ts)}</span>
+            </div>
+          ))}
+        </Card>
       </div>
     </div>
   );
 }
 
-/** Public panel URL and the /v1 base URL clients should use. */
-export function ConnectionCard() {
-  const { data } = useApi<any>('/api/admin/public-url', { interval: 60_000 });
-  // what the server detected, else what this browser is using right now
-  const browserPanel = `${window.location.origin}${BASE}/`;
-  const panel: string = data?.panelUrl ?? browserPanel;
-  const apiBase: string = data?.apiBaseUrl ?? `${window.location.origin}${BASE}/v1`;
+export function Row({ k, v }: { k: string; v: React.ReactNode }) {
   return (
-    <Card title="آدرس اتصال" action={data?.source ? <Badge tone={data.source === 'fallback' ? 'warn' : 'default'}>{SOURCE_FA[data.source] ?? data.source}</Badge> : undefined}>
-      <div className="grid gap-3 md:grid-cols-2">
-        <CopyRow label="آدرس پنل" value={panel} />
-        <CopyRow label="Base URL برای کلاینت‌ها (OpenAI SDK)" value={apiBase} />
-      </div>
-      {data?.warning && <div className="mt-3 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-warn">{data.warning}</div>}
-      <div className="mt-2 text-[11px] text-muted">
-        {data?.port ? <>پورت: <span className="ltr num">{data.port}</span> (از {data.portSource === 'default' ? 'مقدار پیش‌فرض' : <span className="ltr">{data.portSource}</span>}) · </> : null}
-        اگر دامنه دارید، متغیر <code className="ltr">DOMAIN</code> یا <code className="ltr">PUBLIC_BASE_URL</code> را در هاست تنظیم کنید.
-      </div>
-    </Card>
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-muted">{k}</span>
+      <span>{v}</span>
+    </div>
   );
 }

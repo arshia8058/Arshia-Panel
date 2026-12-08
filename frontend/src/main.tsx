@@ -5,6 +5,8 @@ import '@fontsource/vazirmatn/500.css';
 import '@fontsource/vazirmatn/700.css';
 import './index.css';
 import { App } from './App';
+import { applyDir } from './lib/i18n';
+applyDir();
 
 try {
   const t = localStorage.getItem('arshia-theme') || 'dark';
