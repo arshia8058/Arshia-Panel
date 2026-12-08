@@ -7,7 +7,9 @@
  */
 import { runRollbackCli, runSupervisor, shouldSupervise } from './update/supervisor.js';
 
-if (process.argv.includes('--rollback')) {
+if (process.argv.includes('--reset-password')) {
+  import('./cli.js').then((m) => m.resetPasswordCli(process.argv)).then((c) => process.exit(c));
+} else if (process.argv.includes('--rollback')) {
   process.exitCode = runRollbackCli(process.argv);
 } else if (shouldSupervise()) {
   runSupervisor();

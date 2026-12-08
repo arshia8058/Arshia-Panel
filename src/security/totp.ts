@@ -37,7 +37,7 @@ export function base32Decode(s: string): Buffer {
 export function totp(secretB32: string, t = Date.now(), step = 30): string {
   const counter = Math.floor(t / 1000 / step);
   const msg = Buffer.alloc(8);
-  msg.writeBigUInt64BE(BigInt(counter));
+  msg.writeBigUInt64BE(BigInt(Math.max(0, counter)));
   const h = crypto.createHmac('sha1', base32Decode(secretB32)).update(msg).digest();
   const o = h[h.length - 1] & 15;
   const code = ((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).toString();

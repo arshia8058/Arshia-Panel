@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Unit + integration tests (Node 20 → sql.js, Node 22 → node:sqlite)
+        run: npm test
+      - name: Tests forced onto the sql.js (WASM) driver
+        if: matrix.node == 22
+        run: npm run test:sqljs
+      - name: Build panel
+        run: npm run build:web
+
+  altare-emulation:
+    name: Real connectivity in an Altare-like container (non-root UID 988, single TCP port, no TUN, no caps)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -p tsconfig.json
+      - name: Build release ZIP
+        run: npm run package
+      - name: Start the release ZIP in the Pterodactyl Node.js image (as Altare runs it)
+        run: |
+          APP=$(mktemp -d)
+          unzip -q release/*.zip -d "$APP"
+          sudo chown -R 988:988 "$APP"
+          docker run -d --name altare --user 988:988 --cap-drop ALL --security-opt no-new-privileges \
+            -p 127.0.0.1:25565:25565/tcp -e SERVER_PORT=25565 -e FORCE_HOST=127.0.0.1 \
+            -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD='Real-Test-Pass-1' -e ARSHIA_TRAFFIC_INTERVAL_MS=3000 \
+            -v "$APP:/home/container" -w /home/container --entrypoint sh ghcr.io/pelican-eggs/yolks:nodejs_20 -c 'node index.js'
+          for i in $(seq 1 120); do
+            if curl -fs http://127.0.0.1:25565/healthz | grep -q '"xray":"running"'; then echo "panel + xray up after ${i}s"; break; fi
+            sleep 1
+          done
+          docker logs altare | tail -40
+          docker exec altare sh -c 'id; ls -l /dev/net/tun 2>&1; grep CapEff /proc/self/status'
+      - name: Client binaries on the runner (official releases, checksum-verified)
+        run: |
+          set -e
+          V=26.11.9
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v$V/Xray-linux-64.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip" | sha256sum -c
+          unzip -q xray.zip xray -d client && chmod +x client/xray
+          SB=$(curl -fsSI https://github.com/SagerNet/sing-box/releases/latest | grep -i '^location:' | sed -E 's#.*/tag/v([^[:space:]]+).*#\1#')
+          curl -fsSL -o sb.tgz https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz
+          tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
+      - name: Real end-to-end tests through the container's single port
+        run: node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --singbox client/sing-box --dist dist/server --report real-connectivity.json
+      - name: Restart recovery inside the container
+        run: |
+          docker restart altare
+          for i in $(seq 1 90); do curl -fs http://127.0.0.1:25565/healthz | grep -q '"xray":"running"' && break; sleep 1; done
+          curl -fs http://127.0.0.1:25565/healthz
+          node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server --report real-connectivity-after-restart.json
+      - name: Container capability report (what the panel detected)
+        if: always()
+        run: |
+          C=$(curl -s -c c.txt -H 'content-type: application/json' -H 'x-arshia-csrf: 1' -d '{"username":"admin","password":"Real-Test-Pass-1"}' http://127.0.0.1:25565/api/auth/login)
+          curl -s -b c.txt http://127.0.0.1:25565/api/admin/system | tee system.json | head -c 2000
+          docker logs altare > container.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-connectivity-report
+          path: |
+            real-connectivity*.json
+            system.json
+            container.log

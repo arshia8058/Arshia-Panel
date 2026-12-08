@@ -89,7 +89,7 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     }
     const settings: Record<string, unknown> =
       ib.protocol === 'vless' ? { clients, decryption: 'none' } : ib.protocol === 'shadowsocks' ? { clients, network: 'tcp' } : { clients };
-    inbounds.push({ tag: ib.tag, listen: '127.0.0.1', port: ib.internalPort, protocol: ib.protocol, settings, streamSettings: streamSettings(ib.transport, ib.path) });
+    inbounds.push({ tag: ib.tag, listen: '127.0.0.1', port: ib.internalPort, protocol: ib.protocol, settings, streamSettings: { ...streamSettings(ib.transport, ib.path), sockopt: { trustedXForwardedFor: ['X-Forwarded-For'] } } });
   }
   const outbounds: Record<string, unknown>[] = [];
   if (i.egress) outbounds.push({ ...i.egress, tag: 'egress' });
