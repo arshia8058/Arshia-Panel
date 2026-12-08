@@ -232,12 +232,18 @@ const variants = [];
 for (const link of xrayLinks) {
   const name = decodeURIComponent(link.startsWith('vmess://') ? JSON.parse(Buffer.from(link.slice(8), 'base64').toString()).ps : new URL(link).hash.slice(1));
   const { p, socks } = await runClient(link);
-  const r = curlVia(socks);
-  // a bigger download to produce measurable traffic
-  const big = curlVia(socks, args['big-url'] || 'http://speed.cloudflare.com/__down?bytes=2000000');
+  // the public test targets occasionally drop a request from CI runners: up to 2 retries, each attempt is reported
+  let r, big, okBig, tries = 0;
+  do {
+    if (tries) await sleep(1500);
+    tries++;
+    r = curlVia(socks);
+    // a bigger download to produce measurable traffic
+    big = curlVia(socks, args['big-url'] || 'http://speed.cloudflare.com/__down?bytes=2000000');
+    okBig = big.ok && big.size >= 1_900_000;
+  } while (!(r.ok && okBig) && tries < 3);
   p.kill('SIGKILL');
-  const okBig = big.ok && big.size >= 1_900_000;
-  record(`real traffic via ${name}`, r.ok && okBig, `HTTP ${r.code} in ${r.time}s; 2 MB download HTTP ${big.code} (${big.size} bytes)`);
+  record(`real traffic via ${name}`, r.ok && okBig, `HTTP ${r.code} in ${r.time}s; 2 MB download HTTP ${big.code} (${big.size} bytes)${tries > 1 ? ` (attempt ${tries})` : ''}`);
   variants.push({ name, ok: r.ok && okBig });
 }
 record(`subscription carries ≥ 12 Xray configs, all passing real traffic`, xrayLinks.length >= 12 && variants.every((v) => v.ok), `${variants.filter((v) => v.ok).length}/${xrayLinks.length}`);
