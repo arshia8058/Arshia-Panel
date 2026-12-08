@@ -56,13 +56,16 @@ export interface Variant {
   label: string;
 }
 
-/** Client variants a subscription offers for an inbound. Every one is covered by the real connection tests. */
-export function clientVariants(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>): Variant[] {
+/** Client variants a subscription offers for an inbound. Every one is covered by the real connection tests.
+ *  edge = the HTTPS name (a CDN such as Cloudflare in front): XHTTP there is packet-up only, the mode every CDN passes
+ *  (stream-up needs the CDN to stream request bodies, which Cloudflare does not). */
+export function clientVariants(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>, edge = false): Variant[] {
   const reality = ib.settings.security === 'reality';
   if (ib.transport === 'grpc') return ib.protocol === 'vless' ? [{ mode: 'gun', label: 'gRPC' }, { mode: 'multi', label: 'gRPC-multi' }] : [{ mode: 'gun', label: 'gRPC' }];
   if (ib.transport === 'xhttp') {
     const modes = ib.settings.modes?.length ? ib.settings.modes : reality ? (['stream-one', 'stream-up', 'packet-up'] as XhttpMode[]) : (['packet-up', 'stream-up'] as XhttpMode[]);
     const short: Record<string, string> = { 'packet-up': 'packet', 'stream-up': 'stream', 'stream-one': 'one' };
+    if (edge && !reality) return [{ mode: 'packet-up', label: 'XHTTP-packet' }];
     return modes.map((m) => ({ mode: m, label: `${reality ? 'REALITY-' : ''}XHTTP-${short[m]}` }));
   }
   if (ib.transport === 'raw') return [{ label: reality ? 'REALITY-Vision' : 'TCP' }];
@@ -97,7 +100,14 @@ export interface XrayParams {
   mode?: string;
   /** Short variant label (WS, HU, gRPC, XHTTP-packet, REALITY-Vision …). */
   variant?: string;
+  /** TLS ALPN list as in share links ("h2", "http/1.1"); default by transport (tlsAlpn). */
+  alpn?: string;
 }
+
+/** ALPN a TLS link offers: XHTTP rides HTTP/2 to the HTTPS edge (one multiplexed TLS connection, like Amyrax), gRPC is
+ *  HTTP/2 by definition, WebSocket / HTTPUpgrade need HTTP/1.1 (Xray has no WebSocket over HTTP/2). The edge speaks
+ *  HTTP/1.1 to the panel regardless: the client-to-edge protocol is independent of the edge-to-origin one. */
+export const tlsAlpn = (p: Pick<XrayParams, 'transport' | 'alpn'>) => p.alpn || (p.transport === 'xhttp' || p.transport === 'grpc' ? 'h2' : 'http/1.1');
 
 export const SS_METHODS = ['aes-256-gcm', 'aes-128-gcm', 'chacha20-ietf-poly1305'] as const;
 export const DEFAULT_SS_METHOD = 'aes-256-gcm';
@@ -183,7 +193,10 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
   }
   const outbounds: Record<string, unknown>[] = [];
   if (i.egress) outbounds.push({ ...i.egress, tag: 'egress' });
-  outbounds.push({ protocol: 'freedom', tag: 'direct' }, { protocol: 'blackhole', tag: 'block' });
+  // Xray's freedom outbound already refuses private/loopback destinations reached through a domain name (finalRules
+  // default). ARSHIA_EGRESS_ALLOW_PRIVATE=1 lets loopback through: benchmark/test-only (scripts/xhttp-bench.mjs).
+  const allowLoopback = process.env.ARSHIA_EGRESS_ALLOW_PRIVATE === '1';
+  outbounds.push({ protocol: 'freedom', tag: 'direct', ...(allowLoopback ? { settings: { finalRules: [{ action: 'allow', ip: ['127.0.0.0/8'] }] } } : {}) }, { protocol: 'blackhole', tag: 'block' });
   return {
     log: { loglevel: i.logLevel || 'warning', access: 'none' },
     api: { tag: 'api', services: ['StatsService', 'HandlerService'] },
@@ -254,7 +267,7 @@ export function shareLink(p: XrayParams): string {
       type: grpc ? p.mode || 'gun' : 'none', host: p.host, path: grpc ? p.path.replace(/^\//, '') : p.path, tls: p.tls ? 'tls' : '', sni: p.sni, fp: p.tls ? p.fingerprint : ''
     };
     if (p.transport === 'xhttp') obj.mode = p.mode || 'auto';
-    if (p.tls && !grpc) obj.alpn = 'http/1.1';
+    if (p.tls && !grpc) obj.alpn = tlsAlpn(p);
     return `vmess://${b64(JSON.stringify(obj))}`;
   }
   if (p.protocol === 'shadowsocks') {
@@ -287,8 +300,7 @@ export function shareLink(p: XrayParams): string {
     if (p.tls) {
       q.set('sni', p.sni);
       q.set('fp', p.fingerprint);
-      // TLS links go through an HTTPS edge that speaks HTTP/1.1 to the panel; XHTTP must not try h2 there.
-      if (p.transport !== 'grpc') q.set('alpn', 'http/1.1');
+      if (p.transport !== 'grpc') q.set('alpn', tlsAlpn(p));
     }
   }
   const cred = p.protocol === 'vless' ? p.uuid! : enc(p.password!);
@@ -304,7 +316,7 @@ export function parseShareLink(link: string): XrayParams {
     if (!net) throw new Error(`unsupported vmess transport: ${o.net}`);
     return {
       protocol: 'vmess', transport: net, address: o.add, port: Number(o.port), uuid: o.id, path: net === 'grpc' ? '/' + (o.path || '') : o.path || '/', host: o.host || '',
-      tls: o.tls === 'tls', sni: o.sni || '', fingerprint: o.fp || 'chrome', remark: o.ps || '',
+      tls: o.tls === 'tls', sni: o.sni || '', fingerprint: o.fp || 'chrome', remark: o.ps || '', ...(o.alpn ? { alpn: String(o.alpn) } : {}),
       ...(net === 'grpc' ? { mode: o.type === 'multi' ? 'multi' : 'gun' } : net === 'xhttp' ? { mode: o.mode || 'auto' } : {})
     };
   }
@@ -341,6 +353,7 @@ export function parseShareLink(link: string): XrayParams {
     sni: q.get('sni') || '', fingerprint: q.get('fp') || 'chrome', remark
   };
   if (q.get('flow')) out.flow = q.get('flow')!;
+  if (q.get('alpn')) out.alpn = q.get('alpn')!;
   if (transport === 'grpc') out.mode = q.get('mode') === 'multi' ? 'multi' : 'gun';
   if (transport === 'xhttp') out.mode = q.get('mode') || 'auto';
   if (reality) Object.assign(out, { security: 'reality', pbk: q.get('pbk') || '', sid: q.get('sid') || '' });
@@ -352,7 +365,7 @@ export function parseShareLink(link: string): XrayParams {
 export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragment?: boolean } = {}): Record<string, unknown> {
   const stream: Record<string, unknown> = { ...streamSettings(p.transport, p.path, p.host, p.mode), security: p.security === 'reality' ? 'reality' : p.tls ? 'tls' : 'none' };
   if (p.security === 'reality') stream.realitySettings = { serverName: p.sni, fingerprint: p.fingerprint || 'chrome', password: p.pbk, shortId: p.sid, spiderX: '/' };
-  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.transport === 'grpc' ? ['h2', 'http/1.1'] : ['http/1.1'] };
+  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.alpn ? p.alpn.split(',') : p.transport === 'grpc' ? ['h2', 'http/1.1'] : [tlsAlpn(p)] };
   if (opts.fragment) stream.sockopt = { dialerProxy: 'fragment' };
   let settings: Record<string, unknown>;
   if (p.protocol === 'vless') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, encryption: 'none', ...(p.flow ? { flow: p.flow } : {}) }] }] };

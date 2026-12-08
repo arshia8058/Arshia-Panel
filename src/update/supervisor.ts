@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { guardStdio, isStdioError, safeLog } from '../utils/stdio.js';
 import { appDir, isBundle, loadDotEnv, readDotEnv } from '../runtime.js';
 import {
   RESTART_EXIT_CODE,
@@ -61,13 +62,20 @@ export function shouldSupervise(env: NodeJS.ProcessEnv = process.env, argv: stri
 }
 
 export function runSupervisor(): void {
+  // the child inherits our stdout/stderr; a closed pipe must not crash the supervisor (EPIPE), it just stops printing
+  guardStdio();
+  process.on('uncaughtException', (err) => {
+    if (isStdioError(err)) return;
+    safeLog('stderr', `[supervisor] ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+    process.exit(1); // same outcome as before for real bugs; only dead-pipe errors are ignored
+  });
   // The child must see the host's environment exactly as given (it loads .env itself and needs to know
   // which values came from the file), so keep a copy before reading DATA_DIR from .env here.
   const hostEnv = { ...process.env };
   loadDotEnv();
   const paths = pathsFromEnv();
   const entry = path.join(appDir(), 'index.js');
-  const log = (fa: string, en: string) => console.log(`[supervisor] ${fa}\n[supervisor] ${en}`);
+  const log = (fa: string, en: string) => safeLog('stdout', `[supervisor] ${fa}\n[supervisor] ${en}`);
   let child: ChildProcess | null = null;
   let stopping = false;
   let trial: PendingUpdate | null = null;

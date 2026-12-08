@@ -126,7 +126,7 @@ describe('users, configs and subscriptions', () => {
     expect(links.every((l) => full.includes(l))).toBe(true);
     const hid = Buffer.from((await t.app.inject({ url: subPath, headers: { 'user-agent': 'HiddifyNext/2.5.7 (android) like ClashMeta v2ray sing-box' } })).body, 'base64').toString().split('\n');
     expect(hid.some((l) => /type=xhttp|mode=multi|^tg:/.test(l))).toBe(false);
-    expect((await call('GET', '/api/admin/settings')).json.network.xhttpOnEdge).toBe(false);
+    expect((await call('GET', '/api/admin/settings')).json.network.xhttpOnEdge).toBe(true);
     const clash = await t.app.inject({ url: subPath, headers: { 'user-agent': 'FlClash/0.8' } });
     expect(clash.body).toContain('proxy-groups:');
     const sb = await t.app.inject({ url: `${subPath}?format=singbox` });

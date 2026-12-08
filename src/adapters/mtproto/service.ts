@@ -19,6 +19,8 @@ export interface MtprotoDeps {
   deviceLimit(userId: number): number;
   log(level: 'info' | 'warn' | 'error', msg: string): void;
   testResult(): { ok: boolean; at: number; error?: string | null } | null;
+  /** Server name shown in the remark (with its country flag when known). */
+  serverLabel?(ep: { serverId: number | null; name: string }): string;
 }
 
 /**
@@ -92,7 +94,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
         const secret = `dd${user.creds.mtSecret}`;
         const q = `server=${encodeURIComponent(ep.address)}&port=${ep.port}&secret=${secret}`;
         return {
-          protocol: 'mtproto', transport: 'tcp', inboundTag: 'mtproto', remark: `${user.username} · Telegram · ${ep.name}`,
+          protocol: 'mtproto', transport: 'tcp', inboundTag: 'mtproto', remark: `${user.username} · Telegram · ${this.d.serverLabel ? this.d.serverLabel(ep) : ep.name}`,
           link: `tg://proxy?${q}`, endpoint: ep, params: { address: ep.address, port: ep.port, secret, tme: `https://t.me/proxy?${q}` }
         };
       });

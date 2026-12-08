@@ -37,6 +37,7 @@ const log = (m) => console.log(`[package] ${m}`);
 if (!process.argv.includes('--skip-web')) {
   log('building panel (vite)…');
   execSync('npx vite build --config frontend/vite.config.ts', { cwd: root, stdio: 'inherit' });
+  execSync('node scripts/copy-flags.mjs dist/web/flags', { cwd: root, stdio: 'inherit' });
   execSync('node scripts/precompress.mjs dist/web', { cwd: root, stdio: 'inherit' });
 }
 const webDist = path.join(root, 'dist', 'web');

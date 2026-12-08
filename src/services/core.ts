@@ -17,6 +17,7 @@ import { MtprotoAdapter } from '../adapters/mtproto/service.js';
 import { mtprotoProbe } from '../adapters/mtproto/client.js';
 import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
+import { GeoService, emojiFlag, type GeoCountry } from './geo.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
@@ -111,6 +112,7 @@ export class PanelCore {
   private syncAgain = false;
   readonly instanceId: string;
   private cpuPrev = { t: Date.now(), u: process.cpuUsage() };
+  readonly geo: GeoService;
 
   constructor(
     private readonly db: DB,
@@ -127,6 +129,7 @@ export class PanelCore {
     settings.setState('instanceId', this.instanceId);
     this.seed();
     const log = (l: 'info' | 'warn' | 'error', m: string) => logs.event(l, 'protocol', m);
+    this.geo = new GeoService(settings, undefined, (m) => logs.event('warn', 'system', m));
     this.xray = new XrayAdapter({
       dataDir: o.dataDir,
       listInbounds: () => this.listInbounds(),
@@ -135,7 +138,7 @@ export class PanelCore {
       log,
       beforeRestart: () => this.collectTraffic(),
       testResults: () => this.testResults('xray'),
-      remark: (u, ib, ep, v) => this.remark(u.username, ib.protocol, v.label, ep.name),
+      remark: (u, ib, ep, v) => this.remark(u.username, ib.protocol, v.label, this.serverLabel(ep)),
       reality: () => this.realityKeys(),
       basePath: o.basePath
     });
@@ -146,7 +149,8 @@ export class PanelCore {
       probeSecret: () => this.probe().mtSecret,
       deviceLimit: (id) => this.users.get(id)?.deviceLimit ?? 0,
       log,
-      testResult: () => this.testResults('mtproto')['mtproto'] ?? null
+      testResult: () => this.testResults('mtproto')['mtproto'] ?? null,
+      serverLabel: (ep) => this.serverLabel(ep)
     });
     this.users.onChange(() => void this.syncAdapters());
   }
@@ -240,6 +244,36 @@ export class PanelCore {
     this.db.prepare('UPDATE protocols SET settings = ?, last_test_at = ?, last_test_ok = ? WHERE name = ?').run(JSON.stringify(s), res.at, res.ok ? 1 : 0, name);
   }
 
+  /** Host whose public IP says where a server really is. The built-in Direct and HTTPS servers are this panel: the
+   *  HTTPS name usually points at a CDN (Cloudflare) whose IP says nothing about the server, so both use the direct
+   *  address (IP or A name). A custom server uses its own address. */
+  geoHost(s: ServerRow): string | null {
+    if (s.kind === 'custom') return s.address || null;
+    const auto = this.listServers().find((x) => x.kind === 'auto');
+    const ep = auto ? this.endpointFor(auto) : null;
+    return ep?.address || null;
+  }
+
+  /** Real country of a server (GeoIP of its public IP at runtime, cached; state 'unknown' / 'pending' when not known). */
+  serverCountry(s: ServerRow): GeoCountry {
+    // ARSHIA_NO_GEOIP=1: never send the server address to a GeoIP provider (flags show "unknown")
+    return this.geo.peek(process.env.ARSHIA_NO_GEOIP === '1' ? null : this.geoHost(s));
+  }
+
+  /** Country of this panel's own server (the built-in Direct server's public address). */
+  panelCountry(): GeoCountry {
+    const auto = this.listServers().find((x) => x.kind === 'auto');
+    return auto ? this.serverCountry(auto) : this.geo.peek(null);
+  }
+
+  /** Server name in config remarks, with the country's emoji flag in front when known (Settings → Network). */
+  serverLabel(ep: { serverId: number | null; name: string }): string {
+    if (!this.settings.network.remarkFlag || ep.serverId == null) return ep.name;
+    const s = this.getServer(ep.serverId);
+    const f = s ? emojiFlag(this.serverCountry(s).code) : '';
+    return f ? `${f} ${ep.name}` : ep.name;
+  }
+
   /** `prefix · user · PROTO-variant · server` (variant labels: WS, HU, gRPC, XHTTP-packet, REALITY-Vision …). */
   remark(username: string, protocol: string, variant: string, server: string) {
     const pre = this.settings.network.remarkPrefix;
@@ -254,6 +288,7 @@ export class PanelCore {
     await this.mtproto.start();
     await this.mtproto.sync(this.users.adapterUsers());
     this.capabilities = await detectCapabilities(this.o.dataDir).catch(() => null);
+    for (const sv of this.listServers()) this.serverCountry(sv); // warm the GeoIP cache (non-blocking)
     if (this.protocolEnabled('xray')) {
       this.xray.sync(this.users.adapterUsers()).catch(() => undefined);
       this.xray.start().then(() => this.runAllTests('system').catch(() => undefined));
@@ -547,7 +582,7 @@ export class PanelCore {
     if (!ib.enabled) return { ok: false, at, error: 'inbound disabled' };
     if (this.xray.state !== 'running' || !this.xray.binary) return { ok: false, at, error: `xray is ${this.xray.state}` };
     // every client variant (gRPC gun/multi, each XHTTP mode) is tested; the inbound passes only if all pass
-    const rs = await Promise.all(clientVariants(ib).map((v) => this.testVariant(ib, v, ep)));
+    const rs = await Promise.all(clientVariants(ib, !!ep.httpOnly).map((v) => this.testVariant(ib, v, ep)));
     const bad = rs.find((r) => !r.ok);
     return { ok: !bad, at, ms: Math.max(...rs.map((r) => r.ms ?? 0)), error: bad ? bad.error : null, detail: rs.map((r) => r.detail || r.error).join(' · ') };
   }
@@ -720,7 +755,7 @@ export class PanelCore {
     const inbounds = this.protocolEnabled('xray') ? this.listInbounds().filter((i) => i.enabled && (i.settings.security !== 'reality' || i.settings.realityPublicKey)) : [];
     const count = (edge: boolean) => {
       const m = new Map<string, number>();
-      for (const ib of inbounds) if (!edge || edgeCapable(ib, this.settings.network.xhttpOnEdge)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib).length);
+      for (const ib of inbounds) if (!edge || edgeCapable(ib, this.settings.network.xhttpOnEdge)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib, edge).length);
       return m;
     };
     const perProtoDirect = count(false);

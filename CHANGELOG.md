@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.2.0] - 2026-12-08
+XHTTP through the HTTPS name, server country flags, a faster gRPC path and a fix for a log flood that could fill the disk.
+- **Log flood fix (critical).** When the terminal / pipe reading the panel's output closed (closed SSH session, restarted host log
+  collector), every console write failed with `EPIPE`; the uncaught error was logged, which wrote to the console again, and the loop filled
+  the `events` table and the disk. Now stdout/stderr errors are swallowed in the server and in the update supervisor, console writes never
+  throw, errors caused by the dead pipe are not logged, the process error handlers cannot recurse, identical events are folded after 5 per
+  minute into one "repeated N times" row, and the `events` table is pruned automatically (every 10 minutes: older than Settings →
+  event retention days, and at most 50 000 rows). Covered by a test that closes a child process's stdout/stderr while it logs.
+- **XHTTP on the HTTPS name, HTTP/2 + packet-up.** TLS XHTTP links now offer `alpn=h2` (one multiplexed TLS connection to the edge) and,
+  on the HTTPS name, only `packet-up` (the mode CDNs such as Cloudflare pass; `stream-up` needs a streamed request body). The gateway's
+  per-request XHTTP proxy keeps backpressure both ways and no idle timeouts. Settings → Network → "XHTTP on HTTPS domain" is now **on by
+  default**; an install upgraded from 1.1.1/1.1.2 (which stored "off" whenever Network was saved) is switched on once, and an admin who turns
+  it off afterwards keeps it off. XHTTP stays on the direct IP:port as before.
+- **Server country flags.** Servers, Dashboard and the subscription page show the real country of each server (GeoIP of its public IP via ipwho.is / api.country.is / ipapi.co,
+  cached; bundled SVG flags from `flag-icons`, also offline / on Windows where emoji flags do not render). Config names get the emoji
+  flag in front (new setting Settings → Network → "Server country flag at the start of config names", `remarkFlag`, default on). `ARSHIA_NO_GEOIP=1` never sends the
+  server address to a GeoIP provider (flags then show "country unknown").
+- **gRPC through the gateway:** larger HTTP/2 flow-control windows (4 MiB per stream, 16 MiB per connection) instead of Node's 64 KiB, which
+  had capped a gRPC upload at a few MB/s.
+- Servers page: status badges and the built-in servers' descriptions are translated (they showed English in the Persian UI); the
+  Fragment fields in Settings have Persian labels.
+- Gateway: the h2c client-IP map entry is removed even when the upstream side closes first (hardening; test added).
+- CI: the emulated HTTPS edge (nginx) now speaks HTTP/2 to clients like Cloudflare; edge jobs check XHTTP packet-up over h2 with the setting
+  on, and WS/HU only with it off.
+
 ## [1.1.2] - 2026-12-08
 Hotfix: admin login through an HTTPS edge that rewrites the Host header (Altare `*.go.altare.global`, Cloudflare) failed with
 "درخواست از مبدأ نامعتبر" (invalid origin).

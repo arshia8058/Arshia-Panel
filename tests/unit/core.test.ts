@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
-import { shareLink, parseShareLink, paramsFor, buildServerConfig, xrayClientConfig, parseEmail, type InboundRow } from '../../src/adapters/xray/config.js';
+import { shareLink, parseShareLink, paramsFor, buildServerConfig, xrayClientConfig, parseEmail, clientVariants, type InboundRow } from '../../src/adapters/xray/config.js';
+import { GeoService, emojiFlag } from '../../src/services/geo.js';
 import { makeClientHandshake, openClientHandshake, TAG_PADDED, looksLikeHttp, newSecret } from '../../src/adapters/mtproto/obfs.js';
 import { clashProfile, detectFormat, render } from '../../src/modules/subscriptions/formats.js';
 import { singboxProfile } from '../../src/adapters/singbox/format.js';
@@ -292,11 +293,26 @@ function outboundOf(p: any) {
   return xrayClientConfig([p]).outbounds && (xrayClientConfig([p]) as any).outbounds[0];
 }
 
-describe('HTTPS-edge links (HTTP/1.1 edge in front of the panel)', () => {
+describe('XHTTP variants per endpoint', () => {
+  it('the HTTPS name (CDN) gets packet-up only; direct keeps every configured mode', () => {
+    const ib = { protocol: 'vless', transport: 'xhttp', settings: { modes: ['packet-up', 'stream-up'] } } as any;
+    expect(clientVariants(ib).map((v) => v.mode)).toEqual(['packet-up', 'stream-up']);
+    expect(clientVariants(ib, true).map((v) => v.mode)).toEqual(['packet-up']);
+    expect(clientVariants({ ...ib, settings: { modes: ['stream-up'] } }, true).map((v) => v.mode)).toEqual(['packet-up']);
+  });
+});
+
+describe('HTTPS-edge links (edge in front of the panel)', () => {
   const base = { address: 'edge.example.com', port: 443, path: '/p/x', host: 'edge.example.com', tls: true, sni: 'edge.example.com', fingerprint: 'chrome', remark: 'r' } as const;
-  it('TLS XHTTP / WS links carry alpn=http/1.1; the Xray outbound uses it', () => {
+  it('TLS XHTTP links carry alpn=h2 (one multiplexed connection to the edge, like Amyrax); WS/HU keep http/1.1', () => {
     const x = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'xhttp', mode: 'packet-up' } as any);
-    expect(new URL(x).searchParams.get('alpn')).toBe('http/1.1');
+    expect(new URL(x).searchParams.get('alpn')).toBe('h2');
+    const back = parseShareLink(x);
+    expect(back.alpn).toBe('h2');
+    expect((outboundOf(back) as any).streamSettings.tlsSettings.alpn).toEqual(['h2']);
+    const ws = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'ws' } as any);
+    expect(new URL(ws).searchParams.get('alpn')).toBe('http/1.1');
+    expect((outboundOf(parseShareLink(ws)) as any).streamSettings.tlsSettings.alpn).toEqual(['http/1.1']);
     const v = shareLink({ ...base, protocol: 'vmess', uuid: crypto.randomUUID(), transport: 'ws' } as any);
     expect(JSON.parse(Buffer.from(v.slice(8), 'base64').toString()).alpn).toBe('http/1.1');
     const plain = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'xhttp', tls: false, port: 8080 } as any);
@@ -308,5 +324,34 @@ describe('HTTPS-edge links (HTTP/1.1 edge in front of the panel)', () => {
     const ob = prof.outbounds.find((o: any) => o.type === 'vmess');
     expect(ob.security).toBe('aes-128-gcm');
     expect(ob.tls.alpn).toEqual(['http/1.1']);
+  });
+});
+
+describe('server country (runtime GeoIP, cached, honest unknown)', () => {
+  const store = () => { const m = new Map<string, string>(); return { m, getState: (k: string) => m.get(k) ?? null, setState: (k: string, v: string) => void m.set(k, v) }; };
+  it('looks up a public IP once, caches it, falls through failing providers', async () => {
+    const st = store();
+    let calls = 0;
+    const g = new GeoService(st, [['down', async () => { calls++; throw new Error('timeout'); }], ['ok', async () => { calls++; return { code: 'NL', name: 'Netherlands' }; }]]);
+    expect(g.peek('8.8.8.8').state).toBe('pending');
+    const r = await g.lookup('8.8.8.8');
+    expect(r).toMatchObject({ code: 'nl', name: 'Netherlands', state: 'ok', ip: '8.8.8.8' });
+    expect(g.peek('8.8.8.8').code).toBe('nl');
+    expect(calls).toBe(2);
+    // persisted: a new instance answers from the store without asking again
+    const g2 = new GeoService(st, [['never', async () => { throw new Error('should not be called'); }]]);
+    expect(g2.peek('8.8.8.8').code).toBe('nl');
+  });
+  it('private / loopback addresses and garbage answers are "unknown", never guessed', async () => {
+    const g = new GeoService(store(), [['bad', async () => ({ code: 'Netherlands', name: null })]]);
+    expect((await g.lookup('127.0.0.1')).state).toBe('unknown');
+    expect((await g.lookup('10.1.2.3')).code).toBeNull();
+    expect((await g.lookup('1.1.1.1')).state).toBe('unknown');
+    expect(g.peek('').state).toBe('unknown');
+  });
+  it('emoji flag from a country code', () => {
+    expect(emojiFlag('nl')).toBe('🇳🇱');
+    expect(emojiFlag(null)).toBe('');
+    expect(emojiFlag('zzz')).toBe('');
   });
 });

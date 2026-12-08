@@ -6,6 +6,9 @@ import { looksLikeHttp } from '../adapters/mtproto/obfs.js';
 import type { GatewayRoute } from '../adapters/xray/service.js';
 
 const H2_PREFACE = 'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n';
+const H2_STREAM_WINDOW = 4 << 20;
+const H2_SESSION_WINDOW = 16 << 20;
+const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'te', 'trailer', 'proxy-authorization']);
 
 /** Server name from a TLS ClientHello record (null when absent or malformed). */
 export function clientHelloSni(b: Buffer): string | null {
@@ -72,14 +75,24 @@ export class Gateway {
     });
   }
 
+  /** Proxies one XHTTP request that arrived on a reverse proxy's shared keep-alive connection (HTTPS edge / CDN) to the
+   *  XHTTP inbound: a fresh loopback connection per request (with a PROXY v1 header carrying the real client IP), no
+   *  buffering, backpressure both ways, no idle timeouts (packet-up GETs and stream-up POSTs live for minutes). */
   private proxyXhttp(req: http.IncomingMessage, res: http.ServerResponse, route: GatewayRoute) {
     const st = this.stat(route.protocol);
     st.total++;
     st.active++;
-    const client = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || (req.socket.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
-    const headers: http.OutgoingHttpHeaders = { ...req.headers };
-    delete headers.connection;
-    delete headers['keep-alive'];
+    try {
+      req.socket.setTimeout(0);
+      req.socket.setNoDelay(true);
+      req.socket.setKeepAlive(true, 15000);
+    } catch {
+      /* socket gone */
+    }
+    const fwd = String(req.headers['cf-connecting-ip'] || '') || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const client = fwd || (req.socket.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
+    const headers: http.OutgoingHttpHeaders = {};
+    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) headers[k] = v;
     const up = http.request({
       method: req.method,
       path: req.url,
@@ -101,8 +114,8 @@ export class Gateway {
       }
     };
     up.on('response', (r) => {
-      const h = { ...r.headers };
-      delete h.connection;
+      const h: http.OutgoingHttpHeaders = {};
+      for (const [k, v] of Object.entries(r.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) h[k] = v;
       res.writeHead(r.statusCode || 502, h);
       res.flushHeaders();
       r.on('data', (d: Buffer) => {
@@ -115,6 +128,7 @@ export class Gateway {
         res.end();
         end();
       });
+      r.on('error', () => res.destroy());
     });
     up.on('error', () => {
       end();
@@ -128,9 +142,10 @@ export class Gateway {
     });
     up.on('drain', () => req.resume());
     req.on('end', () => up.end());
+    req.on('error', () => up.destroy());
     res.on('close', () => {
       end();
-      up.destroy();
+      if (!res.writableFinished) up.destroy();
     });
   }
 
@@ -313,6 +328,10 @@ export class Gateway {
   private h2: http2.Http2Server | null = null;
   private h2Port = 0;
   private h2Peers = new Map<number, string>();
+  /** Test/diagnostic hook: entries in the h2c port → client-IP map (must return to 0 when connections close). */
+  h2PeerCount() {
+    return this.h2Peers.size;
+  }
   private h2Up = new Map<number, http2.ClientHttp2Session>();
 
   /** Node's HTTP/2 server reads the socket handle directly (pre-read bytes cannot be unshifted), so cleartext
@@ -322,15 +341,18 @@ export class Gateway {
     const up = net.connect({ host: '127.0.0.1', port: this.h2Port });
     const ip = (sock.remoteAddress || '').replace(/^::ffff:/, '');
     let closed = false;
+    // remember the port: a destroyed socket no longer reports localPort, which leaked one map entry per gRPC connection
+    let localPort = 0;
     const done = () => {
       if (closed) return;
       closed = true;
-      if (up.localPort) this.h2Peers.delete(up.localPort);
+      if (localPort && this.h2Peers.get(localPort) === ip) this.h2Peers.delete(localPort);
       sock.destroy();
       up.destroy();
     };
     up.on('connect', () => {
-      this.h2Peers.set(up.localPort!, ip);
+      localPort = up.localPort ?? 0;
+      if (localPort) this.h2Peers.set(localPort, ip);
       up.write(head);
       this.bytesIn += head.length;
       st.in += head.length;
@@ -345,7 +367,14 @@ export class Gateway {
   private upstreamSession(port: number): http2.ClientHttp2Session {
     let s = this.h2Up.get(port);
     if (!s || s.closed || s.destroyed) {
-      s = http2.connect(`http://127.0.0.1:${port}`);
+      s = http2.connect(`http://127.0.0.1:${port}`, { settings: { initialWindowSize: H2_STREAM_WINDOW } });
+      s.once('connect', () => {
+        try {
+          s!.setLocalWindowSize(H2_SESSION_WINDOW);
+        } catch {
+          /* closed */
+        }
+      });
       s.on('error', () => undefined);
       s.on('close', () => this.h2Up.get(port) === s && this.h2Up.delete(port));
       this.h2Up.set(port, s);
@@ -354,7 +383,16 @@ export class Gateway {
   }
 
   private async startH2(): Promise<void> {
-    const srv = http2.createServer({ maxSessionMemory: 64 });
+    // Large HTTP/2 flow-control windows: Node's default (64 KiB per stream and per connection) caps a gRPC stream at
+    // one window per round trip, measured 2-3 MB/s upload through the gateway before this.
+    const srv = http2.createServer({ maxSessionMemory: 64, settings: { initialWindowSize: H2_STREAM_WINDOW } });
+    srv.on('session', (ss) => {
+      try {
+        ss.setLocalWindowSize(H2_SESSION_WINDOW);
+      } catch {
+        /* closed */
+      }
+    });
     srv.on('stream', (stream, headers) => {
       const path = String(headers[':path'] || '/');
       const svc = '/' + (path.split('/')[1] || '');

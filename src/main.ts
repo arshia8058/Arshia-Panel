@@ -8,10 +8,12 @@ import { bannerLines, listeningLines, localUrlFor, readyLines, sourceLabel } fro
 import { RESTART_EXIT_CODE } from './update/files.js';
 import { READY_MESSAGE } from './update/supervisor.js';
 import { Gateway } from './services/gateway.js';
+import { guardStdio, isStdioError, safeLog } from './utils/stdio.js';
 
-const print = (lines: string[]) => console.log(lines.join('\n'));
+const print = (lines: string[]) => safeLog('stdout', lines.join('\n'));
 
 async function main() {
+  guardStdio();
   const supervised = process.env.ARSHIA_SUPERVISED === '1' && typeof process.send === 'function';
   const hadServerPort = !!process.env.SERVER_PORT?.trim();
   const fromFile = loadDotEnv();
@@ -28,16 +30,7 @@ async function main() {
   const app = await buildApp(ctx);
   const { core } = ctx;
 
-  process.on('unhandledRejection', (reason) => ctx.logs.event('error', 'process', `Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`));
-  process.on('uncaughtException', (err) => {
-    ctx.logs.event('error', 'process', `Uncaught exception: ${err.message}`);
-    ctx.logs.flush();
-    try {
-      ctx.db.flush();
-    } catch {
-      /* ignore */
-    }
-  });
+  installProcessHandlers(ctx);
 
   let gateway: Gateway | null = null;
   let shuttingDown = false;
@@ -127,7 +120,39 @@ async function main() {
   ctx.logs.event('info', 'process', `Arshia-Panel ${config.version} started — panel: ${shown?.panelUrl ?? `socket ${config.socketPath}`}${shown ? ` (${sourceLabel(shown.source)})` : ''}, port: ${actualPort ?? 'socket'} (${config.socketPath ? 'socket' : config.portSource}), Node ${process.version}`);
 }
 
+/**
+ * Last-resort handlers. They must never recurse: an error raised while handling one (e.g. a console write to a closed
+ * pipe) is dropped, and errors caused by a dead stdout/stderr are ignored instead of logged (logging them writes to it again).
+ */
+export function installProcessHandlers(ctx: { logs: { event: (...a: any[]) => void; flush: () => void }; db: { flush: () => void } }) {
+  let handling = false;
+  const handle = (kind: string, err: unknown) => {
+    if (handling || isStdioError(err)) return;
+    handling = true;
+    try {
+      ctx.logs.event('error', 'process', `${kind}: ${err instanceof Error ? err.message : String(err)}`);
+      if (kind === 'Uncaught exception') {
+        ctx.logs.flush();
+        ctx.db.flush();
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      handling = false;
+    }
+  };
+  const onRejection = (reason: unknown) => handle('Unhandled rejection', reason);
+  const onException = (err: unknown) => handle('Uncaught exception', err);
+  process.on('unhandledRejection', onRejection);
+  process.on('uncaughtException', onException);
+  return () => {
+    process.off('unhandledRejection', onRejection);
+    process.off('uncaughtException', onException);
+  };
+}
+
 export function startServer() {
+  guardStdio();
   main().catch((err) => {
     console.error('\n[Arshia-Panel] startup failed:');
     console.error(err instanceof Error ? err.message : err);

@@ -1,11 +1,24 @@
 import { useState } from 'react';
 import { useApi } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
-import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Toggle, useConfirm, useToast } from '../components/ui';
+import { Badge, Button, Card, Field, Flag, Input, Loading, Modal, NumberInput, PageHeader, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, ms } from '../lib/format';
 import type { Can } from '../App';
 
+const STATUS_LABEL: Record<string, () => string> = {
+  online: () => L('آنلاین', 'online'),
+  offline: () => L('آفلاین', 'offline'),
+  mismatch: () => L('ناهمخوان', 'mismatch'),
+  no_address: () => L('بدون آدرس', 'no address'),
+  unknown: () => L('بررسی نشده', 'unknown')
+};
+/** The built-in servers are created with an English note; show it in the UI language (an edited note is shown as typed). */
+const BUILTIN_NOTE: Record<string, () => string> = {
+  'Public address of this panel (IP:port or domain)': () => L('آدرس عمومی همین پنل (IP:پورت یا دامنه)', 'Public address of this panel (IP:port or domain)'),
+  'HTTPS name in front of the panel port (PUBLIC_DOMAIN / Settings → Network); WS and HTTPUpgrade configs (XHTTP too when enabled)': () =>
+    L('نام HTTPS جلوی پورت پنل (PUBLIC_DOMAIN / تنظیمات ← شبکه)؛ کانفیگ‌های WS و HTTPUpgrade (و XHTTP در صورت فعال بودن)', 'HTTPS name in front of the panel port (PUBLIC_DOMAIN / Settings → Network); WS and HTTPUpgrade configs (XHTTP too when enabled)')
+};
 const TONE: Record<string, 'ok' | 'bad' | 'warn' | 'default'> = { online: 'ok', offline: 'bad', mismatch: 'warn', no_address: 'default', unknown: 'default' };
 
 export function ServersPage({ can }: { can: Can }) {
@@ -31,15 +44,17 @@ export function ServersPage({ can }: { can: Can }) {
         {d.items.map((s: any) => (
           <Card key={s.id} bodyClass="space-y-2">
             <div className="flex items-center gap-2">
+              <Flag c={s.country} />
               <span className="font-semibold">{s.name}</span>
               <Badge>{s.kind}</Badge>
-              <Badge tone={TONE[s.status] ?? 'default'}>{s.status}</Badge>
+              <Badge tone={TONE[s.status] ?? 'default'}>{STATUS_LABEL[s.status]?.() ?? s.status}</Badge>
               {!s.enabled && <Badge>{L('خاموش', 'disabled')}</Badge>}
             </div>
+            <Flag c={s.country} withName />
             <div className="ltr text-sm">{s.endpoint ? `${s.endpoint.tls ? 'https' : 'http'}://${s.endpoint.address}:${s.endpoint.port}` : '—'}</div>
             <div className="text-xs text-muted">{s.lastCheckAt ? `${L('بررسی', 'checked')} ${ago(s.lastCheckAt)}${s.latencyMs != null ? ` · ${ms(s.latencyMs)}` : ''}` : L('بررسی نشده', 'not checked')}{s.protocols.length ? ` · ${s.protocols.join(', ')}` : ''}</div>
             {s.lastError && <div className="text-xs text-bad">{s.lastError}</div>}
-            {s.note && <div className="text-xs text-muted">{s.note}</div>}
+            {s.note && <div className="text-xs text-muted">{BUILTIN_NOTE[s.note]?.() ?? s.note}</div>}
             <div className="flex flex-wrap gap-1">
               <Button size="sm" variant="ghost" icon="refresh" onClick={async () => { await post(`/api/admin/servers/${s.id}/check`); reload(); }}>{L('بررسی', 'Check')}</Button>
               <Button size="sm" variant="ghost" icon="globe" disabled={!s.endpoint} onClick={async () => { setCheck({ loading: true, name: s.name }); try { setCheck({ ...(await post('/api/admin/connectivity-check', { serverId: s.id })), name: s.name }); } catch (e) { setCheck(null); toast((e as Error).message, 'bad'); } }}>{L('بررسی اتصال عمومی', 'Public connectivity check')}</Button>

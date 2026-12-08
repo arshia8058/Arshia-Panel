@@ -8,7 +8,7 @@ let n = 0, raw = 0, br = 0;
 const walk = (d) => {
   for (const f of fs.readdirSync(d)) {
     const p = path.join(d, f);
-    if (fs.statSync(p).isDirectory()) { walk(p); continue; }
+    if (fs.statSync(p).isDirectory()) { if (f !== 'flags') walk(p); continue; }
     if (!/\.(js|css|svg|html|json|txt)$/.test(f)) continue;
     const buf = fs.readFileSync(p);
     if (buf.length < 1024) continue;

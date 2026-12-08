@@ -24,11 +24,13 @@ export const networkSettingsSchema = z.object({
   /** Plain DNS name (A record) of the panel port, used instead of the raw IP for direct IP:port configs and the
    *  Telegram proxy (Altare: Network → Domains, kind A, e.g. direct.example.com). Env DIRECT_DOMAIN wins. */
   directDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. direct.example.com').default(''),
-  /** Offer XHTTP (cleartext, packet-up / stream-up) on the HTTPS name too. Off by default: behind an HTTPS edge only
-   *  WS, WS-0RTT, HTTPUpgrade (and SS-WS) are served, which every client imports; XHTTP stays on direct IP:port. */
-  xhttpOnEdge: z.boolean().default(false),
+  /** Offer XHTTP on the HTTPS name too (TLS + ALPN h2 to the edge, packet-up: the mode every CDN passes). On by default;
+   *  turn it off to serve only WS, WS-0RTT, HTTPUpgrade (and SS-WS) there. Direct IP:port XHTTP is unaffected. */
+  xhttpOnEdge: z.boolean().default(true),
   /** Optional support link sent to client apps (support-url header). */
   supportUrl: z.string().trim().max(300).regex(/^$|^(https?:\/\/|tg:\/\/)\S+$/, 'http(s):// or tg:// link').default(''),
+  /** Put the server's country flag (emoji, from a runtime GeoIP lookup) in front of the server name in config names. */
+  remarkFlag: z.boolean().default(true),
   /** Remark prefix for generated config names. */
   remarkPrefix: z.string().trim().max(40).default('Arshia'),
   /** Subscription refresh hint for clients (hours). */
@@ -72,6 +74,13 @@ export class SettingsService {
 
   constructor(private readonly db: DB) {
     this.cache = this.load();
+    // 1.2.0: XHTTP on the HTTPS name now uses HTTP/2 + packet-up (the Amyrax-style config that is fast through
+    // Cloudflare) and is on by default. 1.1.1/1.1.2 stored the old default (off) whenever Network was saved, so it is
+    // turned on once; an admin who turns it off again afterwards keeps it off.
+    if (this.getState('xhttp-edge-h2') !== '1') {
+      if (!this.cache.network.xhttpOnEdge) this.update('network', { xhttpOnEdge: true });
+      this.setState('xhttp-edge-h2', '1');
+    }
   }
 
   private read(key: string): unknown {

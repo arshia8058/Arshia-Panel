@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { useApi } from '../lib/hooks';
-import { Card, ErrorBanner, Loading, PageHeader, StatCard, Badge } from '../components/ui';
+import { Card, ErrorBanner, Flag, Loading, PageHeader, StatCard, Badge } from '../components/ui';
 import { L } from '../lib/i18n';
 import { bytes, ago, duration, fa } from '../lib/format';
 import { StatusLabel } from '../lib/common';
@@ -30,7 +30,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         <StatCard label={L('حافظهٔ پنل', 'Panel memory')} value={bytes(d.system.rss)} hint={`${L('آزاد سیستم', 'host free')}: ${bytes(d.system.memFree)}`} />
         <StatCard label={L('کل مصرف', 'Lifetime traffic')} value={bytes(d.lifetimeTraffic)} />
       </div>
-      {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} />}
+      {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} location={d.location} />}
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title={L('وضعیت پروتکل‌ها', 'Protocol status')} className="lg:col-span-2" action={<button className="text-xs text-accent" onClick={() => navigate('protocols')}>{L('جزئیات', 'Details')}</button>}>
           <div className="divide-y divide-line">
@@ -91,7 +91,7 @@ export function Row({ k, v }: { k: string; v: React.ReactNode }) {
 }
 
 /** Real host specifications (read from the OS on every refresh). */
-export function SpecsCard({ s, rss }: { s: any; rss: number }) {
+export function SpecsCard({ s, rss, location }: { s: any; rss: number; location?: any }) {
   const memUsed = s.memTotal - s.memFree;
   const memPct = s.memTotal ? (memUsed / s.memTotal) * 100 : 0;
   const diskPct = s.disk?.total ? ((s.disk.total - s.disk.free) / s.disk.total) * 100 : 0;
@@ -102,7 +102,8 @@ export function SpecsCard({ s, rss }: { s: any; rss: number }) {
     [L('شبکه (کل)', 'Network (total)'), s.net ? <span className="ltr">↓ {bytes(s.net.rx)} · ↑ {bytes(s.net.tx)}</span> : '—', s.net?.ifaces?.join(', ')],
     [L('آپتایم', 'Uptime'), duration(s.hostUptimeSec), `${L('پنل', 'panel')} ${duration(s.panelUptimeSec)}`],
     [L('سیستم‌عامل', 'OS'), <span className="ltr">{s.os}</span>, `${s.arch} · kernel ${s.kernel}${s.virt ? ` · ${s.virt}` : ''}`],
-    ['Node.js', <span className="ltr">{s.node}</span>, s.xray ? `Xray ${s.xray}` : undefined]
+    ['Node.js', <span className="ltr">{s.node}</span>, s.xray ? `Xray ${s.xray}` : undefined],
+    ...(location !== undefined ? [[L('موقعیت سرور', 'Server location'), <Flag c={location} withName />, location?.ip ? `GeoIP · ${location.ip}` : undefined] as [string, React.ReactNode, string?]] : [])
   ];
   return (
     <Card title={L('مشخصات سرور', 'Server specs')}>

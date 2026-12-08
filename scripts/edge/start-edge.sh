@@ -1,6 +1,6 @@
 #!/bin/sh
 # Emulates the Altare HTTPS edge (Network → Domains → HTTPS name) in front of the panel port for the real tests:
-# TLS termination with a certificate for NAME, HTTP/1.1 to the origin, WebSocket upgrades, X-Forwarded-*,
+# TLS termination with a certificate for NAME, HTTP/2 + HTTP/1.1 to clients (like Cloudflare), HTTP/1.1 to the origin, WebSocket upgrades, X-Forwarded-*,
 # pooled keep-alive upstream connections (one origin connection carries many clients' requests), no buffering.
 # usage: start-edge.sh <name> <listen port> <panel host:port> <work dir>      (DOCKER=1 → nginx:alpine on host network)
 set -e
@@ -22,7 +22,7 @@ http {
   map \$http_upgrade \$connection_upgrade { default upgrade; '' ''; }
   upstream panel { server $UP; keepalive 16; }
   server {
-    listen $LISTEN ssl;
+    listen $LISTEN ssl http2;
     server_name $NAME;
     ssl_certificate $DIR/edge.pem;
     ssl_certificate_key $DIR/edge.key;

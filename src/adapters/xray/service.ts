@@ -115,7 +115,7 @@ export class XrayAdapter implements ProtocolAdapter {
         if (!ib.enabled || !user.allowedProtocols.includes(ib.protocol)) continue;
         if (ib.settings.security === 'reality' && !ib.settings.realityPublicKey) continue;
         if (ep.httpOnly && !edgeCapable(ib, ep.edgeXhttp)) continue;
-        for (const v of clientVariants(ib)) out.push(entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep));
+        for (const v of clientVariants(ib, !!ep.httpOnly)) out.push(entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep));
       }
     }
     return out;

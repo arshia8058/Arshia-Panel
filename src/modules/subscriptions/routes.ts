@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import QRCode from 'qrcode';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AppContext } from '../../context.js';
 import { sha256 } from '../../security/crypto.js';
 import { detectClient, detectFormat, render, tailorFor } from './formats.js';
@@ -10,6 +12,21 @@ import { subUrls } from '../../admin/routes.js';
 import { TZ_OFFSET_MS } from '../users/service.js';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+/** Bundled SVG flag as an inline data: image (the page's CSP only allows data: images; works offline and on Windows). */
+const flagCache = new Map<string, string>();
+function flagImg(webDir: string, code: string | null, title: string): string {
+  if (!code || !/^[a-z]{2}$/.test(code)) return '';
+  let uri = flagCache.get(code);
+  if (uri === undefined) {
+    try {
+      uri = `data:image/svg+xml;base64,${fs.readFileSync(path.join(webDir, 'flags', `${code}.svg`)).toString('base64')}`;
+    } catch {
+      uri = '';
+    }
+    flagCache.set(code, uri);
+  }
+  return uri ? `<img class="flag" src="${uri}" alt="${code.toUpperCase()}" title="${esc(title)}" width="20" height="15">` : '';
+}
 const fmtB = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GiB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MiB` : `${(n / 1024).toFixed(0)} KiB`);
 const STATUS_FA: Record<string, string> = { active: 'فعال', on_hold: 'در انتظار اولین اتصال', suspended: 'غیرفعال', expired: 'منقضی', limited: 'حجم تمام شده' };
 
@@ -143,8 +160,11 @@ async function page(ctx: AppContext, u: NonNullable<ReturnType<AppContext['core'
         if (singboxSupports(e)) links.push(`<a class="pill" href="${esc(`${base}?format=singbox&i=${xi}`)}" target="_blank" rel="noopener">↗ sing-box</a>`);
       } else if (e.params.tme) links.push(`<a class="pill" href="${esc(e.params.tme)}" target="_blank" rel="noopener">↗ ${t.open}</a>`);
       const qr = await qrSvg(e.link);
+      const sv = e.endpoint.serverId != null ? ctx.core.getServer(e.endpoint.serverId) : null;
+      const geo = sv ? ctx.core.serverCountry(sv) : null;
+      const flag = geo ? flagImg(ctx.config.webDir, geo.code, geo.name || geo.code?.toUpperCase() || '') : '';
       return `<div class="cfg">
-<div class="cfg-main"><div class="cfg-title" dir="ltr"><span class="nw">${esc(proto)}</span><span class="dot">·</span><span class="nw">${esc(variant)}</span></div>
+<div class="cfg-main"><div class="cfg-title" dir="ltr">${flag}<span class="nw">${esc(proto)}</span><span class="dot">·</span><span class="nw">${esc(variant)}</span></div>
 <div class="cfg-sub" dir="ltr">${esc(e.remark)}</div>
 <div class="cfg-link" dir="ltr">${esc(e.link.slice(0, 60))}…</div>
 ${links.length ? `<div class="pills">${links.join('')}</div>` : ''}</div>
@@ -184,7 +204,7 @@ button{font:inherit;cursor:pointer}.main-btn{background:linear-gradient(90deg,va
 .fmt{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;text-align:start}.fmt svg{opacity:.7;flex:none}
 .cfgs-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}.cfgs-head .ico{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;background:rgba(57,255,136,.14);color:var(--ac);flex:none}.cfgs-head .grow{flex:1;min-width:0}
 .cfg{display:flex;gap:12px;align-items:flex-start;padding:14px 0;border-bottom:1px solid var(--line)}.cfg:last-child{border-bottom:0}.cfg-main{flex:1;min-width:0}
-.cfg-title{font-weight:800;font-size:15px;display:flex;flex-wrap:wrap;column-gap:6px;row-gap:0}html[dir=rtl] .cfg-title{justify-content:flex-end}.dot{color:var(--mut)}
+.cfg-title{font-weight:800;font-size:15px;display:flex;flex-wrap:wrap;align-items:center;column-gap:6px;row-gap:0}.flag{width:20px;height:15px;border-radius:3px;object-fit:cover;box-shadow:0 0 0 1px rgba(255,255,255,.15)}html[dir=rtl] .cfg-title{justify-content:flex-end}.dot{color:var(--mut)}
 .cfg-sub{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:start}.cfg-link{font-size:11.5px;color:rgba(148,160,156,.7);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,monospace;text-align:start}
 .pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}.pill{white-space:nowrap;font-size:12.5px;font-weight:700;color:var(--fg);text-decoration:none;background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:5px 11px}.pill:hover{border-color:rgba(57,255,136,.5);color:var(--ac)}
 .cfg-act{display:flex;gap:8px;flex:none}.ib{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:var(--card2);border:1px solid var(--line);color:var(--fg);list-style:none}.ib::-webkit-details-marker{display:none}

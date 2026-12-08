@@ -27,7 +27,7 @@ override the port / TLS in links, e.g. behind your own HTTPS reverse proxy.
 
 ### Optional: a domain (HTTPS name and/or direct name)
 Not needed — without one everything works on `http://<public-ip>:<port>/` exactly as before. A domain is used *in addition*:
-an HTTPS name gives the panel and subscription a `https://` address and adds WS / HTTPUpgrade configs on port 443 (XHTTP only if Settings → Network → "XHTTP on HTTPS domain" is on)
+an HTTPS name gives the panel and subscription a `https://` address and adds WS / HTTPUpgrade configs and XHTTP (packet-up over HTTP/2) on port 443 (turn XHTTP there off with Settings → Network → "XHTTP on HTTPS domain")
 (useful where plain-HTTP IP:port is filtered); gRPC, REALITY and MTProto always stay on the direct IP:port.
 
 On Altare (other hosts with a managed HTTPS edge work the same way):
@@ -43,7 +43,16 @@ one. If the console shows the server stopped (about 16 s after pressing Update),
 
 ### Environment variables
 See `.env.example`. Most used: `FORCE_HOST` (public IP/host in links), `PUBLIC_DOMAIN` / `DIRECT_DOMAIN` (optional, see above), `LINK_PORT` / `LINK_TLS`, `BASE_PATH`, `DATA_DIR`, `ADMIN_USERNAME`/`ADMIN_PASSWORD`,
-`XRAY_BIN`/`XRAY_VERSION`, `ARSHIA_SECRET_KEY`.
+`XRAY_BIN`/`XRAY_VERSION`, `ARSHIA_SECRET_KEY`, `ARSHIA_NO_GEOIP=1` (never look up the server's country; no flags).
+
+### Server flags
+Servers, Dashboard and the subscription page show each server's country flag, looked up from its public IP (cached; ipwho.is, then
+api.country.is, then ipapi.co) and drawn from bundled SVGs. Config names start with the emoji flag unless Settings → Network → "Server country flag at the start of config names" is off.
+Set `ARSHIA_NO_GEOIP=1` to never send the server address to a GeoIP service.
+
+### Logs
+System events are stored in the database and pruned automatically (older than Settings → event retention days, at most 50 000 rows);
+repeated identical events are folded into one "repeated N times" row. A closed console / log pipe no longer affects the server.
 
 ### Update / backup
 Settings → Update installs new GitHub releases in place (automatic rollback if the new version does not start). Keep `data/` (database,

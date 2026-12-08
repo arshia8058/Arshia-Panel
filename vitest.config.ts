@@ -5,6 +5,7 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 20000,
     hookTimeout: 20000,
-    pool: 'forks'
+    pool: 'forks',
+    env: { ARSHIA_NO_GEOIP: '1' }
   }
 });

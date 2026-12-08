@@ -108,12 +108,12 @@ if (!args.url && !edgeName) {
   record('no domain: no domain warning or nag in the console', !nag, nag ? nag[0].trim().slice(0, 120) : 'clean');
 }
 
-// --edge-xhttp: turn Settings → Network → "XHTTP on HTTPS domain" on (default off) before reading the subscription
-const edgeXhttp = !!args['edge-xhttp'];
+// --edge-xhttp-off: turn Settings → Network → "XHTTP on HTTPS domain" off (default on since 1.2.0) before reading the subscription
+const edgeXhttp = !args['edge-xhttp-off'];
 {
   const n = (await api('GET', '/api/admin/settings')).network;
-  record('setting "XHTTP on HTTPS domain" defaults to off', n.xhttpOnEdge === false, String(n.xhttpOnEdge));
-  if (edgeXhttp) await api('PUT', '/api/admin/settings/network', { xhttpOnEdge: true });
+  if (!args.url) record('setting "XHTTP on HTTPS domain" defaults to on', n.xhttpOnEdge === true, String(n.xhttpOnEdge));
+  await api('PUT', '/api/admin/settings/network', { xhttpOnEdge: edgeXhttp });
 }
 const uname = `rt${Date.now() % 100000}`;
 const user = await api('POST', '/api/admin/users', { username: uname, quotaGb: 1, days: 30 });
@@ -154,8 +154,8 @@ record('subscription (base64, unknown client) returns the full list', links.leng
     const ed = all.filter(isEdge);
     const xh = ed.filter((a) => /type=xhttp/.test(a.l));
     record('HTTPS name: WS/WS-0RTT/HTTPUpgrade configs on <name>:443 with TLS; gRPC/REALITY/MTProto only direct', ed.length > 0 && ed.every((a) => !/type=(grpc|tcp)|security=reality/.test(a.l)), `${ed.length} edge configs`);
-    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON: XHTTP configs also on <name>:443', xh.length > 0, `${xh.length} XHTTP edge configs`);
-    else record('HTTPS name, "XHTTP on HTTPS domain" OFF (default): no XHTTP on <name>:443, XHTTP only direct', xh.length === 0 && all.some((a) => !isEdge(a) && /type=xhttp/.test(a.l)), `${xh.length} XHTTP edge configs`);
+    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON (default): XHTTP on <name>:443 is packet-up with alpn=h2 only', xh.length > 0 && xh.every((a) => /mode=packet-up/.test(a.l) && /alpn=h2(&|$)/.test(a.l)), `${xh.length} XHTTP edge configs`);
+    else record('HTTPS name, "XHTTP on HTTPS domain" OFF: no XHTTP on <name>:443, XHTTP only direct', xh.length === 0 && all.some((a) => !isEdge(a) && /type=xhttp/.test(a.l)), `${xh.length} XHTTP edge configs`);
   }
   record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
   const sh = subUrl.hostname.replace(/^\[|\]$/g, '');

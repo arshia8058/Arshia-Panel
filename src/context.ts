@@ -49,7 +49,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const mk = loadMasterKey(config.dataDir, config.secretKey);
   const box = new SecretBox(mk.key);
   const settings = new SettingsService(db);
-  const logs = new LogService(db, config.quiet);
+  const logs = new LogService(db, config.quiet, 1000, { retentionDays: () => settings.general.eventRetentionDays });
   const auth = new AuthService(db, settings, config);
   const activity = new ActivityService(db);
   const notifications = new NotificationService(db);

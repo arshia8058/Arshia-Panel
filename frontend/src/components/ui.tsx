@@ -430,3 +430,20 @@ export function SearchInput({ value, onChange, placeholder }: { value: string; o
     </div>
   );
 }
+
+/** Country of a server from the panel's runtime GeoIP lookup: a bundled SVG flag (emoji flags do not render on
+ *  Windows), or an honest "unknown" / "looking up" marker. */
+export function Flag({ c, withName = false }: { c?: { code: string | null; name?: string | null; state?: string } | null; withName?: boolean }) {
+  const code = c?.code && /^[a-z]{2}$/.test(c.code) ? c.code : null;
+  const label = code ? c?.name || code.toUpperCase() : c?.state === 'pending' ? L('در حال تشخیص کشور', 'locating…') : L('کشور نامشخص', 'country unknown');
+  return (
+    <span className="inline-flex items-center gap-1.5 align-middle" title={label}>
+      {code ? (
+        <img src={`flags/${code}.svg`} alt={code.toUpperCase()} width={20} height={15} className="h-[15px] w-5 shrink-0 rounded-[3px] object-cover ring-1 ring-line/60" loading="lazy" />
+      ) : (
+        <span aria-label={label} className="inline-flex h-[15px] w-5 shrink-0 items-center justify-center rounded-[3px] border border-dashed border-line text-[9px] text-muted">?</span>
+      )}
+      {withName && <span className="text-xs text-muted">{label}</span>}
+    </span>
+  );
+}

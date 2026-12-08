@@ -95,6 +95,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
         },
         specs: core.serverSpecs(),
+        location: core.panelCountry(),
         system: { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: os.totalmem(), memFree: os.freemem(), load: os.loadavg(), cpus: os.cpus().length },
         health: db.prepare('SELECT ts, cpu_pct, rss_bytes, conns FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 6 * 3600_000),
         recentActivity: db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all(),
@@ -484,7 +485,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       note: z.string().max(500).default('')
     });
     s.get('/api/admin/servers', { preHandler: perm('dashboard.read') }, async () => ({
-      items: core.listServers().map((sv) => ({ ...sv, endpoint: core.endpointFor(sv) })),
+      items: core.listServers().map((sv) => ({ ...sv, endpoint: core.endpointFor(sv), country: core.serverCountry(sv) })),
       publicPort: core.publicPort,
       publicUrl: ctx.publicUrl.value?.panelUrl ?? null,
       publicSource: ctx.publicUrl.value?.source ?? null

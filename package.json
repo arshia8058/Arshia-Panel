@@ -1,6 +1,6 @@
 {
   "name": "arshia-panel",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Arshia-Panel - One Panel. Multiple Protocols. Real Connectivity. Self-hosted Xray + Telegram MTProto management panel",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
   "scripts": {
     "build": "npm run build:server && npm run build:web",
     "build:server": "tsc -p tsconfig.json",
-    "build:web": "vite build --config frontend/vite.config.ts && node scripts/precompress.mjs dist/web",
+    "build:web": "vite build --config frontend/vite.config.ts && node scripts/copy-flags.mjs dist/web/flags && node scripts/precompress.mjs dist/web",
     "start": "node dist/server/index.js",
     "dev:web": "vite --config frontend/vite.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p frontend/tsconfig.json --noEmit",
@@ -40,6 +40,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "^10.7.1",
     "esbuild": "^0.28.2",
+    "flag-icons": "^7.6.0",
     "jsqr": "^1.4.0",
     "postcss": "^8.5.34",
     "react": "^18.3.1",
