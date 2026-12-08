@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.3.0] - 2026-12-08
+Real benchmark per config, Smart Connection, a Monitoring page and a measured performance review (docs/PERFORMANCE.md).
+- **Benchmark & Smart (new page).** The admin runs a real benchmark through Loopback or any configured server: every enabled config
+  (each client variant) is dialled with the probe account through a real local Xray client and measured — warm ping, jitter, cold
+  start (TTFB), TLS handshake to the target, download, upload and loss (failed probes). Bounded (≤ 60 probes, ≤ 50 MiB down,
+  ≤ 25 MiB up per config), one run at a time, ≥ 20 s apart, stored for 30 days. Missing values show "Not Tested". Target: Settings →
+  Network → "Benchmark target" (default `https://speed.cloudflare.com`).
+- **Smart Connection.** Score 0-100 from measured values only (latency, jitter, cold start, throughput, × (1 − loss)²); best config and
+  a fallback on another transport family. Optional "order subscription configs by benchmark score" (`smartOrder`, **off by default**).
+  Labelled honestly: server-side measurements, not the user's network.
+- **Monitoring (new page).** Live CPU / load / memory, gateway bandwidth and active connections, per-protocol traffic, Xray / MTProto /
+  bot status, error and warning counts (1 h) with the latest ten, per-inbound health from the last real test, benchmark summary.
+  `GET /api/admin/monitor`.
+- **Performance review (measured, docs/PERFORMANCE.md).** `scripts/proto-bench.mjs` measures every config at 0/40/80 ms emulated
+  RTT. The gateway is not the bottleneck for WS / HTTPUpgrade / XHTTP / REALITY (Gbit/s pipes). gRPC is limited by Xray's grpc-go flow
+  control (~280 Mbit/s at 40 ms): a direct gRPC splice was built and measured with no gain and +50 ms TTFB, so it was not kept. No
+  Xray tuning was kept without a measured gain.
+- **Protocols:** feasibility matrix in docs/PERFORMANCE.md. No protocol was added: Hysteria2 / TUIC / QUIC need UDP (unsupported on a
+  single TCP port, not implemented), Shadowsocks raw / SS-2022 cannot share the port with MTProto, plaintext SOCKS5 / HTTP CONNECT have
+  no value in filtered networks. Every existing protocol is unchanged and still passes real traffic in CI.
+- Schema 3 (`benchmarks` table, idempotent). Upgrade 1.2.0 → 1.3.0 → rollback to 1.2.0 keeps users, subscription path and links.
+- CI: `real-connectivity --long` now also runs the admin benchmark against a local target, checks Smart Connection ordering and the
+  monitor endpoint.
+
 ## [1.2.0] - 2026-12-08
 XHTTP through the HTTPS name, server country flags, a faster gRPC path and a fix for a log flood that could fill the disk.
 - **Log flood fix (critical).** When the terminal / pipe reading the panel's output closed (closed SSH session, restarted host log

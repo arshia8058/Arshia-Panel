@@ -13,10 +13,12 @@ export const NAV = [
   { id: 'protocols', label: L('پروتکل‌ها', 'Protocols'), icon: 'protocol', group: 'net' },
   { id: 'mtproto', label: L('پروکسی تلگرام', 'Telegram Proxy'), icon: 'telegram', group: 'net' },
   { id: 'servers', label: L('سرورها', 'Servers'), icon: 'server', group: 'net' },
+  { id: 'performance', label: L('بنچمارک و اتصال هوشمند', 'Benchmark & Smart'), icon: 'analytics', group: 'net' },
   { id: 'analytics', label: L('آمار ترافیک', 'Traffic Analytics'), icon: 'analytics', group: 'ops' },
   { id: 'logs', label: L('گزارش فعالیت', 'Activity Logs'), icon: 'activity', group: 'ops' },
   { id: 'bot', label: L('ربات تلگرام', 'Telegram Bot'), icon: 'bot', group: 'ops' },
   { id: 'settings', label: L('تنظیمات', 'Settings'), icon: 'settings', group: 'system' },
+  { id: 'monitoring', label: L('مانیتورینگ', 'Monitoring'), icon: 'activity', group: 'system' },
   { id: 'health', label: L('سلامت سیستم', 'System Health'), icon: 'health', group: 'system' }
 ];
 const GROUPS = [

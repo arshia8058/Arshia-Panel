@@ -18,6 +18,8 @@ const AnalyticsPage = lazy(() => import('./pages/Analytics').then((m) => ({ defa
 const LogsPage = lazy(() => import('./pages/Logs').then((m) => ({ default: m.LogsPage })));
 const BotPage = lazy(() => import('./pages/Bot').then((m) => ({ default: m.BotPage })));
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.SettingsPage })));
+const PerformancePage = lazy(() => import('./pages/Performance').then((m) => ({ default: m.PerformancePage })));
+const MonitoringPage = lazy(() => import('./pages/Monitoring').then((m) => ({ default: m.MonitoringPage })));
 const HealthPage = lazy(() => import('./pages/Health').then((m) => ({ default: m.HealthPage })));
 
 export interface AuthStatus {
@@ -126,6 +128,10 @@ function Page({ route, navigate, can, onChanged }: { route: string; navigate: (r
       return <SettingsPage can={can} onChanged={onChanged} />;
     case 'health':
       return <HealthPage can={can} />;
+    case 'performance':
+      return <PerformancePage can={can} />;
+    case 'monitoring':
+      return <MonitoringPage />;
     default:
       return <DashboardPage navigate={navigate} />;
   }
