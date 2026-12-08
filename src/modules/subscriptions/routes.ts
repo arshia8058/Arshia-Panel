@@ -43,6 +43,10 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
       .header('profile-update-interval', String(ctx.settings.network.subUpdateHours))
       .header('profile-title', `base64:${Buffer.from(`${ctx.settings.general.instanceName} · ${u.username}`).toString('base64')}`)
       .header('cache-control', 'no-store');
+    // the page this subscription is shown on (Hiddify / Streisand show it as the profile's web page)
+    const pageUrl = subUrls(ctx, token)[0]?.url;
+    if (pageUrl) reply.header('profile-web-page-url', pageUrl);
+    if (ctx.settings.network.supportUrl) reply.header('support-url', ctx.settings.network.supportUrl);
     if (format === 'json') {
       return { username: u.username, status: u.effectiveStatus, usedUp: u.usedUp, usedDown: u.usedDown, quotaBytes: u.quotaBytes, expireAt: u.expireAt, configs: entries.map((e) => ({ remark: e.remark, protocol: e.protocol, transport: e.transport, link: e.link })) };
     }
@@ -51,7 +55,9 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
       return reply.type('text/html; charset=utf-8').header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'self'; base-uri 'none'; form-action 'none'").send(await page(ctx, u, token, entries, lang));
     }
     const out = render(format, entries, { single: single !== null, fragment: { packets: ctx.settings.network.fragmentPackets, length: ctx.settings.network.fragmentLength, interval: ctx.settings.network.fragmentInterval } });
-    if (q.download === '1') reply.header('content-disposition', `attachment; filename="${u.username}.${out.ext}"`);
+    // file name for apps that name the profile after it (Hiddify / Clash); `download=1` forces a download in browsers
+    const fname = `${ctx.settings.general.instanceName}-${u.username}.${out.ext}`.replace(/[^\w.\-]+/g, '_');
+    reply.header('content-disposition', `${q.download === '1' ? 'attachment' : 'inline'}; filename="${fname}"; filename*=UTF-8''${encodeURIComponent(fname)}`);
     return reply.type(out.type).send(out.body);
   });
 

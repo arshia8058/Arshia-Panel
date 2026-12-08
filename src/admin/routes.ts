@@ -58,6 +58,14 @@ export function subUrls(ctx: AppContext, token: string) {
   const pub = ctx.publicUrl.value;
   const ln = ctx.settings.network;
   // Same address as the configs: direct public IP:port (or FORCE_HOST / link host). Never 0.0.0.0, never a fallback.
+  // HTTPS name first (client apps and filtered networks need https), then the direct address
+  const h = ctx.core.httpsName();
+  if (h) out.push({ name: 'HTTPS', url: `https://${h.name}${base}/sub/${token}` });
+  const direct = ctx.core.directName();
+  if (direct) {
+    out.push({ name: 'Direct', url: `http://${direct}:${Number(process.env.LINK_PORT) || ln.linkPort || ctx.core.publicPort}${base}/sub/${token}` });
+    return out;
+  }
   const e = linkEndpoint({ linkHost: ln.linkHost, linkPort: ln.linkPort, linkTls: ln.linkTls, publicUrl: pub, listenPort: ctx.core.publicPort, env: {} });
   if (!e) return out;
   if (ln.linkHost) out.push({ name: 'Direct', url: `${linkOrigin(e)}${base}/sub/${token}` });
@@ -83,7 +91,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         services: {
           xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, startedAt: core.xray.startedAt },
           mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
-          publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort },
+          publicAddress: { url: core.panelUrl(), source: core.httpsName()?.source ?? ctx.publicUrl.value?.source ?? null, port: core.publicPort, httpsName: core.httpsName()?.name ?? null, directName: core.directName() || null },
           bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
         },
         specs: core.serverSpecs(),

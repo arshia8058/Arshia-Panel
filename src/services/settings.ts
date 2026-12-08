@@ -18,6 +18,14 @@ export const networkSettingsSchema = z.object({
   /** Public port used in links (0 = the port the panel listens on / the detected public port). */
   linkPort: z.number().int().min(0).max(65535).default(0),
   linkTls: z.boolean().default(false),
+  /** HTTPS name in front of the panel port (Altare: Network → Domains, kind HTTPS, e.g. my-app.go.altare.global).
+   *  Panel URL, subscription URL and every WS/HTTPUpgrade/XHTTP config use https://<name>:443. Env PUBLIC_DOMAIN wins. */
+  publicDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. my-app.go.altare.global').default(''),
+  /** Plain DNS name (A record) of the panel port, used instead of the raw IP for direct IP:port configs and the
+   *  Telegram proxy (Altare: Network → Domains, kind A, e.g. tg-my-app.go.altare.global). Env DIRECT_DOMAIN wins. */
+  directDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. tg-my-app.go.altare.global').default(''),
+  /** Optional support link sent to client apps (support-url header). */
+  supportUrl: z.string().trim().max(300).regex(/^$|^(https?:\/\/|tg:\/\/)\S+$/, 'http(s):// or tg:// link').default(''),
   /** Remark prefix for generated config names. */
   remarkPrefix: z.string().trim().max(40).default('Arshia'),
   /** Subscription refresh hint for clients (hours). */

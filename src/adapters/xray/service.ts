@@ -4,7 +4,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { AdapterUser, Capability, ConfigEntry, Endpoint, Health, ProtocolAdapter, StatusLabel } from '../types.js';
 import { ensureXray, xrayAsset, type XrayBinary } from './binary.js';
-import { buildServerConfig, clientVariants, entryFromParams, outboundFromParams, paramsFor, parseShareLink, rawPiped, type InboundRow, type RealityKeys, type Variant, type XrayParams } from './config.js';
+import { buildServerConfig, clientVariants, edgeCapable, entryFromParams, outboundFromParams, paramsFor, parseShareLink, rawPiped, type InboundRow, type RealityKeys, type Variant, type XrayParams } from './config.js';
 import { freePort, tcpProbe } from '../../utils/net.js';
 
 export type XrayState = 'idle' | 'installing' | 'starting' | 'running' | 'crashed' | 'stopped' | 'error';
@@ -114,6 +114,7 @@ export class XrayAdapter implements ProtocolAdapter {
       for (const ib of this.d.listInbounds()) {
         if (!ib.enabled || !user.allowedProtocols.includes(ib.protocol)) continue;
         if (ib.settings.security === 'reality' && !ib.settings.realityPublicKey) continue;
+        if (ep.httpOnly && !edgeCapable(ib)) continue;
         for (const v of clientVariants(ib)) out.push(entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep));
       }
     }

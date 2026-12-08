@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,15 +17,27 @@ import { MtprotoAdapter } from '../adapters/mtproto/service.js';
 import { mtprotoProbe } from '../adapters/mtproto/client.js';
 import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
-import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
+import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
 import type { Gateway } from './gateway.js';
 
+/** Host name from a value that may carry a scheme, port or path ('https://a.b:443/x' → 'a.b'). */
+export function hostOnly(v: string | undefined | null): string {
+  const s = (v || '').trim().toLowerCase();
+  if (!s) return '';
+  try {
+    return new URL(/^[a-z]+:\/\//.test(s) ? s : `https://${s}`).hostname.replace(/\.$/, '');
+  } catch {
+    return '';
+  }
+}
+
 export interface ServerRow {
   id: number;
   name: string;
-  kind: 'auto' | 'custom';
+  /** auto = direct public IP:port (or DIRECT_DOMAIN); https = the HTTPS name (PUBLIC_DOMAIN) on :443; custom = admin-defined */
+  kind: 'auto' | 'https' | 'custom';
   address: string;
   port: number;
   tls: boolean;
@@ -161,10 +174,17 @@ export class PanelCore {
       }
       this.settings.setState('inboundSeed', String(INBOUND_SEED_VERSION));
     }
+    // inbounds parked by a rollback to a pre-1.1.0 version come back on
+    const parked = this.settings.getState('parkedInbounds');
+    if (parked) {
+      for (const tag of JSON.parse(parked) as string[]) this.db.prepare('UPDATE inbounds SET enabled = 1 WHERE tag = ?').run(tag);
+      this.settings.setState('parkedInbounds', '');
+    }
     if (!this.settings.getState('reality')) this.settings.setState('reality', this.box.encrypt(JSON.stringify(newRealityKeys())));
     for (const p of ['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto']) this.db.prepare('INSERT OR IGNORE INTO protocols(name) VALUES (?)').run(p);
     const kinds = new Set((this.db.prepare('SELECT kind FROM servers').all() as Array<{ kind: string }>).map((r) => r.kind));
     if (!kinds.has('auto')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Direct', 'auto', '', 0, 0, 1, ?, 'Public address of this panel (IP:port or domain)')").run(now);
+    if (!kinds.has('https')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('HTTPS', 'https', '', 443, 1, 1, ?, 'HTTPS name in front of the panel port (PUBLIC_DOMAIN / Settings → Network); WS, HTTPUpgrade and XHTTP configs')").run(now);
     if (!this.settings.getState('probe')) this.settings.setState('probe', this.box.encrypt(JSON.stringify({ uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() })));
   }
 
@@ -367,12 +387,54 @@ export class PanelCore {
   }
 
   /** Resolves a server row to the concrete endpoint clients use right now (null when it has no address). */
+  /** HTTPS name in front of the panel: PUBLIC_DOMAIN → Settings → learned from an https admin visit → ALTARE_URL. */
+  httpsName(): { name: string; source: string } | null {
+    const env = process.env;
+    const pick: Array<[string, string]> = [
+      ['PUBLIC_DOMAIN', hostOnly(env.PUBLIC_DOMAIN)],
+      ['settings', this.settings.network.publicDomain],
+      ['learned', this.settings.getState('learnedHttpsName') || ''],
+      ['ALTARE_URL', hostOnly(env.ALTARE_URL)]
+    ];
+    for (const [source, name] of pick) if (name && !net.isIP(name) && name.includes('.')) return { name, source };
+    return null;
+  }
+
+  /** Plain DNS name for direct IP:port links and MTProto: DIRECT_DOMAIN → Settings (else the detected host/IP). */
+  directName(): string {
+    const n = hostOnly(process.env.DIRECT_DOMAIN) || this.settings.network.directDomain;
+    return n && !net.isIP(n) ? n : '';
+  }
+
+  /** Remember the HTTPS name an admin opened the panel with (only used when none is configured). */
+  learnHttpsName(host: string): boolean {
+    const h = hostOnly(host);
+    if (!h || net.isIP(h) || this.settings.getState('learnedHttpsName') === h) return false;
+    this.settings.setState('learnedHttpsName', h);
+    return true;
+  }
+
+  /** Panel URL shown everywhere (READY block, dashboard): the HTTPS name when there is one. */
+  panelUrl(): string | null {
+    const h = this.httpsName();
+    if (h) return `https://${h.name}${this.o.basePath}/`;
+    return this.publicUrl.value?.panelUrl ?? null;
+  }
+
   endpointFor(s: ServerRow): Endpoint | null {
     const base = this.o.basePath;
+    if (s.kind === 'https') {
+      const h = this.httpsName();
+      if (!h) return null;
+      return { serverId: s.id, name: s.name, address: h.name, port: 443, tls: true, sni: h.name, hostHeader: h.name, fingerprint: s.fingerprint || 'chrome', pathPrefix: base, httpOnly: true };
+    }
     if (s.kind === 'auto') {
       const n = this.settings.network;
-      const e = linkEndpoint({ linkHost: n.linkHost, linkPort: n.linkPort, linkTls: n.linkTls, publicUrl: this.publicUrl.value, listenPort: this.publicPort });
-      if (!e) return null;
+      const direct = this.directName();
+      const e = direct
+        ? { host: direct, port: Number(process.env.LINK_PORT) || n.linkPort || this.publicPort, tls: false }
+        : linkEndpoint({ linkHost: n.linkHost, linkPort: n.linkPort, linkTls: n.linkTls, publicUrl: this.publicUrl.value, listenPort: this.publicPort });
+      if (!e || !e.port) return null;
       return { serverId: s.id, name: s.name, address: e.host, port: e.port, tls: e.tls, sni: e.tls ? e.host : '', hostHeader: e.tls ? e.host : '', fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
     }
     if (!s.address || !s.port) return null;
@@ -395,7 +457,8 @@ export class PanelCore {
     const u = this.users.adapterUser(userId);
     if (!u) return [];
     const out: ConfigEntry[] = [];
-    const servers = this.listServers().filter((s) => s.enabled);
+    // the HTTPS name first: it is what most clients in filtered networks can reach
+    const servers = this.listServers().filter((s) => s.enabled).sort((a, b) => (a.kind === 'https' ? 0 : 1) - (b.kind === 'https' ? 0 : 1) || a.id - b.id);
     for (const s of servers) {
       const ep = this.endpointFor(s);
       if (!ep) continue;
@@ -655,17 +718,23 @@ export class PanelCore {
   configCount(users: UserRow[]): number {
     const servers = this.listServers().filter((s) => s.enabled && this.endpointFor(s));
     const inbounds = this.protocolEnabled('xray') ? this.listInbounds().filter((i) => i.enabled && (i.settings.security !== 'reality' || i.settings.realityPublicKey)) : [];
-    const perProto = new Map<string, number>();
-    for (const ib of inbounds) perProto.set(ib.protocol, (perProto.get(ib.protocol) ?? 0) + clientVariants(ib).length);
+    const count = (edge: boolean) => {
+      const m = new Map<string, number>();
+      for (const ib of inbounds) if (!edge || edgeCapable(ib)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib).length);
+      return m;
+    };
+    const perProtoDirect = count(false);
+    const perProtoEdge = count(true);
     const mt = this.mtproto.health().running;
     const custom = new Map((this.db.prepare('SELECT c.user_id u, COUNT(*) n FROM configurations c JOIN inbounds i ON i.id = c.inbound_id WHERE c.enabled = 1 AND i.enabled = 1 GROUP BY c.user_id').all() as Array<{ u: number; n: number }>).map((r) => [r.u, r.n]));
     let n = 0;
     for (const u of users) {
       if (u.effectiveStatus !== 'active' && u.effectiveStatus !== 'on_hold') continue;
       for (const s of servers) {
+        const ep = this.endpointFor(s)!;
         const ok = (p: string) => u.allowedProtocols.includes(p) && (!s.protocols.length || s.protocols.includes(p));
-        for (const [p, c] of perProto) if (ok(p)) n += c;
-        if (mt && ok('mtproto')) n += 1;
+        for (const [p, c] of ep.httpOnly ? perProtoEdge : perProtoDirect) if (ok(p)) n += c;
+        if (mt && !ep.tls && ok('mtproto')) n += 1;
       }
       n += custom.get(u.id) ?? 0;
     }

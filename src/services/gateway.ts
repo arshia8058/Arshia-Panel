@@ -61,6 +61,78 @@ export class Gateway {
 
   constructor(private readonly d: GatewayDeps) {
     d.httpServer.on('upgrade', (req, socket, head) => this.onUpgrade(req, socket as net.Socket, head));
+    // XHTTP requests that arrive on a shared (reverse-proxy) connection are proxied one request at a time,
+    // ahead of the panel's own request handler.
+    const panel = d.httpServer.listeners('request') as Array<(req: http.IncomingMessage, res: http.ServerResponse) => void>;
+    d.httpServer.removeAllListeners('request');
+    d.httpServer.on('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
+      const r = this.xhttpRoute(`${req.method} ${req.url} HTTP/1.1`);
+      if (r) return this.proxyXhttp(req, res, r);
+      for (const l of panel) l.call(d.httpServer, req, res);
+    });
+  }
+
+  private proxyXhttp(req: http.IncomingMessage, res: http.ServerResponse, route: GatewayRoute) {
+    const st = this.stat(route.protocol);
+    st.total++;
+    st.active++;
+    const client = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || (req.socket.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
+    const headers: http.OutgoingHttpHeaders = { ...req.headers };
+    delete headers.connection;
+    delete headers['keep-alive'];
+    const up = http.request({
+      method: req.method,
+      path: req.url,
+      headers,
+      agent: false,
+      createConnection: () => {
+        const s = net.connect({ host: '127.0.0.1', port: route.port });
+        const ip = net.isIP(client) ? client : '127.0.0.1';
+        const v6 = ip.includes(':');
+        s.write(`PROXY ${v6 ? 'TCP6' : 'TCP4'} ${ip} ${v6 ? '::1' : '127.0.0.1'} ${req.socket.remotePort || 0} ${route.port}\r\n`);
+        s.setNoDelay(true);
+        return s;
+      }
+    });
+    let ended = false;
+    const end = () => {
+      if (!ended) {
+        ended = true;
+        st.active--;
+      }
+    };
+    up.on('response', (r) => {
+      const h = { ...r.headers };
+      delete h.connection;
+      res.writeHead(r.statusCode || 502, h);
+      res.flushHeaders();
+      r.on('data', (d: Buffer) => {
+        st.out += d.length;
+        this.bytesOut += d.length;
+        if (!res.write(d)) r.pause();
+      });
+      res.on('drain', () => r.resume());
+      r.on('end', () => {
+        res.end();
+        end();
+      });
+    });
+    up.on('error', () => {
+      end();
+      if (!res.headersSent) res.writeHead(502).end();
+      else res.destroy();
+    });
+    req.on('data', (d: Buffer) => {
+      st.in += d.length;
+      this.bytesIn += d.length;
+      if (!up.write(d)) req.pause();
+    });
+    up.on('drain', () => req.resume());
+    req.on('end', () => up.end());
+    res.on('close', () => {
+      end();
+      up.destroy();
+    });
   }
 
   async listen(port: number, host: string): Promise<number> {
@@ -78,11 +150,15 @@ export class Gateway {
     });
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     for (const s of this.h2Up.values()) s.destroy();
     this.h2?.close();
-    return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+    const done = new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+    // stop accepting, then end every client connection (panel keep-alive, proxy tunnels, MTProto)
+    for (const s of this.sockets) s.destroy();
+    this.sockets.clear();
+    await done;
   }
 
   private sample() {
@@ -106,7 +182,11 @@ export class Gateway {
     return n;
   }
 
+  private sockets = new Set<net.Socket>();
+
   private onConnection(sock: net.Socket) {
+    this.sockets.add(sock);
+    sock.once('close', () => this.sockets.delete(sock));
     let buf: Buffer = Buffer.alloc(0);
     const timer = setTimeout(() => sock.destroy(), 15000);
     const finish = () => {
@@ -139,9 +219,16 @@ export class Gateway {
         }
         const nl = buf.indexOf('\r\n');
         if (nl < 0 && buf.length < 8192) return;
-        finish();
         const xh = this.xhttpRoute(buf.subarray(0, nl < 0 ? buf.length : nl).toString('latin1'));
-        if (xh) return this.pipe(sock, buf, xh);
+        if (xh) {
+          // A connection from a reverse proxy (X-Forwarded-*) may carry many clients' requests: those go through the
+          // per-request XHTTP proxy below. A direct client's connection is piped whole (fastest, PROXY header).
+          const end = buf.indexOf('\r\n\r\n');
+          if (end < 0 && buf.length < 16384) return;
+          finish();
+          const head = buf.subarray(0, end < 0 ? buf.length : end).toString('latin1');
+          if (!/\r\nx-forwarded-(for|proto|host):/i.test(head)) return this.pipe(sock, buf, xh);
+        } else finish();
         sock.unshift(buf);
         this.d.httpServer.emit('connection', sock);
         sock.resume();

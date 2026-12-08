@@ -3,7 +3,7 @@ import { createContext } from './context.js';
 import { buildApp } from './app.js';
 import { loadNodeSqlite } from './db/driver.js';
 import { loadDotEnv } from './runtime.js';
-import { detectPlatform, resolvePublicUrl, resolveStatic, type PublicUrl } from './services/publicurl.js';
+import { buildPublicUrl, detectPlatform, resolvePublicUrl, resolveStatic, type PublicUrl } from './services/publicurl.js';
 import { bannerLines, listeningLines, localUrlFor, readyLines, sourceLabel } from './startup.js';
 import { RESTART_EXIT_CODE } from './update/files.js';
 import { READY_MESSAGE } from './update/supervisor.js';
@@ -55,9 +55,12 @@ async function main() {
     clearInterval(sweep);
     // the Xray child may get the same signal (process-group stop); never crash-restart it while shutting down
     core.xray.markStopping();
-    const force = setTimeout(() => process.exit(1), 15_000);
+    // keep the intended exit code (75 = "restart me" for the update supervisor) even if a step hangs
+    const force = setTimeout(() => process.exit(exitCode || 1), 10_000);
     force.unref();
+    // open keep-alive panel connections and long-lived proxy tunnels would otherwise keep server.close() waiting forever
     await gateway?.close().catch(() => undefined);
+    app.server.closeAllConnections?.();
     await app.close().catch(() => undefined);
     await ctx.close();
     process.exit(exitCode);
@@ -101,7 +104,9 @@ async function main() {
   }
   const cur = ctx.publicUrl.value;
   if (resolved && (!cur || !['discovered', 'fallback', 'saved'].includes(resolved.source))) ctx.publicUrl.set(resolved);
-  const shown = ctx.publicUrl.value;
+  // the HTTPS name (PUBLIC_DOMAIN / Settings / ALTARE_URL) is the panel's address when there is one
+  const https = core.httpsName();
+  const shown = https ? buildPublicUrl(`https://${https.name}`, config.basePath, https.source as any) : ctx.publicUrl.value;
   print(
     readyLines({
       config,

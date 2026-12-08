@@ -75,7 +75,13 @@ export function requireSession(ctx: AppContext) {
     req.session = session;
     // Learn the public origin from the admin's own (authenticated) browser visit.
     try {
-      if (ctx.publicUrl.learn(originFromRequest(req.headers, req.protocol))) {
+      const origin = originFromRequest(req.headers, req.protocol);
+      if (origin?.startsWith('https://') && !/:\d+$/.test(origin)) {
+        // opened through an HTTPS name (e.g. the Altare edge): that name serves the panel, subscriptions and WS/XHTTP configs
+        if (!ctx.core.httpsName() || ctx.core.httpsName()!.source === 'learned' || ctx.core.httpsName()!.source === 'ALTARE_URL') {
+          if (ctx.core.learnHttpsName(origin)) ctx.logs.event('info', 'network', `HTTPS name learned from admin visit: ${origin}`);
+        }
+      } else if (ctx.publicUrl.learn(origin)) {
         ctx.logs.event('info', 'network', `Public address learned from admin visit: ${ctx.publicUrl.savedOrigin}`);
       }
     } catch {

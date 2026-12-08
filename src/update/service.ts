@@ -1,3 +1,4 @@
+import { compareVersions } from './version.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DB } from '../db/database.js';
@@ -488,6 +489,7 @@ export class UpdateService {
         this.setJob({ phase: 'backing_up', message: 'پشتیبان از نسخهٔ فعلی…' });
         newId = this.makeBackup(meta.fromVersion, 'rollback');
         this.setJob({ phase: 'installing', message: 'در حال بازگرداندن فایل‌ها…' });
+        this.parkNewInbounds(meta.fromVersion);
         restoreAppFromBackup(this.paths, id);
         this.finish(meta.fromVersion, newId, 'rollback');
       } catch (e) {
@@ -497,6 +499,25 @@ export class UpdateService {
       }
     })();
     return this.status();
+  }
+
+  /**
+   * Versions before 1.1.0 only know WS/HTTPUpgrade: they would turn gRPC / XHTTP / REALITY inbounds into broken
+   * HTTPUpgrade links. Before rolling back to such a version those inbounds are disabled and remembered; 1.1.0+
+   * re-enables them on its next start (PanelCore seed), so a rollback followed by a re-update loses nothing.
+   */
+  private parkNewInbounds(target: string) {
+    if (compareVersions(target, '1.1.0') >= 0) return;
+    try {
+      const rows = this.o.db.prepare("SELECT tag FROM inbounds WHERE enabled = 1 AND (transport NOT IN ('ws', 'httpupgrade') OR settings LIKE '%reality%')").all() as Array<{ tag: string }>;
+      if (!rows.length) return;
+      const prev = JSON.parse(this.o.settings.getState('parkedInbounds') || '[]') as string[];
+      this.o.settings.setState('parkedInbounds', JSON.stringify([...new Set([...prev, ...rows.map((r) => r.tag)])]));
+      this.o.db.prepare("UPDATE inbounds SET enabled = 0 WHERE transport NOT IN ('ws', 'httpupgrade') OR settings LIKE '%reality%'").run();
+      this.o.logs.event('info', 'update', `Rollback to ${target}: parked ${rows.length} inbound(s) that version cannot serve (${rows.map((r) => r.tag).join(', ')})`);
+    } catch (e) {
+      this.o.logs.event('warn', 'update', `Could not park new inbounds before rollback: ${(e as Error).message}`);
+    }
   }
 
   /** Called once at startup: records the outcome of an update that restarted into this process. */

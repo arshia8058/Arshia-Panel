@@ -55,6 +55,9 @@ export interface Endpoint {
   fingerprint: string;
   /** URL path prefix in front of transport paths (BASE_PATH). */
   pathPrefix: string;
+  /** An HTTPS reverse proxy (e.g. the Altare edge) sits in front: only plain-HTTP transports (WS, HTTPUpgrade,
+   *  cleartext XHTTP) can pass; gRPC (needs HTTP/2 to the origin), REALITY and MTProto cannot. */
+  httpOnly?: boolean;
 }
 
 /** One generated client configuration. */

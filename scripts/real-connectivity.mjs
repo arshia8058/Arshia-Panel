@@ -44,7 +44,7 @@ if (!base) {
   const ifaceIp = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
   const forceHost = args['force-host'] || ifaceIp || '127.0.0.1';
   if (!args['expect-host']) { args['expect-host'] = forceHost; args['expect-port'] = String(port); }
-  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: forceHost, ARSHIA_SUPERVISOR: '0' };
+  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: forceHost, ARSHIA_SUPERVISOR: '0', ...(args['edge-name'] ? { PUBLIC_DOMAIN: args['edge-name'] } : {}) };
   panel = spawn(process.execPath, [args.entry || 'dist/server/index.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   panel.stdout.on('data', (d) => (log += d));
@@ -62,6 +62,25 @@ if (!base) {
     if (Date.now() - t0 > 180000) { console.log(log.slice(-3000)); throw new Error('panel/xray did not start'); }
     await sleep(1000);
   }
+}
+
+// Emulated HTTPS edge (Altare HTTPS name): --edge-name panel.test [--edge-port 18443 --ca ca.pem]. In local mode the
+// script starts nginx itself (scripts/edge/start-edge.sh); with --url the edge is started by the caller (CI).
+const edgeName = args['edge-name'];
+let edgePort = args['edge-port'] ? Number(args['edge-port']) : null;
+let caFile = args.ca ? path.resolve(args.ca) : null;
+if (edgeName && !args.url && !edgePort) {
+  edgePort = await freePort();
+  const dir = path.join(tmp, 'edge');
+  execFileSync('sh', [path.resolve('scripts/edge/start-edge.sh'), edgeName, String(edgePort), new URL(base).host, dir], { stdio: 'inherit' });
+  caFile = path.join(dir, 'ca.pem');
+  process.on('exit', () => { try { execFileSync('nginx', ['-c', path.join(dir, 'nginx.conf'), '-s', 'stop'], { stdio: 'ignore' }); } catch {} });
+}
+const childEnv = { ...process.env, ...(caFile ? { SSL_CERT_FILE: caFile } : {}) };
+/** Where a client really connects for a link's host:port (edge emulation / --connect-host); SNI and Host stay. */
+function connectFor(host, port) {
+  if (edgeName && host === edgeName && Number(port) === 443) return { host: '127.0.0.1', port: edgePort };
+  return { host: args['connect-host'] || host, port: args['connect-port'] ? Number(args['connect-port']) : Number(port) };
 }
 
 let cookie = '';
@@ -82,7 +101,14 @@ const uname = `rt${Date.now() % 100000}`;
 const user = await api('POST', '/api/admin/users', { username: uname, quotaGb: 1, days: 30 });
 await sleep(1500);
 const detail = await api('GET', `/api/admin/users/${user.id}`);
-const subUrl = new URL(detail.subscription.urls[0].url);
+const subUrl = new URL((detail.subscription.urls.find((x) => x.name === 'Direct') || detail.subscription.urls[0]).url);
+if (edgeName) {
+  const first = detail.subscription.urls[0].url;
+  record('HTTPS name: subscription URL is https://<name>/… and listed first', first.startsWith(`https://${edgeName}/`), first.replace(/\/sub\/.*/, '/sub/<token>'));
+  const h = await (await fetch(`${base}/healthz`)).json();
+  const dash = await api('GET', '/api/admin/dashboard');
+  record('HTTPS name: panel URL uses it', dash.services.publicAddress.url === `https://${edgeName}/`, dash.services.publicAddress.url);
+}
 const localSub = `${base}${subUrl.pathname}`;
 const subRes = await fetch(localSub, { headers: { 'user-agent': 'v2rayNG/1.9' } });
 const userinfo = subRes.headers.get('subscription-userinfo');
@@ -98,7 +124,9 @@ record('subscription (base64, v2rayNG UA) returns links', links.length > 0, `${l
   };
   const all = links.map((l) => ({ l, ...addrOf(l) }));
   const eh = args['expect-host'], ep = args['expect-port'] ? Number(args['expect-port']) : null;
-  const bad = all.filter((a) => /trycloudflare/i.test(a.l) || a.host === '0.0.0.0' || a.host === '::' || (eh && eh !== '127.0.0.1' && a.host.startsWith('127.')) || (eh && a.host !== eh) || (ep && a.port !== ep));
+  const isEdge = (a) => edgeName && a.host === edgeName && a.port === 443 && !a.l.startsWith('tg://');
+  const bad = all.filter((a) => !isEdge(a) && (/trycloudflare/i.test(a.l) || a.host === '0.0.0.0' || a.host === '::' || (eh && eh !== '127.0.0.1' && a.host.startsWith('127.')) || (eh && a.host !== eh) || (ep && a.port !== ep)));
+  if (edgeName) record('HTTPS name: WS/HTTPUpgrade/XHTTP configs on <name>:443 with TLS; gRPC/REALITY/MTProto only direct', all.filter(isEdge).length > 0 && all.filter(isEdge).every((a) => !/type=(grpc|tcp)|security=reality/.test(a.l)), `${all.filter(isEdge).length} edge configs`);
   record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
   const sh = subUrl.hostname.replace(/^\[|\]$/g, '');
   record('subscription URL uses the direct public IP:port', (!eh || sh === eh) && (!ep || Number(subUrl.port || 80) === ep) && sh !== '0.0.0.0' && !/trycloudflare/.test(subUrl.host), subUrl.origin);
@@ -141,20 +169,19 @@ function streamOf(o) {
   else if (o.net === 'xhttp') ss = { network: 'xhttp', xhttpSettings: { path: o.path, host: h, mode: o.mode || 'auto' } };
   else if (o.net === 'tcp' || o.net === 'raw') ss = { network: 'raw' };
   else throw new Error(`unknown transport ${o.net}`);
-  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host } });
+  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host, ...(caFile ? { certificates: [{ usage: 'verify', certificateFile: caFile }] } : {}) } });
   if (o.reality) Object.assign(ss, { security: 'reality', realitySettings: o.reality });
   return ss;
 }
 
 async function runClient(link) {
   const o = linkToOutbound(link);
-  const addr = connectHost || o.addr;
-  const port = connectPort || o.port;
+  const { host: addr, port } = connectFor(o.addr, o.port);
   const socks = await freePort();
   const cfg = { log: { loglevel: 'warning' }, inbounds: [{ listen: '127.0.0.1', port: socks, protocol: 'socks', settings: { udp: false } }], outbounds: [{ protocol: o.protocol, settings: o.settings(addr, port), streamSettings: streamOf(o) }] };
   const f = path.join(tmp, `c-${socks}.json`);
   fs.writeFileSync(f, JSON.stringify(cfg));
-  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore' });
+  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore', env: childEnv });
   for (let i = 0; i < 40; i++) { if (await new Promise((r) => { const s = net.connect(socks, '127.0.0.1', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); })) break; await sleep(150); }
   await sleep(300);
   return { p, socks, o };
@@ -208,10 +235,11 @@ record('per-day traffic series populated', traffic.days.length > 0 && traffic.da
 async function runXrayJson(cfg) {
   const socks = await freePort();
   cfg.inbounds = [{ listen: '127.0.0.1', port: socks, protocol: 'socks' }];
-  if (connectHost) for (const ob of cfg.outbounds) for (const v of [...(ob.settings?.vnext || []), ...(ob.settings?.servers || [])]) { v.address = connectHost; if (connectPort) v.port = connectPort; }
+  if (caFile) for (const ob of cfg.outbounds) if (ob.streamSettings?.tlsSettings) ob.streamSettings.tlsSettings.certificates = [{ usage: 'verify', certificateFile: caFile }];
+  for (const ob of cfg.outbounds) for (const v of [...(ob.settings?.vnext || []), ...(ob.settings?.servers || [])]) Object.assign(v, (({ host, port }) => ({ address: host, port }))(connectFor(v.address, v.port)));
   const f = path.join(tmp, `xjson-${socks}.json`);
   fs.writeFileSync(f, JSON.stringify(cfg));
-  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore' });
+  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore', env: childEnv });
   await sleep(1500);
   const r = curlVia(socks);
   p.kill('SIGKILL');
@@ -247,12 +275,13 @@ if (args.singbox) {
     prof.route.auto_detect_interface = false;
     prof.dns = { servers: [{ tag: 'local', type: 'local' }], final: 'local' };
     prof.route.default_domain_resolver = 'local';
-    if (connectHost) for (const o of prof.outbounds) if (o.server) { o.server = connectHost; if (connectPort) o.server_port = connectPort; }
+    if (caFile) for (const o of prof.outbounds) if (o.tls?.enabled && !o.tls.reality) o.tls.certificate_path = caFile;
+    for (const o of prof.outbounds) if (o.server) { const c = connectFor(o.server, o.server_port); o.server = c.host; o.server_port = c.port; }
     prof.outbounds.find((o) => o.tag === 'Select').default = first.tag;
     const f = path.join(tmp, `sb-${i}.json`);
     fs.writeFileSync(f, JSON.stringify(prof));
     try { execFileSync(args.singbox, ['check', '-c', f], { encoding: 'utf8', stdio: 'pipe' }); } catch (e) { checkFail ||= `${first.tag}: ${(e.stderr || e.message).toString().slice(0, 200)}`; continue; }
-    const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore' });
+    const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore', env: childEnv });
     await sleep(2500);
     let r;
     try { r = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '20', '-x', `socks5h://127.0.0.1:${mixed}`, target], { encoding: 'utf8' }); } catch (e) { r = 'ERR'; }
@@ -261,6 +290,16 @@ if (args.singbox) {
   }
   record('format=singbox&i=N: every sing-box export passes `sing-box check`', !checkFail && tested > 0, checkFail || `${tested} profiles`);
   record('format=singbox&i=N: real sing-box client passes traffic for every sing-box-capable config', tested > 0 && passed === tested, `${passed}/${tested}`);
+}
+
+// The client-app import path over the HTTPS name: headers, Base64, v2rayNG/Hiddify parsing, Clash/sing-box UAs, real traffic
+if (edgeName) {
+  const httpsSub = detail.subscription.urls[0].url;
+  const a = [path.resolve('scripts/sub-check.mjs'), httpsSub, '--resolve', `${edgeName}:443:127.0.0.1:${edgePort}`, '--ca', caFile, '--xray', xrayBin, ...(args.singbox ? ['--singbox', args.singbox] : []), '--report', path.join(tmp, 'sub-check.json')];
+  let out = '', ok = true;
+  try { out = execFileSync(process.execPath, a, { encoding: 'utf8', env: childEnv }); } catch (e) { ok = false; out = String(e.stdout || '') + String(e.stderr || ''); }
+  console.log(out.split('\n').map((l) => '    ' + l).join('\n'));
+  record('sub-check over the emulated HTTPS edge (import + real traffic)', ok, (out.match(/(\d+\/\d+) subscription checks passed/) || [])[1]);
 }
 
 // enforcement: suspend → links must stop working; reactivate → work again; expiry → stop
