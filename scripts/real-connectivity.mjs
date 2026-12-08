@@ -16,6 +16,9 @@
  *          --singbox <path to sing-box binary>  --report <file.json>
  *          --force-host <ip>  FORCE_HOST for the panel this script starts (default: this machine's first non-loopback IPv4,
  *                             so links carry a real interface IP:port, never 127.0.0.1)
+ *          --long <secs>  long-lived check: every Xray link and every sing-box profile keeps one tunnel streaming from a local
+ *                         slow server for <secs> s at the same time, and one MTProto connection answers resPQ every 15 s
+ *                         (the panel this script starts gets ARSHIA_EGRESS_ALLOW_PRIVATE=1 so its Xray may reach the local server)
  *          --expect-host <host> --expect-port <port>  assert every link / the subscription URL / the MTProto link use exactly this direct address
  */
 import { spawn, execFileSync } from 'node:child_process';
@@ -45,7 +48,7 @@ if (!base) {
   const ifaceIp = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
   const forceHost = args['force-host'] || ifaceIp || '127.0.0.1';
   if (!args['expect-host']) { args['expect-host'] = forceHost; args['expect-port'] = String(port); }
-  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: forceHost, ARSHIA_SUPERVISOR: '0', ...(args['edge-name'] ? { PUBLIC_DOMAIN: args['edge-name'] } : {}) };
+  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: forceHost, ARSHIA_SUPERVISOR: '0', ...(args.long ? { ARSHIA_EGRESS_ALLOW_PRIVATE: '1' } : {}), ...(args['edge-name'] ? { PUBLIC_DOMAIN: args['edge-name'] } : {}) };
   panel = spawn(process.execPath, [args.entry || 'dist/server/index.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   panel.stdout.on('data', (d) => { log += d; panelLog += d; });
@@ -154,7 +157,7 @@ record('subscription (base64, unknown client) returns the full list', links.leng
     const ed = all.filter(isEdge);
     const xh = ed.filter((a) => /type=xhttp/.test(a.l));
     record('HTTPS name: WS/WS-0RTT/HTTPUpgrade configs on <name>:443 with TLS; gRPC/REALITY/MTProto only direct', ed.length > 0 && ed.every((a) => !/type=(grpc|tcp)|security=reality/.test(a.l)), `${ed.length} edge configs`);
-    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON (default): XHTTP on <name>:443 is packet-up with alpn=h2 only', xh.length > 0 && xh.every((a) => /mode=packet-up/.test(a.l) && /alpn=h2(&|$)/.test(a.l)), `${xh.length} XHTTP edge configs`);
+    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON (default): XHTTP on <name>:443 is packet-up with alpn=h2 only', xh.length > 0 && xh.every((a) => /mode=packet-up/.test(a.l) && /alpn=h2(&|#|$)/.test(a.l)), `${xh.length} XHTTP edge configs`);
     else record('HTTPS name, "XHTTP on HTTPS domain" OFF: no XHTTP on <name>:443, XHTTP only direct', xh.length === 0 && all.some((a) => !isEdge(a) && /type=xhttp/.test(a.l)), `${xh.length} XHTTP edge configs`);
   }
   record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
@@ -327,6 +330,116 @@ if (args.singbox) {
   }
   record('format=singbox&i=N: every sing-box export passes `sing-box check`', !checkFail && tested > 0, checkFail || `${tested} profiles`);
   record('format=singbox&i=N: real sing-box client passes traffic for every sing-box-capable config', tested > 0 && passed === tested, `${passed}/${tested}`);
+}
+
+
+// ---- long-lived traffic (--long <secs>): every tunnel open at the same time for the whole period, data every second
+if (args.long && args.long !== 'true') {
+  const LONG = Number(args.long);
+  const http = await import('node:http');
+  const slow = http.createServer((req, res) => {
+    const n = Number(new URL(req.url, 'http://x').searchParams.get('s') || LONG);
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(n * 1024) });
+    let i = 0;
+    const t = setInterval(() => { res.write(Buffer.alloc(1024, 120)); if (++i >= n) { clearInterval(t); res.end(); } }, 1000);
+    res.on('close', () => clearInterval(t));
+  });
+  await new Promise((r) => slow.listen(0, '127.0.0.1', r));
+  // a public name for 127.0.0.1: an IP literal is blocked by the panel's routing (private CIDRs); the name reaches the
+  // freedom outbound, which lets loopback through only with ARSHIA_EGRESS_ALLOW_PRIVATE=1 (set for the panel this script starts)
+  const slowUrl = `http://${args["long-host"] || "localtest.me"}:${slow.address().port}/slow?s=${LONG}`;
+  const { execFile } = await import('node:child_process');
+  const curlLong = (proxyArgs) => new Promise((resolve) => {
+    const t0 = Date.now();
+    execFile('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code} %{size_download}', '--max-time', String(LONG + 60), ...proxyArgs, slowUrl], { encoding: 'utf8' }, (e, out) => {
+      const [code, size] = String(out || '').trim().split(' ');
+      const secs = (Date.now() - t0) / 1000;
+      resolve({ ok: code === '200' && Number(size) === LONG * 1024 && secs >= LONG - 1, detail: `HTTP ${code || 'ERR'} ${size || 0}/${LONG * 1024} bytes in ${secs.toFixed(0)} s` });
+    });
+  });
+  const procs = [];
+  const jobs = [];
+  for (const link of xrayLinks) {
+    const name = decodeURIComponent(link.startsWith('vmess://') ? JSON.parse(Buffer.from(link.slice(8), 'base64').toString()).ps : new URL(link).hash.slice(1));
+    const { p, socks } = await runClient(link);
+    procs.push(p);
+    jobs.push(curlLong(['--socks5-hostname', `127.0.0.1:${socks}`]).then((r) => ({ name: `Xray client · ${name}`, ...r })));
+  }
+  if (args.singbox) {
+    for (let i = 0; i < xrayLinks.length; i++) {
+      const prof = await (await fetch(`${localSub}?format=singbox&i=${i}`)).json();
+      const first = prof.outbounds.find((o) => ['vless', 'vmess', 'trojan'].includes(o.type));
+      if (!first) continue;
+      const mixed = await freePort();
+      prof.inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: mixed }];
+      prof.route.auto_detect_interface = false;
+      prof.dns = { servers: [{ tag: 'local', type: 'local' }], final: 'local' };
+      prof.route.default_domain_resolver = 'local';
+      // the profile's route sends private addresses direct; the long-lived check must go through the proxy
+      prof.route.rules = (prof.route.rules || []).filter((r) => !r.ip_is_private && !r.ip_cidr);
+      prof.route.final = 'Select';
+      if (caFile) for (const o of prof.outbounds) if (o.tls?.enabled && !o.tls.reality) o.tls.certificate_path = caFile;
+      for (const o of prof.outbounds) if (o.server) { const c = connectFor(o.server, o.server_port); o.server = c.host; o.server_port = c.port; }
+      prof.outbounds.find((o) => o.tag === 'Select').default = first.tag;
+      const f = path.join(tmp, `sbl-${i}.json`);
+      fs.writeFileSync(f, JSON.stringify(prof));
+      const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore', env: childEnv });
+      procs.push(p);
+      await sleep(400);
+      jobs.push(sleep(2500).then(() => curlLong(['-x', `socks5h://127.0.0.1:${mixed}`])).then((r) => ({ name: `sing-box client · ${first.tag}`, ...r })));
+    }
+  }
+  const tgLink = links.find((l) => l.startsWith('tg://'));
+  if (tgLink) {
+    const q = new URL(tgLink.replace('tg://proxy', 'http://x/proxy')).searchParams;
+    const { makeClientHandshake, TAG_PADDED } = await import(pathToModule('adapters/mtproto/obfs.js'));
+    const crypto = await import('node:crypto');
+    jobs.push(new Promise((resolve) => {
+      const t0 = Date.now();
+      const secret = Buffer.from(q.get('secret').replace(/^dd/, '').slice(0, 32), 'hex');
+      const s = net.connect({ host: connectHost || q.get('server'), port: connectPort || Number(q.get('port')) });
+      let enc, dec, buf = Buffer.alloc(0), sent = 0, answered = 0, nonce = null, timer = null, done = false;
+      const finish = (ok, why) => { if (done) return; done = true; clearInterval(timer); s.destroy(); resolve({ name: 'MTProto (one connection, resPQ every 15 s)', ok, detail: `${answered}/${sent} answered over ${((Date.now() - t0) / 1000).toFixed(0)} s${why ? ' — ' + why : ''}` }); };
+      const ask = () => {
+        nonce = crypto.randomBytes(16);
+        const msg = Buffer.alloc(40);
+        msg.writeBigUInt64LE((BigInt(Math.floor(Date.now() / 1000)) << 32n) | (BigInt(crypto.randomInt(0, 2 ** 30)) << 2n), 8);
+        msg.writeUInt32LE(20, 16); msg.writeUInt32LE(0xbe7e8ef1, 20); nonce.copy(msg, 24);
+        const frame = Buffer.alloc(4); frame.writeUInt32LE(msg.length, 0);
+        sent++;
+        return enc.update(Buffer.concat([frame, msg]));
+      };
+      s.on('connect', () => {
+        const hs = makeClientHandshake(TAG_PADDED, 2, secret);
+        enc = hs.enc; dec = hs.dec;
+        s.write(Buffer.concat([hs.packet, ask()]));
+        timer = setInterval(() => {
+          if (answered < sent) return finish(false, 'no answer within 15 s');
+          if (Date.now() - t0 >= LONG * 1000) return finish(true);
+          s.write(ask());
+        }, 15000);
+      });
+      s.on('data', (d) => {
+        buf = Buffer.concat([buf, dec.update(d)]);
+        while (buf.length >= 4) {
+          const len = buf.readUInt32LE(0) & 0x7fffffff;
+          if (buf.length < 4 + len) break;
+          const pkt = buf.subarray(4, 4 + len);
+          buf = buf.subarray(4 + len);
+          if (len >= 40 && pkt.readUInt32LE(20) === 0x05162463 && pkt.subarray(24, 40).equals(nonce)) answered++;
+          else return finish(false, `unexpected answer (${len} bytes)`);
+        }
+      });
+      s.on('error', (e) => finish(false, e.message));
+      s.on('close', () => finish(false, 'connection closed'));
+    }));
+  }
+  console.log(`  long-lived: ${jobs.length} tunnels streaming for ${LONG} s…`);
+  const out = await Promise.all(jobs);
+  for (const p of procs) p.kill('SIGKILL');
+  slow.close();
+  for (const r of out) record(`long-lived ${LONG} s: ${r.name}`, r.ok, r.detail);
+  record(`long-lived ${LONG} s: every tunnel stayed up`, out.length > 0 && out.every((r) => r.ok), `${out.filter((r) => r.ok).length}/${out.length}`);
 }
 
 // The client-app import path over the HTTPS name: headers, Base64, v2rayNG/Hiddify parsing, Clash/sing-box UAs, real traffic

@@ -21,7 +21,15 @@ XHTTP through the HTTPS name, server country flags, a faster gRPC path and a fix
   had capped a gRPC upload at a few MB/s.
 - Servers page: status badges and the built-in servers' descriptions are translated (they showed English in the Persian UI); the
   Fragment fields in Settings have Persian labels.
+- **Restart after an unclean stop in a container (sql.js):** the database lock left by a killed process (`docker restart` sends SIGKILL
+  after 10 s) named a PID that the fresh container soon reuses — often for a *thread* of the new process or for its supervisor — and
+  `kill(pid, 0)` called it alive, so the panel refused to open its database and never came back. On Linux a lock now only counts when its
+  PID is a separate Node process (not a thread, not this process or its parent). Unit tests cover threads, the parent, a non-Node PID
+  and opening over such a lock.
 - Gateway: the h2c client-IP map entry is removed even when the upstream side closes first (hardening; test added).
+- `scripts/real-connectivity.mjs --long <secs>`: every Xray link and every sing-box profile keeps one tunnel streaming from a local slow
+  server for the whole period at the same time, and one MTProto connection must answer `resPQ` every 15 s. CI runs it for 75 s direct
+  and through the HTTP/2 nginx edge.
 - CI: the emulated HTTPS edge (nginx) now speaks HTTP/2 to clients like Cloudflare; edge jobs check XHTTP packet-up over h2 with the setting
   on, and WS/HU only with it off.
 

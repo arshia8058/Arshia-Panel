@@ -288,8 +288,27 @@ function installExitHook() {
   });
 }
 
-function pidAlive(pid: number): boolean {
-  if (!pid || pid === process.pid) return false;
+/**
+ * Is the process that wrote a lock file still running *as a panel*? A lock left by a killed process (docker restart sends
+ * SIGKILL after 10 s) holds a PID that, in a fresh container PID namespace, is soon reused — often by a thread of the new
+ * process or by its own supervisor, which `kill(pid, 0)` reports as alive. On Linux the PID only counts when it is a
+ * process (not a thread), is not this process or its parent, and runs Node; elsewhere `kill(pid, 0)` decides.
+ */
+export function lockHolderAlive(pid: number, procRoot = '/proc'): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pid === process.ppid) return false;
+  if (fs.existsSync(path.join(procRoot, 'self'))) {
+    try {
+      const status = fs.readFileSync(path.join(procRoot, String(pid), 'status'), 'utf8');
+      const tgid = Number(/^Tgid:\s*(\d+)/m.exec(status)?.[1]);
+      if (tgid && tgid !== pid) return false; // a thread id, not a process
+      const cmd = fs.readFileSync(path.join(procRoot, String(pid), 'cmdline'), 'utf8').split('\0').filter(Boolean);
+      const exe = path.basename(process.execPath);
+      return cmd.some((a) => /(^|\/)node(js)?(\d+)?$/.test(a) || path.basename(a) === exe);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' || (e as NodeJS.ErrnoException).code === 'ESRCH') return false;
+      // unreadable /proc entry (hidepid): fall back to the signal check
+    }
+  }
   try {
     process.kill(pid, 0);
     return true;
@@ -317,7 +336,7 @@ function releasePidFile(lockFile: string) {
 function acquireLock(lockFile: string) {
   try {
     const prev = Number(fs.readFileSync(lockFile, 'utf8').trim());
-    if (pidAlive(prev)) {
+    if (lockHolderAlive(prev)) {
       throw new Error(
         `پایگاه داده در حال استفاده توسط پروسهٔ دیگری است (PID ${prev}). در حالت sql.js فقط یک نمونه از برنامه می‌تواند اجرا شود. ` +
           `اگر مطمئنید پروسهٔ دیگری اجرا نیست فایل ${lockFile} را حذف کنید.`

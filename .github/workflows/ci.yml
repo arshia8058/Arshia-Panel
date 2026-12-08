@@ -84,7 +84,7 @@ jobs:
         run: |
           docker restart altare
           for i in $(seq 1 90); do curl -fs http://127.0.0.1:25565/healthz | grep -q '"xray":"running"' && break; sleep 1; done
-          curl -fs http://127.0.0.1:25565/healthz
+          curl -fs http://127.0.0.1:25565/healthz || { docker ps -a; docker logs --tail 80 altare; ls -la "$APP/data"; exit 1; }
           node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server --expect-host "$HOSTIP" --expect-port 25565 --report real-connectivity-after-restart.json
       - name: Auto-detected public IP (no FORCE_HOST, no SERVER_IP) — READY shows http://<public-ip>:<port>/, links never 0.0.0.0/127.0.0.1
         run: |
@@ -105,8 +105,8 @@ jobs:
       - name: Container capability report (what the panel detected)
         if: always()
         run: |
-          C=$(curl -s -c c.txt -H 'content-type: application/json' -H 'x-arshia-csrf: 1' -d '{"username":"admin","password":"Real-Test-Pass-1"}' http://127.0.0.1:25565/api/auth/login)
-          curl -s -b c.txt http://127.0.0.1:25565/api/admin/system | tee system.json | head -c 2000
+          C=$(curl -s -c c.txt -H 'content-type: application/json' -H 'x-arshia-csrf: 1' -d '{"username":"admin","password":"Real-Test-Pass-1"}' http://127.0.0.1:25565/api/auth/login || true)
+          curl -s -b c.txt http://127.0.0.1:25565/api/admin/system | tee system.json | head -c 2000 || true
           docker logs altare > container.log 2>&1 || true
           docker logs altare-auto > container-autodetect.log 2>&1 || true
       - uses: actions/upload-artifact@v4
@@ -142,10 +142,10 @@ jobs:
           SB=$(curl -fsSI https://github.com/SagerNet/sing-box/releases/latest | grep -i '^location:' | sed -E 's#.*/tag/v([^[:space:]]+).*#\1#')
           curl -fsSL -o sb.tgz https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz
           tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
-      - name: No domain set — READY on IP:port, no domain nag, every config direct
-        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --xray client/xray --singbox client/sing-box --report real-no-domain.json
-      - name: HTTPS name (PUBLIC_DOMAIN) through the emulated h2 edge — default WS/WS-0RTT/HU + XHTTP packet-up (alpn h2) on https :443, sub-check import + real traffic
-        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --xray client/xray --singbox client/sing-box --report real-edge.json
+      - name: No domain set — READY on IP:port, no domain nag, every config direct; long-lived (75 s) Xray + sing-box + MTProto
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --xray client/xray --singbox client/sing-box --long 75 --report real-no-domain.json
+      - name: HTTPS name (PUBLIC_DOMAIN) through the emulated h2 edge — default WS/WS-0RTT/HU + XHTTP packet-up (alpn h2) on https :443, sub-check import + real traffic + long-lived (75 s)
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --xray client/xray --singbox client/sing-box --long 75 --report real-edge.json
       - name: HTTPS name with "XHTTP on HTTPS domain" off — WS/HU only on https :443, real traffic
         run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --edge-xhttp-off --xray client/xray --singbox client/sing-box --report real-edge-xhttp-off.json
       - uses: actions/upload-artifact@v4
