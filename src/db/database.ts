@@ -213,6 +213,14 @@ const MIGRATIONS: string[] = [
     kind TEXT NOT NULL,
     note TEXT
   );
+  `,
+  // 2 (v1.0.1): the Cloudflare quick tunnel was removed — everything runs on the public IP:port.
+  // Custom configurations that pointed at the old "Cloudflare Tunnel" server keep working: they are
+  // re-pointed to the built-in Direct server (server_id NULL = Direct); then the tunnel server rows go.
+  // (Old tunnelEnabled/tunnelProtocol keys in stored settings are ignored and dropped on the next save.)
+  `
+  UPDATE configurations SET server_id = NULL WHERE server_id IN (SELECT id FROM servers WHERE kind = 'tunnel');
+  DELETE FROM servers WHERE kind = 'tunnel';
   `
 ];
 

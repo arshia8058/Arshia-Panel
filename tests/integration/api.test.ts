@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADMIN, api, login, makeApp } from '../helpers/app.js';
 import { totp } from '../../src/security/totp.js';
+import { migrate } from '../../src/db/database.js';
 
 let t: Awaited<ReturnType<typeof makeApp>>;
 let call: ReturnType<typeof api>;
@@ -194,5 +195,62 @@ describe('persistence & restart recovery', () => {
     expect((await call('GET', '/api/admin/settings')).json.general.instanceName).toBe('Persist Test');
     expect((await call('GET', '/api/admin/users?search=persist1')).json.total).toBe(1);
     expect((await t.app.inject({ url: sub, headers: { 'user-agent': 'v2rayNG' } })).statusCode).toBe(200);
+  });
+});
+
+describe('direct IP:port only (no Cloudflare tunnel)', () => {
+  it('servers list has only Direct/custom servers and no tunnel endpoint; settings have no tunnel keys', async () => {
+    const s = await call('GET', '/api/admin/servers');
+    expect(s.json.items.some((x: any) => x.kind === 'tunnel')).toBe(false);
+    expect(s.json.tunnel).toBeUndefined();
+    const direct = s.json.items.find((x: any) => x.kind === 'auto');
+    expect(direct.endpoint).toMatchObject({ address: '203.0.113.10', port: 3999, tls: false });
+    expect(s.json.publicUrl).toBe('http://203.0.113.10:3999/');
+    expect((await call('POST', '/api/admin/tunnel', { enabled: true })).status).toBe(404);
+    const n = (await call('GET', '/api/admin/settings')).json.network;
+    expect('tunnelEnabled' in n || 'tunnelProtocol' in n).toBe(false);
+    const d = (await call('GET', '/api/admin/dashboard')).json;
+    expect(d.services.tunnel).toBeUndefined();
+    expect(d.services.publicAddress.url).toBe('http://203.0.113.10:3999/');
+  });
+  it('subscription links and configs use public IP:port and never 0.0.0.0 / 127.0.0.1', async () => {
+    const u = (await call('POST', '/api/admin/users', { username: 'direct1', allowedProtocols: ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'] })).json;
+    const d = (await call('GET', `/api/admin/users/${u.id}`)).json;
+    expect(d.subscription.urls).toHaveLength(1);
+    expect(d.subscription.urls[0].url).toMatch(/^http:\/\/203\.0\.113\.10:3999\/sub\//);
+    const c = (await call('GET', `/api/admin/users/${u.id}/configs`)).json.items;
+    expect(c.length).toBeGreaterThanOrEqual(5);
+    for (const x of c) {
+      const text = x.link.startsWith('vmess://') ? Buffer.from(x.link.slice(8), 'base64').toString() : decodeURIComponent(x.link);
+      expect(text).not.toMatch(/0\.0\.0\.0|127\.0\.0\.1|trycloudflare/);
+      expect(text).toMatch(/203\.0\.113\.10/);
+      expect(text).toMatch(/3999/);
+    }
+  });
+  it('with only the 127.0.0.1 fallback, no links are generated (nothing leaks)', async () => {
+    const prev = t.ctx.publicUrl.value!;
+    t.ctx.publicUrl.set({ origin: 'http://127.0.0.1:3999', panelUrl: 'http://127.0.0.1:3999/', apiBaseUrl: '', source: 'fallback' } as any);
+    try {
+      const u = (await call('GET', '/api/admin/users?search=direct1')).json.items[0];
+      expect((await call('GET', `/api/admin/users/${u.id}/configs`)).json.items).toHaveLength(0);
+      expect((await call('GET', `/api/admin/users/${u.id}`)).json.subscription.urls).toHaveLength(0);
+    } finally {
+      t.ctx.publicUrl.set(prev);
+    }
+  });
+  it('migration 2 removes old tunnel servers and re-points their configurations to Direct', async () => {
+    const db = t.ctx.db;
+    const u = (await call('GET', '/api/admin/users?search=direct1')).json.items[0];
+    const ibId = (db.prepare('SELECT id FROM inbounds ORDER BY id LIMIT 1').get() as any).id;
+    const now = Date.now();
+    const srv = db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Cloudflare Tunnel', 'tunnel', '', 443, 1, 1, ?, '')").run(now);
+    const sid = Number(srv.lastInsertRowid);
+    const cfg = db.prepare("INSERT INTO configurations(user_id, name, inbound_id, server_id, overrides, enabled, created_at, updated_at) VALUES (?, 'via-tunnel', ?, ?, '{}', 1, ?, ?)").run(u.id, ibId, sid, now, now);
+    db.pragma('user_version = 1');
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(2);
+    expect((db.prepare("SELECT COUNT(*) c FROM servers WHERE kind = 'tunnel'").get() as any).c).toBe(0);
+    const row = db.prepare('SELECT server_id FROM configurations WHERE id = ?').get(Number(cfg.lastInsertRowid)) as any;
+    expect(row.server_id).toBeNull();
   });
 });

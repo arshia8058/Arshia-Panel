@@ -105,7 +105,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   registerUpdateRoutes(app, ctx);
   registerSubscriptionRoutes(app, ctx);
 
-  // health endpoint (also used by the server / tunnel reachability checks: `instance` proves the answer came from this panel)
+  // health endpoint (also used by the server reachability checks: `instance` proves the answer came from this panel)
   const health = async () => ({ ok: true, instance: ctx.core.instanceId, version: ctx.config.version, xray: ctx.core.xray.state, uptimeSec: Math.round(process.uptime()) });
   app.get('/healthz', health);
   app.get('/health', health);

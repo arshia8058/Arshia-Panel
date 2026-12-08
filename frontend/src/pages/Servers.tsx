@@ -19,15 +19,13 @@ export function ServersPage({ can }: { can: Can }) {
   return (
     <div className="space-y-4">
       <PageHeader eyebrow={L('شبکه', 'Network')} title={L('سرورها', 'Servers')} desc={L('هر سرور یک آدرس عمومی است که کانفیگ‌ها با آن ساخته می‌شوند (همه به همین پنل می‌رسند). سلامت با درخواست واقعی به /healthz از طریق همان آدرس سنجیده می‌شود. اجرای فرمان روی سرور دیگری پشتیبانی نمی‌شود.', 'Each server is a public address configs are generated for (all reach this panel). Health = a real request to /healthz through that address. No remote command execution.')} actions={manage && <Button variant="primary" icon="plus" onClick={() => setEdit({ tls: false, enabled: true, protocols: [], port: 443 })}>{L('آدرس جدید', 'Add server')}</Button>} />
-      <Card title={L('تونل Cloudflare (بدون نیاز به پورت باز)', 'Cloudflare quick tunnel (no open port needed)')}>
+      <Card title={L('آدرس عمومی مستقیم (IP و پورت سرور)', 'Direct public address (server IP and port)')}>
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          {manage && <Toggle checked={d.tunnel.state !== 'off'} onChange={async (v) => { await post('/api/admin/tunnel', { enabled: v }); reload(); }} label={L('فعال', 'Enabled')} />}
-          <Badge tone={d.tunnel.state === 'online' ? 'ok' : d.tunnel.state === 'failed' ? 'bad' : 'default'}>{d.tunnel.state}</Badge>
-          {d.tunnel.url && <code className="ltr text-xs">{d.tunnel.url}</code>}
-          {d.tunnel.version && <span className="text-xs text-muted">cloudflared {d.tunnel.version}</span>}
+          {d.publicUrl && d.publicSource !== 'fallback' ? <code className="ltr text-xs">{d.publicUrl}</code> : <Badge tone="warn">{L('تشخیص داده نشد', 'not detected')}</Badge>}
+          {d.publicSource && <Badge>{d.publicSource}</Badge>}
+          {d.publicPort ? <span className="text-xs text-muted">{L('پورت', 'port')} {d.publicPort}</span> : null}
         </div>
-        {d.tunnel.error && <div className="mt-2 text-xs text-bad">{d.tunnel.error}</div>}
-        <p className="mt-2 text-xs text-muted">{L('آدرس trycloudflare با هر راه‌اندازی مجدد عوض می‌شود؛ کاربران باید اشتراک را به‌روز کنند. MTProto از تونل عبور نمی‌کند.', 'The trycloudflare hostname changes on every restart; users must refresh their subscription. MTProto cannot use the tunnel.')}</p>
+        <p className="mt-2 text-xs text-muted">{L('پنل، لینک اشتراک، همهٔ کانفیگ‌های Xray و MTProto مستقیم روی IP عمومی و پورت اختصاصی سرور کار می‌کنند (بدون تونل). برای تغییر آدرس، FORCE_HOST یا «تنظیمات ← شبکه» را تنظیم کنید.', 'The panel, subscription links, every Xray config and MTProto run directly on the server\'s public IP and allocated port (no tunnel). To change the address, set FORCE_HOST or Settings → Network.')}</p>
       </Card>
       <div className="grid gap-3 md:grid-cols-2">
         {d.items.map((s: any) => (

@@ -7,20 +7,25 @@
 4. Start the server. The first start downloads Xray-core (~15 MB, checksum-verified) into `data/bin`. The console prints:
    ```
    ✅ Arshia-Panel آماده است / READY
-   Panel URL: http://<ip>:<port>/
+   Panel URL: http://<public-ip>:<port>/
    Setup token: …
    ```
 5. Open the panel URL, paste the setup token, create the owner account (or set `ADMIN_USERNAME` + `ADMIN_PASSWORD` variables beforehand).
 6. Protocols page → **Test all**. Labels turn "Fully Operational" only when a real client passes traffic.
 7. Users → New user → open the user → copy the subscription link into the client app (v2rayNG, Hiddify, FlClash, sing-box, …).
 
-### HTTPS without a domain
-Servers → Cloudflare quick tunnel → enable. cloudflared is downloaded (checksum-verified) and connects with `--protocol http2`.
-Configs on the tunnel use TLS on port 443. The hostname changes on each restart — clients just refresh their subscription.
-MTProto cannot use the tunnel (it needs raw TCP on the panel port).
+### Direct public IP:port (no tunnel)
+Everything — panel, subscription links, every Xray config (VLESS / VMess / Trojan / Shadowsocks) and the MTProto proxy — runs
+directly on the server's public IP and the port the host allocated (`SERVER_PORT` / `PORT`), the same model as Amyrax Panel.
+There is no Cloudflare tunnel. The address in links is chosen in this order:
+`FORCE_HOST` → `PUBLIC_BASE_URL` → `DOMAIN` → platform domain → domain saved from an earlier admin visit → `SERVER_IP` / `P_SERVER_IP`
+(when public) → IP saved from an earlier admin visit → auto-detected public IP (ipify / ifconfig.me / 1.1.1.1, raced).
+`0.0.0.0`, `::`, loopback and private addresses are never put into links; if no public IP can be found the READY block shows a
+warning and links stay disabled until you set `FORCE_HOST=<server public IP>`. `LINK_PORT` / `LINK_TLS` (or Settings → Network)
+override the port / TLS in links, e.g. behind your own HTTPS reverse proxy.
 
 ### Environment variables
-See `.env.example`. Most used: `FORCE_HOST` (public address in links), `BASE_PATH`, `DATA_DIR`, `ADMIN_USERNAME`/`ADMIN_PASSWORD`,
+See `.env.example`. Most used: `FORCE_HOST` (public IP/host in links), `LINK_PORT` / `LINK_TLS`, `BASE_PATH`, `DATA_DIR`, `ADMIN_USERNAME`/`ADMIN_PASSWORD`,
 `XRAY_BIN`/`XRAY_VERSION`, `ARSHIA_SECRET_KEY`.
 
 ### Update / backup
@@ -33,5 +38,5 @@ Settings → Update installs new GitHub releases in place (automatic rollback if
 | `Cannot find module /home/container/index.js` | Files are in a sub-folder — move them to the root |
 | Panel opens but configs do not connect | Protocols → Test all; Servers → Public connectivity check (DNS / reaches panel / WebSocket). Check `FORCE_HOST` / Settings → Network if the detected public address is wrong |
 | Xray "service offline" | System Health → "Exec binaries in data dir" must be yes; see Protocols → Xray output; set `XRAY_BIN` to a binary you uploaded |
-| MTProto link does not connect | It needs the direct IP:port (not the tunnel, not an HTTP-only reverse proxy). Check "Telegram DC reachable" |
+| MTProto link does not connect | It needs the direct public IP:port (not an HTTP-only reverse proxy). Check "Telegram DC reachable" |
 | Forgot the password | Stop the app and run `node index.js --reset-password <username> <new password>` (also disables 2FA), then start again |

@@ -48,7 +48,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
     this.dcReachable = r.ok;
     this.dcCheckedAt = Date.now();
     return r.ok
-      ? { supported: true, reasons: [`Telegram DC ${dc}:443 reachable from this host (${r.ms} ms). Raw TCP on the panel port is required (no HTTPS tunnel).`] }
+      ? { supported: true, reasons: [`Telegram DC ${dc}:443 reachable from this host (${r.ms} ms). Raw TCP on the panel's public IP:port is required.`] }
       : { supported: false, reasons: [`Telegram DC ${dc}:443 is not reachable from this host (${r.error}).`] };
   }
 

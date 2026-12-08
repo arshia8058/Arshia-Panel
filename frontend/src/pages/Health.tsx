@@ -46,8 +46,8 @@ export function HealthPage({ can }: { can: Can }) {
             <Row k={L('آپتایم', 'Uptime')} v={duration((Date.now() - d.startedAt) / 1000)} />
             <Row k="Xray" v={<Badge tone={d.services.xray.state === 'running' ? 'ok' : 'bad'}>{d.services.xray.state} {d.services.xray.version ?? ''}</Badge>} />
             <Row k="MTProto" v={<Badge tone={d.services.mtproto.running ? 'ok' : 'default'}>{d.services.mtproto.detail}</Badge>} />
-            <Row k={L('تونل', 'Tunnel')} v={<Badge>{d.services.tunnel.state}</Badge>} />
-            <Row k={L('تونل‌های فعال درگاه', 'Gateway tunnels')} v={d.services.gateway.activeTunnels} />
+            <Row k={L('آدرس عمومی', 'Public address')} v={d.services.publicAddress.url ? <code className="ltr text-xs">{d.services.publicAddress.url}</code> : '—'} />
+            <Row k={L('اتصال‌های فعال درگاه', 'Active gateway connections')} v={d.services.gateway.activeTunnels} />
             <Row k={L('بایت ورودی / خروجی درگاه', 'Gateway bytes in / out')} v={<span className="ltr">{bytes(d.services.gateway.bytesIn)} / {bytes(d.services.gateway.bytesOut)}</span>} />
             <Row k={L('حافظهٔ پنل (RSS)', 'Panel RSS')} v={bytes(d.memory.rss)} />
             <Row k={L('بار سیستم', 'Load avg')} v={<span className="ltr">{d.os.load.map((x: number) => x.toFixed(2)).join(' / ')}</span>} />

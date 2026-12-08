@@ -76,7 +76,7 @@ export async function detectCapabilities(dataDir: string): Promise<HostCapabilit
   const capNetAdmin = (capEff() & (1n << 12n)) !== 0n;
   if (!tun) notes.push('No usable /dev/net/tun: TUN-based VPN servers (OpenVPN, kernel/wireguard-go WireGuard) cannot run here.');
   if (!capNetAdmin) notes.push('No CAP_NET_ADMIN: cannot create network interfaces or routes.');
-  if (!execOk) notes.push('Executing binaries from the data folder is not allowed: Xray and cloudflared cannot run.');
+  if (!execOk) notes.push('Executing binaries from the data folder is not allowed: Xray cannot run.');
   notes.push('Inbound UDP reachability of the allocated port cannot be measured from inside the host.');
   return {
     checkedAt: Date.now(),

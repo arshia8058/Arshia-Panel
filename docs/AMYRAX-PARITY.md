@@ -13,7 +13,7 @@ Legend: ✅ implemented and tested · 🟡 implemented with a documented differe
 | 3 | First-run password setup / `PANEL_PASSWORD` / `SETUP_KEY` | Setup token (console + `data/setup-token.txt`) or `ADMIN_USERNAME`/`ADMIN_PASSWORD` | ✅ |
 | 4 | Panel path (`PANEL_PATH`, default `/amyrax`) | `BASE_PATH` (default `/`) | ✅ |
 | 5 | Persistent data dir (`AMYRAX_DATA_DIR`, `/data` on Railway) | `DATA_DIR` (default `./data`), SQLite DB | ✅ |
-| 6 | `FORCE_HOST`, `PUBLIC_BASE_URL`, `DOMAIN`, `LINK_PORT`, `LINK_TLS` | `FORCE_HOST`, `PUBLIC_BASE_URL`, `DOMAIN` + Settings → Network (link host / port / TLS) | ✅ |
+| 6 | `FORCE_HOST`, `PUBLIC_BASE_URL`, `DOMAIN`, `LINK_PORT`, `LINK_TLS` | `FORCE_HOST`, `PUBLIC_BASE_URL`, `DOMAIN`, `LINK_PORT`, `LINK_TLS` + Settings → Network (link host / port / TLS). Same resolution order as Amyrax `resolvePublicHost` (FORCE_HOST → base URL → DOMAIN → saved domain → SERVER_IP/P_SERVER_IP → saved IP → ipify/ifconfig.me/1.1.1.1); like Amyrax there is no tunnel — all links are the direct public IP:allocated port, and 0.0.0.0/127.0.0.1 never reach a link | ✅ |
 | 7 | Users: create, edit, disable, renew, delete, change sub link | Same + suspend/reactivate, reset usage, regenerate credentials, bulk ops with confirmation | ✅ |
 | 8 | Quota + validity, `0 = unlimited` | Same | ✅ |
 | 9 | Validity starts on first connection | `startOnFirstUse`: activated by the first real traffic measured by Xray/MTProto (opening the sub page does not count) | ✅ |
@@ -48,7 +48,7 @@ Legend: ✅ implemented and tested · 🟡 implemented with a documented differe
 ## Additions beyond Amyrax (spec)
 Multiple admins with RBAC (owner/admin/operator/viewer), login history, session management, optional TOTP 2FA, audit log of every admin/bot action,
 Telegram MTProto proxy (per-user `dd` secrets, tg:// + t.me links, QR, real resPQ test), Telegram admin bot, multiple logical servers with
-real health checks, Cloudflare quick tunnel, Argon2id, AES-256-GCM encryption at rest for credentials/tokens, real connection tests per inbound,
+real health checks, Argon2id, AES-256-GCM encryption at rest for credentials/tokens, real connection tests per inbound,
 status labels driven by those tests, DB maintenance, capability detection.
 
 ## WireGuard and OpenVPN — removed by decision (2026-12-08)
@@ -64,3 +64,8 @@ Sanity check performed before removal (sandbox, as a non-root user):
 
 The adapter interface (`src/adapters/types.ts`) is unchanged, so a WireGuard adapter (e.g. Xray's userspace WG inbound) can be added for a
 host with inbound UDP, and an OpenVPN adapter for a VPS with TUN.
+
+## Cloudflare quick tunnel — removed by decision (v1.0.1, 2026-12-08)
+The owner wants everything on the server's public IP and allocated port, like Amyrax. v1.0.1 removes the tunnel completely
+(service, cloudflared download, settings, admin routes, UI, the seeded "Cloudflare Tunnel" server). Migration 2 deletes existing
+tunnel server rows and re-points custom configurations that used them to the Direct server, so no configuration is lost.

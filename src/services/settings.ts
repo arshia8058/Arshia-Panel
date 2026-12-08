@@ -22,9 +22,6 @@ export const networkSettingsSchema = z.object({
   remarkPrefix: z.string().trim().max(40).default('Arshia'),
   /** Subscription refresh hint for clients (hours). */
   subUpdateHours: z.number().int().min(1).max(168).default(12),
-  /** Cloudflare quick tunnel (gives an HTTPS hostname without opening ports). */
-  tunnelEnabled: z.boolean().default(false),
-  tunnelProtocol: z.enum(['http2', 'quic', 'auto']).default('http2'),
   /** Optional upstream for all proxied traffic (vless://, vmess://, trojan://, ss:// link). Empty = direct. */
   egressLink: z.string().trim().max(4000).default(''),
   /** TLS fragment settings for the "fragment" client output. */

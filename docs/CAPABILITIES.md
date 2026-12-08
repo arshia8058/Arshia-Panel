@@ -8,9 +8,9 @@ Pterodactyl egg Altare uses. The Altare account was NOT used for this project (o
 | Node.js | 20.20.2 (Debian 12, glibc 2.36, x64) | Node ≥ 20; sql.js WASM DB on Node 20, node:sqlite on 22.13+ |
 | User | UID 988, no passwd entry, not root | No root needed anywhere |
 | Ports | one allocated TCP port (`SERVER_PORT`) | Everything (panel, subscriptions, Xray WS/HTTPUpgrade, MTProto) multiplexed on that one port |
-| UDP | outbound QUIC to Cloudflare failed → UDP likely blocked; inbound UDP unknown | No UDP protocols offered; cloudflared uses `--protocol http2` |
+| UDP | outbound QUIC to Cloudflare failed → UDP likely blocked; inbound UDP unknown | No UDP protocols offered; everything runs over TCP on the single allocated port |
 | TUN / CAP_NET_ADMIN | not available | No TUN-based servers (WireGuard/OpenVPN removed) |
-| Exec of downloaded binaries | allowed in /home/container and /tmp | Xray-core and cloudflared are downloaded into `data/bin` and checksum-verified |
+| Exec of downloaded binaries | allowed in /home/container and /tmp | Xray-core is downloaded into `data/bin` and checksum-verified |
 | Outbound internet | HTTPS 443 and 7844 OK; GitHub API sometimes rate-limited | Downloads use release redirects + `.dgst` files, pinned fallback |
 | Persistence | /home/container persists; /tmp is a 100 MB tmpfs | All state in `data/` next to index.js |
 | Process model | one start command, restart from the panel | Built-in supervisor; Xray child is restarted on crash |

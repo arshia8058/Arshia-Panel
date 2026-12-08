@@ -9,7 +9,7 @@ import { randomToken } from '../security/crypto.js';
 import type { SettingsService } from './settings.js';
 import type { LogService } from './logging.js';
 import type { ActivityService, NotificationService } from './activity.js';
-import type { PublicUrlService } from './publicurl.js';
+import { linkEndpoint, type PublicUrlService } from './publicurl.js';
 import { UserService, type UserRow } from '../modules/users/service.js';
 import { XrayAdapter } from '../adapters/xray/service.js';
 import { MtprotoAdapter } from '../adapters/mtproto/service.js';
@@ -19,13 +19,12 @@ import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type St
 import { DEFAULT_SS_METHOD, parseEmail, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
-import type { TunnelService } from './tunnel.js';
 import type { Gateway } from './gateway.js';
 
 export interface ServerRow {
   id: number;
   name: string;
-  kind: 'auto' | 'tunnel' | 'custom';
+  kind: 'auto' | 'custom';
   address: string;
   port: number;
   tls: boolean;
@@ -66,11 +65,8 @@ export class PanelCore {
   readonly mtproto: MtprotoAdapter;
   capabilities: HostCapabilities | null = null;
   gateway: Gateway | null = null;
-  tunnel: TunnelService | null = null;
   /** Port the gateway listens on (set after listen). */
   publicPort = 0;
-  /** Loopback port of the HTTP server (cloudflared origin). */
-  internalPort = 0;
   online = new Set<number>();
   onlineAt = 0;
   private timers: NodeJS.Timeout[] = [];
@@ -132,7 +128,6 @@ export class PanelCore {
     for (const p of ['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto']) this.db.prepare('INSERT OR IGNORE INTO protocols(name) VALUES (?)').run(p);
     const kinds = new Set((this.db.prepare('SELECT kind FROM servers').all() as Array<{ kind: string }>).map((r) => r.kind));
     if (!kinds.has('auto')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Direct', 'auto', '', 0, 0, 1, ?, 'Public address of this panel (IP:port or domain)')").run(now);
-    if (!kinds.has('tunnel')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Cloudflare Tunnel', 'tunnel', '', 443, 1, 1, ?, 'Active only while the quick tunnel is online')").run(now);
     if (!this.settings.getState('probe')) this.settings.setState('probe', this.box.encrypt(JSON.stringify({ uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() })));
   }
 
@@ -318,27 +313,11 @@ export class PanelCore {
   /** Resolves a server row to the concrete endpoint clients use right now (null when it has no address). */
   endpointFor(s: ServerRow): Endpoint | null {
     const base = this.o.basePath;
-    if (s.kind === 'tunnel') {
-      const url = this.tunnel?.state === 'online' ? this.tunnel.url : null;
-      if (!url) return null;
-      const host = new URL(url).hostname;
-      return { serverId: s.id, name: s.name, address: host, port: 443, tls: true, sni: host, hostHeader: host, fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
-    }
     if (s.kind === 'auto') {
-      const net = this.settings.network;
-      const pub = this.publicUrl.value;
-      let host = net.linkHost;
-      let port = net.linkPort;
-      let tls = net.linkTls;
-      if (!host && pub) {
-        const u = new URL(pub.origin);
-        host = u.hostname.replace(/^\[|\]$/g, '');
-        if (!port) port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
-        if (!net.linkHost) tls = tls || u.protocol === 'https:';
-      }
-      if (!host) return null;
-      if (!port) port = this.publicPort || 80;
-      return { serverId: s.id, name: s.name, address: host, port, tls, sni: tls ? host : '', hostHeader: tls ? host : '', fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
+      const n = this.settings.network;
+      const e = linkEndpoint({ linkHost: n.linkHost, linkPort: n.linkPort, linkTls: n.linkTls, publicUrl: this.publicUrl.value, listenPort: this.publicPort });
+      if (!e) return null;
+      return { serverId: s.id, name: s.name, address: e.host, port: e.port, tls: e.tls, sni: e.tls ? e.host : '', hostHeader: e.tls ? e.host : '', fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
     }
     if (!s.address || !s.port) return null;
     return { serverId: s.id, name: s.name, address: s.address, port: s.port, tls: s.tls, sni: s.sni, hostHeader: s.hostHeader, fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
@@ -367,7 +346,7 @@ export class PanelCore {
       const allowed = (p: string) => !s.protocols.length || s.protocols.includes(p);
       const scoped: AdapterUser = { ...u, allowedProtocols: u.allowedProtocols.filter(allowed) };
       if (this.protocolEnabled('xray')) out.push(...this.xray.buildConfigs(scoped, [ep]));
-      if (this.mtproto.health().running && s.kind !== 'tunnel') out.push(...this.mtproto.buildConfigs(scoped, [ep]));
+      if (this.mtproto.health().running) out.push(...this.mtproto.buildConfigs(scoped, [ep]));
     }
     // custom configurations (Configurations page)
     const inbounds = new Map(this.listInbounds().map((i) => [i.id, i]));
@@ -401,7 +380,7 @@ export class PanelCore {
     let ms: number | null = null;
     if (!ep) {
       status = 'no_address';
-      error = s.kind === 'tunnel' ? 'tunnel is not online' : 'no public address configured or detected';
+      error = 'no public address configured or detected (set FORCE_HOST or Settings → Network → link host)';
     } else {
       const url = `${ep.tls ? 'https' : 'http'}://${ep.address.includes(':') ? `[${ep.address}]` : ep.address}:${ep.port}${this.o.basePath}/healthz?probe=1`;
       const t0 = Date.now();

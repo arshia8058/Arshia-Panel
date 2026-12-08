@@ -58,3 +58,8 @@ Status: ✅ done & verified · 🟡 done with documented limitation · ⏳ waiti
 ## Phase 12 — Deploy to Altare
 - ✅ Release ZIP + deploy guide (`docs/DEPLOY.md`, `README-INSTALL.md` inside the ZIP)
 - ⏳ Live Altare deployment + restart-persistence check on Altare — waiting for the owner's go-ahead (restart persistence verified in the CI container: 19/19 after `docker restart`)
+
+## v1.0.1 — direct IP:port only
+- ✅ Cloudflare quick tunnel removed (code, settings, routes, UI fa/en, docs, tests); migration 2 removes old tunnel server rows safely
+- ✅ All links / subscriptions / MTProto use the detected public IP:allocated port (Amyrax order); FORCE_HOST / LINK_PORT / LINK_TLS overrides; 0.0.0.0 / 127.0.0.1 never in links
+- ✅ READY block prints `http://<public-ip>:<port>/`

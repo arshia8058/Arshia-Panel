@@ -1,3 +1,4 @@
+import { linkEndpoint, linkOrigin } from '../services/publicurl.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import dns from 'node:dns/promises';
@@ -56,9 +57,11 @@ export function subUrls(ctx: AppContext, token: string) {
   const out: Array<{ name: string; url: string }> = [];
   const pub = ctx.publicUrl.value;
   const ln = ctx.settings.network;
-  if (ln.linkHost) out.push({ name: 'Direct', url: `${ln.linkTls ? 'https' : 'http'}://${ln.linkHost}${ln.linkPort && ![80, 443].includes(ln.linkPort) ? ':' + ln.linkPort : ''}${base}/sub/${token}` });
-  else if (pub) out.push({ name: 'Direct', url: `${pub.origin}${base}/sub/${token}` });
-  if (ctx.tunnel.state === 'online' && ctx.tunnel.url) out.push({ name: 'Cloudflare Tunnel', url: `${ctx.tunnel.url}${base}/sub/${token}` });
+  // Same address as the configs: direct public IP:port (or FORCE_HOST / link host). Never 0.0.0.0, never a fallback.
+  const e = linkEndpoint({ linkHost: ln.linkHost, linkPort: ln.linkPort, linkTls: ln.linkTls, publicUrl: pub, listenPort: ctx.core.publicPort, env: {} });
+  if (!e) return out;
+  if (ln.linkHost) out.push({ name: 'Direct', url: `${linkOrigin(e)}${base}/sub/${token}` });
+  else if (pub) out.push({ name: 'Direct', url: `${pub.panelUrl.replace(/\/+$/, '')}/sub/${token}` });
   return out;
 }
 
@@ -80,7 +83,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         services: {
           xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, startedAt: core.xray.startedAt },
           mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
-          tunnel: { state: ctx.tunnel.state, url: ctx.tunnel.url },
+          publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort },
           bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
         },
         system: { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: os.totalmem(), memFree: os.freemem(), load: os.loadavg(), cpus: os.cpus().length },
@@ -444,7 +447,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.get('/api/admin/servers', { preHandler: perm('dashboard.read') }, async () => ({
       items: core.listServers().map((sv) => ({ ...sv, endpoint: core.endpointFor(sv) })),
       publicPort: core.publicPort,
-      tunnel: { state: ctx.tunnel.state, url: ctx.tunnel.url, error: ctx.tunnel.lastError, version: ctx.tunnel.version, log: ctx.tunnel.logTail() }
+      publicUrl: ctx.publicUrl.value?.panelUrl ?? null,
+      publicSource: ctx.publicUrl.value?.source ?? null
     }));
     s.post('/api/admin/servers', { preHandler: perm('servers.manage') }, async (req) => {
       const b = parseBody(serverBody, req.body);
@@ -475,14 +479,6 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const sv = core.getServer(idParam(req));
       if (!sv) throw new HttpError(404, 'not found');
       return core.checkServer(sv);
-    });
-    s.post('/api/admin/tunnel', { preHandler: perm('servers.manage') }, async (req) => {
-      const { enabled } = parseBody(z.object({ enabled: z.boolean() }), req.body);
-      ctx.settings.update('network', { tunnelEnabled: enabled });
-      if (enabled) void ctx.tunnel.start();
-      else await ctx.tunnel.stop();
-      activity.log('admin', actor(req), 'tunnel.toggle', null, { enabled }, req.ip);
-      return { ok: true, state: ctx.tunnel.state };
     });
 
     /** Public connectivity check (DNS, reaches this panel, HTTPS, WebSocket through the host). */
@@ -632,11 +628,6 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       if (section === 'network') {
         if (b.egressLink !== undefined && b.egressLink !== prev.egressLink) await core.xray.apply(true);
-        if (b.tunnelEnabled !== undefined && b.tunnelEnabled !== prev.tunnelEnabled) b.tunnelEnabled ? void ctx.tunnel.start() : await ctx.tunnel.stop();
-        if (b.tunnelProtocol !== undefined && b.tunnelProtocol !== prev.tunnelProtocol && ctx.settings.network.tunnelEnabled) {
-          await ctx.tunnel.stop();
-          void ctx.tunnel.start();
-        }
       }
       if (section === 'mtproto') await core.mtproto.sync(users.adapterUsers());
       activity.log('admin', actor(req), `settings.${section}`, null, Object.keys(b), req.ip);
@@ -768,7 +759,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       services: {
         xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, restarts: core.xray.restarts },
         mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
-        tunnel: { state: ctx.tunnel.state, url: ctx.tunnel.url, error: ctx.tunnel.lastError },
+        publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort },
         gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
       },
       memory: process.memoryUsage(),

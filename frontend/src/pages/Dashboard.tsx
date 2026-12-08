@@ -48,7 +48,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <Row k="Xray-core" v={<Badge tone={d.services.xray.state === 'running' ? 'ok' : 'bad'}>{d.services.xray.state}{d.services.xray.version ? ` v${d.services.xray.version}` : ''}</Badge>} />
             {d.services.xray.error && <div className="text-xs text-bad">{d.services.xray.error}</div>}
             <Row k="MTProto" v={<Badge tone={d.services.mtproto.running ? 'ok' : 'default'}>{d.services.mtproto.detail}</Badge>} />
-            <Row k={L('تونل Cloudflare', 'Cloudflare tunnel')} v={<Badge tone={d.services.tunnel.state === 'online' ? 'ok' : 'default'}>{d.services.tunnel.state}</Badge>} />
+            <Row k={L('آدرس عمومی (IP:پورت مستقیم)', 'Public address (direct IP:port)')} v={d.services.publicAddress.url && d.services.publicAddress.source !== 'fallback' ? <code className="ltr text-xs">{d.services.publicAddress.url}</code> : <Badge tone="warn">{L('تشخیص داده نشد', 'not detected')}</Badge>} />
             <Row k={L('ربات تلگرام', 'Telegram bot')} v={<Badge tone={d.services.bot.enabled ? (d.services.bot.lastError ? 'warn' : 'ok') : 'default'}>{d.services.bot.enabled ? L('فعال', 'on') : L('خاموش', 'off')}</Badge>} />
             <Row k={L('بار سیستم', 'Load')} v={<span className="ltr">{d.system.load.map((x: number) => x.toFixed(2)).join(' / ')}</span>} />
           </div>

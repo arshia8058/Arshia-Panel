@@ -4,11 +4,18 @@ import { isPrivateAddress } from '../security/ssrf.js';
 /**
  * Works out the address people should use to reach this instance (panel + /v1 API).
  *
- * The server binds 0.0.0.0, which is not an address anyone can open, so after listening we resolve a
- * public origin in this order:
+ * There is no tunnel: the panel, subscriptions, every Xray config and MTProto are served directly on the
+ * server's public IP and allocated port (same model as Amyrax Panel). The server binds 0.0.0.0, which is
+ * not an address anyone can open, so after listening we resolve a public origin in this order
+ * (mirrors Amyrax `resolvePublicHost`):
  *   FORCE_HOST → PUBLIC_BASE_URL → DOMAIN → platform domain (Railway / Render / Replit)
- *   → SERVER_IP / P_SERVER_IP (Pterodactyl, when public) → origin saved from an earlier authenticated
- *   admin visit → public-IP discovery (ipify / ifconfig.me / 1.1.1.1 trace, raced) → 127.0.0.1 fallback.
+ *   → saved *domain* from an earlier authenticated admin visit
+ *   → SERVER_IP / P_SERVER_IP (the host's allocated IP, only when it is a public IP)
+ *   → saved public IP from an earlier admin visit
+ *   → public-IP discovery (ipify / ifconfig.me / 1.1.1.1 trace, raced, 3.5 s)
+ *   → 127.0.0.1 fallback (shown in the console with a warning; never used in client links).
+ * Unspecified (0.0.0.0 / ::), loopback and private addresses are never accepted from detection or
+ * learning; only an explicit FORCE_HOST may name a loopback address (useful for local tests).
  *
  * Discovery uses the plain global fetch with a short timeout: it never goes through the provider HTTP
  * client or its SSRF guard, and it runs after the server is already listening.
@@ -120,6 +127,37 @@ export function isLocalHost(hostPort: string): boolean {
   if (h === 'localhost' || h.endsWith('.localhost') || h === '0.0.0.0' || h === '::' || h === '::1') return true;
   if (net.isIPv4(h) && (h.startsWith('127.') || h.startsWith('0.'))) return true;
   return false;
+}
+
+/** 0.0.0.0 / :: — a bind address, never a reachable one (rejected even from FORCE_HOST). */
+export function isUnspecifiedHost(hostPort: string): boolean {
+  const h = hostOnly(hostPort).toLowerCase();
+  return h === '0.0.0.0' || h === '::' || h === '::0' || /^0\./.test(h);
+}
+
+/**
+ * A host clients on the internet can reach: a public IP, or a dotted DNS name that is not a
+ * reserved/local suffix (same rule as Amyrax `NetworkSupport.publicHost`).
+ */
+export function isPublicHostName(hostPort: string): boolean {
+  const h = hostOnly(hostPort).toLowerCase().replace(/\.$/, '');
+  if (!h) return false;
+  if (net.isIP(h)) return isPublicIp(h);
+  return (
+    h.length <= 253 &&
+    h.includes('.') &&
+    !/(^|\.)(localhost|local|internal|test|invalid|example|lan|home\.arpa)$/.test(h) &&
+    h.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+  );
+}
+
+/** Host part of an origin (brackets stripped), or '' when it cannot be parsed. */
+export function hostOfOrigin(origin: string): string {
+  try {
+    return new URL(origin).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return '';
+  }
 }
 
 function bracketV6(host: string): string {
@@ -236,8 +274,16 @@ export function resolveStatic(o: ResolveOptions): PublicUrl | null {
     if (defaultScheme && !/^https?:\/\//i.test(v)) v = `${defaultScheme}://${v}`;
     const parsed = parseHostValue(v, port);
     if (!parsed) return null;
+    const h = hostOfOrigin(parsed.origin);
+    // 0.0.0.0 / :: are bind addresses — never usable. Only an explicit FORCE_HOST may be loopback/private.
+    if (!h || isUnspecifiedHost(h)) return null;
+    if (name !== 'FORCE_HOST' && !isPublicHostName(h)) return null;
     return buildPublicUrl(parsed.origin, base, name, parsed.path || '');
   };
+
+  const saved = o.savedOrigin && /^https?:\/\/[^/\s]+$/.test(o.savedOrigin) && isPublicHostName(hostOfOrigin(o.savedOrigin)) ? o.savedOrigin : null;
+  const savedIsDomain = !!saved && !net.isIP(hostOfOrigin(saved));
+  const allocated = (v: string | undefined, src: PublicUrlSource) => (port && isPublicIp(v) ? buildPublicUrl(originFor(v.trim(), port), base, src) : null);
 
   return (
     fromValue('FORCE_HOST', env.FORCE_HOST) ??
@@ -246,14 +292,16 @@ export function resolveStatic(o: ResolveOptions): PublicUrl | null {
     fromValue('RAILWAY_PUBLIC_DOMAIN', env.RAILWAY_PUBLIC_DOMAIN, 'https') ??
     fromValue('RENDER_EXTERNAL_URL', env.RENDER_EXTERNAL_URL, 'https') ??
     fromValue('REPLIT_DEV_DOMAIN', env.REPLIT_DEV_DOMAIN, 'https') ??
-    (port && isPublicIp(env.SERVER_IP) ? buildPublicUrl(originFor(env.SERVER_IP.trim(), port), base, 'SERVER_IP') : null) ??
-    (port && isPublicIp(env.P_SERVER_IP) ? buildPublicUrl(originFor(env.P_SERVER_IP.trim(), port), base, 'P_SERVER_IP') : null) ??
-    (o.savedOrigin && /^https?:\/\/[^/\s]+$/.test(o.savedOrigin) ? buildPublicUrl(o.savedOrigin, base, 'saved') : null)
+    // Amyrax: a domain the admin opened the panel with beats the host's allocated IP; a saved IP does not.
+    (savedIsDomain ? buildPublicUrl(saved!, base, 'saved') : null) ??
+    allocated(env.SERVER_IP, 'SERVER_IP') ??
+    allocated(env.P_SERVER_IP, 'P_SERVER_IP') ??
+    (saved ? buildPublicUrl(saved, base, 'saved') : null)
   );
 }
 
 export const FALLBACK_WARNING =
-  'آدرس عمومی پیدا نشد؛ متغیر DOMAIN یا PUBLIC_BASE_URL را تنظیم کنید. / Public address not found — set DOMAIN or PUBLIC_BASE_URL.';
+  'IP عمومی پیدا نشد؛ تا تنظیم FORCE_HOST (IP عمومی سرور) لینک کانفیگ ساخته نمی‌شود. / Public IP not detected — set FORCE_HOST to the server public IP; config links stay disabled until then.';
 
 export async function resolvePublicUrl(o: ResolveOptions): Promise<PublicUrl> {
   const env = o.env ?? process.env;
@@ -268,16 +316,73 @@ export async function resolvePublicUrl(o: ResolveOptions): Promise<PublicUrl> {
   return buildPublicUrl(originFor('127.0.0.1', port), base, 'fallback', '', FALLBACK_WARNING);
 }
 
+// ---------------- client link endpoint ----------------
+
+export interface LinkHostInput {
+  /** Settings → Network → link host ('' = auto). */
+  linkHost: string;
+  /** Settings → Network → link port (0 = auto). */
+  linkPort: number;
+  linkTls: boolean;
+  /** Current resolved public URL. */
+  publicUrl: PublicUrl | null;
+  /** Port the single-port gateway actually listens on. */
+  listenPort: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * The host/port/TLS put into every generated config and subscription (Amyrax `linkEndpoint`):
+ *   host  = Settings link host → resolved public URL host (FORCE_HOST / domain / allocated / detected IP)
+ *   port  = LINK_PORT env → Settings link port → port of the public URL (443/80 by scheme) → listen port
+ *   tls   = LINK_TLS env → Settings link TLS → https public URL
+ * Returns null instead of ever emitting 0.0.0.0 / ::, or a loopback/private address that was only a
+ * fallback — clients cannot use those. An explicit FORCE_HOST (or link host) is honored as given.
+ */
+export function linkEndpoint(i: LinkHostInput): { host: string; port: number; tls: boolean } | null {
+  const env = i.env ?? process.env;
+  let host = i.linkHost.trim().replace(/^\[|\]$/g, '');
+  let port = i.linkPort;
+  let tls = i.linkTls;
+  if (host) {
+    if (isUnspecifiedHost(host)) return null;
+  } else {
+    const pub = i.publicUrl;
+    if (!pub || pub.source === 'fallback') return null;
+    let u: URL;
+    try {
+      u = new URL(pub.origin);
+    } catch {
+      return null;
+    }
+    host = u.hostname.replace(/^\[|\]$/g, '');
+    if (!host || isUnspecifiedHost(host)) return null;
+    if (pub.source !== 'FORCE_HOST' && !isPublicHostName(host)) return null;
+    if (!port) port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    tls = tls || u.protocol === 'https:';
+  }
+  const envPort = Number(env.LINK_PORT);
+  if (env.LINK_PORT && Number.isInteger(envPort) && envPort > 0 && envPort < 65536) port = envPort;
+  if (env.LINK_TLS !== undefined && env.LINK_TLS.trim() !== '') tls = ['1', 'true', 'yes', 'on'].includes(env.LINK_TLS.trim().toLowerCase());
+  if (!port) port = i.listenPort || (tls ? 443 : 80);
+  return { host, port, tls };
+}
+
+/** Origin for a subscription URL, built from the same endpoint as the configs. */
+export function linkOrigin(e: { host: string; port: number; tls: boolean }): string {
+  return originFor(e.host, e.port, e.tls ? 'https' : 'http');
+}
+
 // ---------------- learning from admin visits ----------------
 
 /**
  * Origin the admin's browser used, from Host / X-Forwarded-Host and the forwarded protocol.
- * Only called for authenticated admin requests. Returns null for loopback / invalid values.
+ * Only called for authenticated admin requests. Returns null for loopback / private / invalid values.
  */
 export function originFromRequest(headers: Record<string, string | string[] | undefined>, protocol: string): string | null {
   const first = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h)?.split(',')[0]?.trim() || '';
   const host = first(headers['x-forwarded-host']) || first(headers.host);
-  if (!host || !isValidHostPort(host) || isLocalHost(host)) return null;
+  if (!host || !isValidHostPort(host) || isLocalHost(host) || !isPublicHostName(host)) return null;
   const fproto = first(headers['x-forwarded-proto']).toLowerCase();
   const scheme = fproto === 'https' || protocol === 'https' ? 'https' : 'http';
   let h = host.toLowerCase();

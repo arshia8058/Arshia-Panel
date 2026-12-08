@@ -7,7 +7,8 @@
                   │  Gateway    │  HTTP Upgrade on an inbound path ──► raw pipe to loopback Xray inbound
                   │ (net.Server)│  not HTTP (64-byte obfuscated2 header) ──► MTProto adapter ──► Telegram DC :443
                   └─────────────┘
-Fastify also listens on 127.0.0.1:<random> — origin for the optional cloudflared quick tunnel (HTTPS hostname).
+Everything is served directly on the server's public IP and this one port — no tunnel. Fastify's own listener is
+internal (127.0.0.1:<random>); clients only ever see <public-ip>:<port> (src/services/publicurl.ts → linkEndpoint).
 ```
 
 * **Backend**: Node + TypeScript + Fastify (`src/`). Bundled into one `index.js` with esbuild for releases.

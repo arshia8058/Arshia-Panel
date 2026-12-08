@@ -14,6 +14,9 @@
  * Options: --xray <path to xray binary for the client> (default: the panel's data/bin/xray or XRAY_BIN)
  *          --connect-host/--connect-port  override the address the clients dial (when the public address is not reachable from here)
  *          --singbox <path to sing-box binary>  --report <file.json>
+ *          --force-host <ip>  FORCE_HOST for the panel this script starts (default: this machine's first non-loopback IPv4,
+ *                             so links carry a real interface IP:port, never 127.0.0.1)
+ *          --expect-host <host> --expect-port <port>  assert every link / the subscription URL / the MTProto link use exactly this direct address
  */
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -38,7 +41,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arshia-real-'));
 
 if (!base) {
   const port = Number(args.port || (await freePort()));
-  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: '127.0.0.1', ARSHIA_SUPERVISOR: '0' };
+  const ifaceIp = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
+  const forceHost = args['force-host'] || ifaceIp || '127.0.0.1';
+  if (!args['expect-host']) { args['expect-host'] = forceHost; args['expect-port'] = String(port); }
+  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: forceHost, ARSHIA_SUPERVISOR: '0' };
   panel = spawn(process.execPath, [args.entry || 'dist/server/index.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   panel.stdout.on('data', (d) => (log += d));
@@ -82,6 +88,21 @@ const subRes = await fetch(localSub, { headers: { 'user-agent': 'v2rayNG/1.9' } 
 const userinfo = subRes.headers.get('subscription-userinfo');
 const links = Buffer.from(await subRes.text(), 'base64').toString('utf8').split('\n').filter(Boolean);
 record('subscription (base64, v2rayNG UA) returns links', links.length > 0, `${links.length} links; subscription-userinfo: ${userinfo}`);
+{
+  // direct public IP:port only — no tunnel hostnames, no 0.0.0.0 / 127.0.0.1 leaking from the bind address
+  const addrOf = (l) => {
+    if (l.startsWith('vmess://')) { const o = JSON.parse(Buffer.from(l.slice(8), 'base64').toString()); return { host: o.add, port: +o.port }; }
+    const u = new URL(l.startsWith('tg://') ? l.replace('tg://proxy?', 'http://x/?') : l);
+    if (l.startsWith('tg://')) return { host: u.searchParams.get('server'), port: +u.searchParams.get('port') };
+    return { host: u.hostname.replace(/^\[|\]$/g, ''), port: +u.port };
+  };
+  const all = links.map((l) => ({ l, ...addrOf(l) }));
+  const eh = args['expect-host'], ep = args['expect-port'] ? Number(args['expect-port']) : null;
+  const bad = all.filter((a) => /trycloudflare/i.test(a.l) || a.host === '0.0.0.0' || a.host === '::' || (eh && eh !== '127.0.0.1' && a.host.startsWith('127.')) || (eh && a.host !== eh) || (ep && a.port !== ep));
+  record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
+  const sh = subUrl.hostname.replace(/^\[|\]$/g, '');
+  record('subscription URL uses the direct public IP:port', (!eh || sh === eh) && (!ep || Number(subUrl.port || 80) === ep) && sh !== '0.0.0.0' && !/trycloudflare/.test(subUrl.host), subUrl.origin);
+}
 
 const xrayBin = args.xray || process.env.XRAY_BIN || path.join(tmp, 'data', 'bin', 'xray');
 const connectHost = args['connect-host'];

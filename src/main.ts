@@ -5,7 +5,6 @@ import { loadNodeSqlite } from './db/driver.js';
 import { loadDotEnv } from './runtime.js';
 import { detectPlatform, resolvePublicUrl, resolveStatic, type PublicUrl } from './services/publicurl.js';
 import { bannerLines, listeningLines, localUrlFor, readyLines, sourceLabel } from './startup.js';
-import type { AddressInfo } from 'node:net';
 import { RESTART_EXIT_CODE } from './update/files.js';
 import { READY_MESSAGE } from './update/supervisor.js';
 import { Gateway } from './services/gateway.js';
@@ -67,14 +66,13 @@ async function main() {
   ctx.updates.setRestartHandler(() => void shutdown('restart', supervised ? RESTART_EXIT_CODE : 0));
   if (supervised) process.on('disconnect', () => void shutdown('supervisor-exit'));
 
-  // 1) open the port first. The HTTP server itself listens on loopback (cloudflared origin);
-  //    the public port is the single-port gateway (HTTP + WebSocket transports + MTProto).
+  // 1) open the port first. The public IP:port is the single-port gateway (HTTP panel/API/subscriptions,
+  //    WebSocket/HTTPUpgrade transports and MTProto). Fastify's own listener is internal-only (loopback).
   let actualPort: number | null = null;
   if (config.socketPath) {
     await app.listen({ path: config.socketPath });
   } else {
     await app.listen({ port: 0, host: '127.0.0.1' });
-    core.internalPort = (app.server.address() as AddressInfo).port;
     gateway = new Gateway({
       httpServer: app.server,
       basePath: config.basePath,
@@ -113,9 +111,8 @@ async function main() {
     })
   );
 
-  // 3) protocol services (Xray download/start, MTProto, tunnel, bot) — after the port is open
+  // 3) protocol services (Xray download/start, MTProto, bot) — after the port is open
   await core.start();
-  if (ctx.settings.network.tunnelEnabled) void ctx.tunnel.start();
   await ctx.bot.restart();
   const upd = ctx.updates.onBoot();
   if (upd) console.log(`[update] ${upd.message}`);

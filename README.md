@@ -17,7 +17,7 @@ proxy) shares the one TCP port the host gives you.
 
 | Protocol | Transport on the panel port | Status label source |
 |---|---|---|
-| VLESS | WebSocket, HTTPUpgrade (+ TLS via Cloudflare tunnel or your CDN) | real client test |
+| VLESS | WebSocket, HTTPUpgrade (+ TLS via your own domain / CDN) | real client test |
 | VMess | WebSocket, HTTPUpgrade | real client test |
 | Trojan | WebSocket, HTTPUpgrade | real client test |
 | Shadowsocks | WebSocket (v2ray-plugin framing) | real client test (Xray client) |
@@ -28,7 +28,7 @@ WireGuard and OpenVPN are intentionally not included — see [docs/AMYRAX-PARITY
 ## Features
 Users with quota / expiry / start-on-first-use / periodic reset / protocol permissions / device limit · bulk actions with confirmation ·
 smart subscription (Base64, Clash Meta, sing-box, Xray JSON, TLS Fragment, HTML user page with QR and usage chart) · custom configs with
-CDN/SNI/Host overrides and Xray/sing-box outbound export · multiple servers (direct, Cloudflare quick tunnel, custom) with real health checks ·
+CDN/SNI/Host overrides and Xray/sing-box outbound export · multiple servers (direct public IP:port, custom CDN/domain addresses) with real health checks ·
 traffic analytics from real counters · live speed · multiple admins with roles, 2FA, sessions, login history, audit log · Telegram admin bot ·
 backups (users JSON with merge preview, full DB snapshots) · in-panel update with rollback · Persian RTL + English LTR, dark neon UI, mobile-first.
 
@@ -58,4 +58,4 @@ npm run package        # release/Arshia-Panel-v<version>.zip
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Altare capabilities](docs/CAPABILITIES.md) · [Amyrax parity](docs/AMYRAX-PARITY.md) · [Checklist](docs/CHECKLIST.md) · [Verification](docs/VERIFICATION.md)
 
-License: MIT. Xray-core (MPL-2.0) and cloudflared (Apache-2.0) are downloaded from their official releases at runtime — see [NOTICE.md](NOTICE.md).
+License: MIT. Xray-core (MPL-2.0) is downloaded from their official releases at runtime — see [NOTICE.md](NOTICE.md).

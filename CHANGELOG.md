@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.1] - 2026-12-08
+Direct public IP:port only — the Cloudflare quick tunnel is gone.
+- Removed: Cloudflare quick tunnel (tunnel service, cloudflared download/checksum code, `tunnelEnabled`/`tunnelProtocol` settings,
+  `POST /api/admin/tunnel`, the seeded "Cloudflare Tunnel" server, Servers/Dashboard/Health/Settings UI in Persian and English,
+  `CLOUDFLARED_BIN`, docs). A leftover `data/bin/cloudflared` from v1.0.0 is deleted on start.
+- Migration 2: existing tunnel server rows are deleted; custom configurations that used them are re-pointed to the Direct server (nothing lost).
+- Panel, subscription links, every Xray config and the MTProto proxy all use `http://<public-ip>:<allocated port>`, resolved in the
+  Amyrax order: FORCE_HOST → PUBLIC_BASE_URL → DOMAIN → platform domain → saved domain → SERVER_IP / P_SERVER_IP (public only)
+  → saved IP → raced public-IP discovery (ipify / ifconfig.me / 1.1.1.1). New `LINK_PORT` / `LINK_TLS` env overrides (as in Amyrax).
+- `0.0.0.0` / `::` never reach a link (not even from FORCE_HOST); loopback/private addresses are used only when given explicitly in
+  FORCE_HOST. Without a detectable public IP the READY block warns and no config links are generated instead of 127.0.0.1 links.
+  Admin-visit learning ignores private/loopback/dotless hosts. Subscription URLs keep the PUBLIC_BASE_URL path.
+- Tests: address-resolution/link-endpoint/READY unit tests, no-tunnel + migration integration tests; `real-connectivity.mjs` asserts
+  every link and the subscription URL use the expected direct IP:port; CI runs the Altare-like container on the runner's interface IP
+  and a second container with pure auto-detection.
+
 ## [1.0.0] - 2026-12-08
 First release (pre-release).
 - Single-port Node panel (Fastify + React): users, quotas, expiry (incl. start-on-first-use), periodic resets, bulk ops, RBAC admins, 2FA, audit log.
@@ -7,4 +23,4 @@ First release (pre-release).
 - Telegram MTProto proxy (Node, `dd` secrets) on the same port, per-user secrets, tg:// and t.me links.
 - Smart subscriptions (Base64, Clash Meta, sing-box, Xray JSON, TLS Fragment, HTML page) with subscription-userinfo.
 - Real connection tests per inbound driving the status labels; CI runs real clients against the release in an Altare-like container.
-- Servers (direct / Cloudflare quick tunnel / custom CDN addresses) with real health checks; Telegram admin bot; backups; in-panel update.
+- Servers (direct / Cloudflare quick tunnel [removed in 1.0.1] / custom CDN addresses) with real health checks; Telegram admin bot; backups; in-panel update.

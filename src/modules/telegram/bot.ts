@@ -147,7 +147,7 @@ export class TelegramBot {
         return reply('Commands:\n/status — service status\n/users — user counts\n/user <name> — user details\n/suspend <name>\n/activate <name>\n/renew <name> <days>\n/resetusage <name>\n/report — traffic report');
       case '/status': {
         const lines = this.core.protocolStatus().map((p) => `${p.name}: ${p.text.en}`);
-        return reply(`Xray: ${this.core.xray.state}\nMTProto: ${this.core.mtproto.health().detail}\nTunnel: ${this.core.tunnel?.state ?? 'off'}\n${lines.join('\n')}`);
+        return reply(`Xray: ${this.core.xray.state}\nMTProto: ${this.core.mtproto.health().detail}\n${lines.join('\n')}`);
       }
       case '/users': {
         const n = users.counts();

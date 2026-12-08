@@ -14,7 +14,7 @@ import { redact } from '../../src/services/logging.js';
 
 const user = { id: 7, username: 'ali', creds: { uuid: crypto.randomUUID(), password: 'p@ss/word+1', mtSecret: newSecret() }, allowedProtocols: ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'], canConnect: true };
 const ep = { serverId: 1, name: 'Direct', address: '203.0.113.5', port: 8443, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: '' };
-const tlsEp = { ...ep, address: 'abc.trycloudflare.com', port: 443, tls: true, sni: 'abc.trycloudflare.com', hostHeader: 'abc.trycloudflare.com' };
+const tlsEp = { ...ep, address: 'panel.example.net', port: 443, tls: true, sni: 'panel.example.net', hostHeader: 'panel.example.net' };
 const ib = (protocol: any, transport: any): InboundRow => ({ id: 1, tag: `${protocol}-${transport}`, protocol, transport, path: `/x/${protocol}`, enabled: true, settings: protocol === 'shadowsocks' ? { method: 'aes-256-gcm' } : {} });
 
 describe('share links', () => {

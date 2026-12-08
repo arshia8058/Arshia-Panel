@@ -33,7 +33,7 @@ export function ProtocolsPage({ can }: { can: Can }) {
   };
   return (
     <div className="space-y-4">
-      <PageHeader eyebrow={L('شبکه', 'Network')} title={L('پروتکل‌ها', 'Protocols')} desc={L('وضعیت هر پروتکل از آزمون اتصال واقعی می‌آید: یک کلاینت واقعی Xray با همان لینک تولیدشده وصل می‌شود و از داخل تونل یک درخواست HTTP واقعی می‌فرستد.', 'Each label comes from a real connection test: a real Xray client connects with the generated link and fetches a URL through the tunnel.')} actions={manage && <Button variant="primary" icon="play" loading={busy === 'all'} onClick={() => test('all')}>{L('آزمون همه', 'Test all')}</Button>} />
+      <PageHeader eyebrow={L('شبکه', 'Network')} title={L('پروتکل‌ها', 'Protocols')} desc={L('وضعیت هر پروتکل از آزمون اتصال واقعی می‌آید: یک کلاینت واقعی Xray با همان لینک تولیدشده وصل می‌شود و از طریق همان اتصال یک درخواست HTTP واقعی می‌فرستد.', 'Each label comes from a real connection test: a real Xray client connects with the generated link and fetches a URL through that connection.')} actions={manage && <Button variant="primary" icon="play" loading={busy === 'all'} onClick={() => test('all')}>{L('آزمون همه', 'Test all')}</Button>} />
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         {d.protocols.map((p: any) => (
           <Card key={p.name} bodyClass="space-y-2">

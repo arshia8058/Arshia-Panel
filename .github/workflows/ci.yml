@@ -47,13 +47,16 @@ jobs:
       - run: npx tsc -p tsconfig.json
       - name: Build release ZIP
         run: npm run package
-      - name: Start the release ZIP in the Pterodactyl Node.js image (as Altare runs it)
+      - name: Start the release ZIP in the Pterodactyl Node.js image (as Altare runs it, direct IP:port — no tunnel)
         run: |
+          HOSTIP=$(hostname -I | awk '{print $1}')
+          echo "HOSTIP=$HOSTIP" >> "$GITHUB_ENV"
           APP=$(mktemp -d)
+          echo "APP=$APP" >> "$GITHUB_ENV"
           unzip -q release/*.zip -d "$APP"
           sudo chown -R 988:988 "$APP"
           docker run -d --name altare --user 988:988 --cap-drop ALL --security-opt no-new-privileges \
-            -p 127.0.0.1:25565:25565/tcp -e SERVER_PORT=25565 -e FORCE_HOST=127.0.0.1 \
+            -p 25565:25565/tcp -e SERVER_PORT=25565 -e SERVER_IP="$HOSTIP" -e FORCE_HOST="$HOSTIP" \
             -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD='Real-Test-Pass-1' -e ARSHIA_TRAFFIC_INTERVAL_MS=3000 \
             -v "$APP:/home/container" -w /home/container --entrypoint sh ghcr.io/pelican-eggs/yolks:nodejs_20 -c 'node index.js'
           for i in $(seq 1 120); do
@@ -61,6 +64,7 @@ jobs:
             sleep 1
           done
           docker logs altare | tail -40
+          docker logs altare | grep -F "Panel URL:             http://$HOSTIP:25565/"
           docker exec altare sh -c 'id; ls -l /dev/net/tun 2>&1; grep CapEff /proc/self/status'
       - name: Client binaries on the runner (official releases, checksum-verified)
         run: |
@@ -73,19 +77,36 @@ jobs:
           curl -fsSL -o sb.tgz https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz
           tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
       - name: Real end-to-end tests through the container's single port
-        run: node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --singbox client/sing-box --dist dist/server --report real-connectivity.json
+        run: node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --singbox client/sing-box --dist dist/server --expect-host "$HOSTIP" --expect-port 25565 --report real-connectivity.json
       - name: Restart recovery inside the container
         run: |
           docker restart altare
           for i in $(seq 1 90); do curl -fs http://127.0.0.1:25565/healthz | grep -q '"xray":"running"' && break; sleep 1; done
           curl -fs http://127.0.0.1:25565/healthz
-          node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server --report real-connectivity-after-restart.json
+          node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server --expect-host "$HOSTIP" --expect-port 25565 --report real-connectivity-after-restart.json
+      - name: Auto-detected public IP (no FORCE_HOST, no SERVER_IP) — READY shows http://<public-ip>:<port>/, links never 0.0.0.0/127.0.0.1
+        run: |
+          set -e
+          PUBIP=$(curl -fsS https://api.ipify.org)
+          APP2=$(mktemp -d)
+          unzip -q release/*.zip -d "$APP2"
+          sudo chown -R 988:988 "$APP2"
+          docker run -d --name altare-auto --user 988:988 --cap-drop ALL --security-opt no-new-privileges \
+            -p 127.0.0.1:25566:25566/tcp -e SERVER_PORT=25566 \
+            -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD='Real-Test-Pass-1' -e ARSHIA_TRAFFIC_INTERVAL_MS=3000 \
+            -v "$APP2:/home/container" -w /home/container --entrypoint sh ghcr.io/pelican-eggs/yolks:nodejs_20 -c 'node index.js'
+          for i in $(seq 1 120); do curl -fs http://127.0.0.1:25566/healthz | grep -q '"xray":"running"' && break; sleep 1; done
+          docker logs altare-auto | grep -A4 READY
+          docker logs altare-auto | grep -F "Panel URL:             http://$PUBIP:25566/"
+          node scripts/real-connectivity.mjs --url http://127.0.0.1:25566 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server \
+            --connect-host 127.0.0.1 --connect-port 25566 --expect-host "$PUBIP" --expect-port 25566 --report real-connectivity-autodetect.json
       - name: Container capability report (what the panel detected)
         if: always()
         run: |
           C=$(curl -s -c c.txt -H 'content-type: application/json' -H 'x-arshia-csrf: 1' -d '{"username":"admin","password":"Real-Test-Pass-1"}' http://127.0.0.1:25565/api/auth/login)
           curl -s -b c.txt http://127.0.0.1:25565/api/admin/system | tee system.json | head -c 2000
           docker logs altare > container.log 2>&1 || true
+          docker logs altare-auto > container-autodetect.log 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -93,4 +114,4 @@ jobs:
           path: |
             real-connectivity*.json
             system.json
-            container.log
+            container*.log

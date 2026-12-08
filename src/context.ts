@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfig } from './config.js';
 import { openDatabase } from './db/database.js';
@@ -14,8 +15,6 @@ import { ActivityService, NotificationService } from './services/activity.js';
 import { PanelCore } from './services/core.js';
 import { TelegramBot } from './modules/telegram/bot.js';
 import { SnapshotService, applyPendingRestore } from './services/backup.js';
-import { TunnelService } from './services/tunnel.js';
-import { httpGet } from './utils/net.js';
 
 export interface AppContext {
   config: AppConfig;
@@ -29,7 +28,6 @@ export interface AppContext {
   core: PanelCore;
   bot: TelegramBot;
   snapshots: SnapshotService;
-  tunnel: TunnelService;
   ipLimiter: SlidingWindowLimiter;
   subLimiter: SlidingWindowLimiter;
   loginGuard: LoginGuard;
@@ -62,26 +60,10 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const core = new PanelCore(db, box, settings, logs, activity, notifications, publicUrl, { dataDir: config.dataDir, basePath: config.basePath });
   const bot = new TelegramBot(db, box, logs, activity, core);
   notifications.onNotify((n) => void bot.broadcast(n.kind, `[${n.level.toUpperCase()}] ${n.title}${n.body ? '\n' + n.body : ''}`));
-  const tunnel = new TunnelService({
-    dataDir: config.dataDir,
-    originPort: () => core.internalPort,
-    protocol: () => settings.network.tunnelProtocol,
-    verify: async (url) => {
-      const r = await httpGet(`${url}${config.basePath}/healthz?probe=tunnel`, { timeout: 8000 });
-      try {
-        return JSON.parse(r.body.toString('utf8')).instance === core.instanceId;
-      } catch {
-        return false;
-      }
-    },
-    log: (l, m) => logs.event(l, 'tunnel', m),
-    onUrl: () => void core.checkServers().catch(() => undefined)
-  });
-  core.tunnel = tunnel;
   const snapshots = new SnapshotService(db, config.dataDir, dbFile);
   const updates = new UpdateService({ version: config.version, appDir: config.appDir, dataDir: config.dataDir, dbFile, enabled: config.selfUpdate, db, box, logs, settings } as any);
   const ctx: AppContext = {
-    config, db, box, settings, logs, auth, activity, notifications, core, bot, snapshots, tunnel,
+    config, db, box, settings, logs, auth, activity, notifications, core, bot, snapshots,
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
     loginGuard: new LoginGuard(5, 60_000, 60 * 60_000),
@@ -93,12 +75,17 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
     async close() {
       updates.stop();
       bot.stop();
-      await tunnel.stop();
       await core.stop();
       logs.stop();
       db.close();
     }
   };
+  // v1.0.1: the Cloudflare quick tunnel was removed; drop a cloudflared binary left by v1.0.0 (best effort).
+  try {
+    fs.rmSync(path.join(config.dataDir, 'bin', 'cloudflared'), { force: true });
+  } catch {
+    /* ignore */
+  }
   if (mk.source === 'generated') logs.event('info', 'security', `Generated new master encryption key at ${path.join(config.dataDir, 'secret.key')} — back this file up.`);
   if (restoredFrom) logs.event('warn', 'backup', `Database restored from snapshot ${restoredFrom}`);
   await auth.bootstrap(logs);
