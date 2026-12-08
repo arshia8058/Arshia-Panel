@@ -12,6 +12,8 @@ Amyrax-style subscriptions: each app gets only what it can import, and the HTTPS
   HTTPUpgrade (+ SS-WS) are served; XHTTP stays on the direct IP:port. Turn it on to also serve XHTTP on `<name>:443`.
 - Default config counts per user (all protocols, HTTPS name + direct): unknown 31 · v2rayNG / v2rayN / Streisand / Happ 28 ·
   Hiddify / NekoBox / sing-box / Clash / Shadowrocket 24. HTTPS name alone: 10 (9 for v2rayNG-family apps).
+- Docs (Altare): HTTPS names are `<name>.go.altare.global`, A names `<name>.go.tryaltare.ai`; set them in Settings → Network (Altare's
+  Startup → Variables cannot add env vars); download the release ZIP locally, then Upload + Decompress ("Download from URL" fails on GitHub assets).
 - Tests: per-UA unit tests (`tests/unit/clients.test.ts`); `sub-check.mjs` checks each app's list and passes real traffic through the full
   list; `real-connectivity.mjs --edge-xhttp` and a second edge CI step cover the setting on and off.
 

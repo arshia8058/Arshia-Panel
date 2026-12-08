@@ -74,10 +74,10 @@ tunnel server rows and re-points custom configurations that used them to the Dir
 Both optional and empty by default. With neither set the panel behaves exactly as in v1.0.1 (and like Amyrax): READY shows
 `http://<public-ip>:<port>/`, and the panel, subscription, every config and MTProto run on the direct IP:port, with no prompt to add a domain.
 - `PUBLIC_DOMAIN` (env) or Settings → Network → HTTPS name: a host name whose HTTPS edge forwards to the panel port (e.g. an Altare
-  "HTTPS" domain such as `<app>.go.altare.global`). Added on top of the direct configs: the panel URL and the first subscription URL use
+  "HTTPS" domain such as `<name>.go.altare.global`; on Altare set it in Settings → Network, since its Startup → Variables cannot add env vars). Added on top of the direct configs: the panel URL and the first subscription URL use
   `https://<name>/`, and WS / HTTPUpgrade configs (XHTTP too when "XHTTP on HTTPS domain" is on) are offered on `<name>:443` with TLS (`alpn=http/1.1`). Generic fallbacks
   when it is not set: a generic `ALTARE_URL` env, or the https host an admin opened the panel with.
-- `DIRECT_DOMAIN` (env) or Settings → Network → Direct name: an A record pointing at the server (e.g. `tg-<app>.go.altare.global`); used
+- `DIRECT_DOMAIN` (env) or Settings → Network → Direct name: an A record pointing at the server (e.g. an Altare A name `<name>.go.tryaltare.ai`); used
   instead of the bare IP in direct configs and the Telegram proxy link.
 - Verified with an nginx edge (TLS with a test CA, HTTP/1.1 keep-alive upstream) in CI: all WS / HU / XHTTP configs pass real traffic
   with Xray and sing-box through it, plus the subscription import check (`scripts/sub-check.mjs`).

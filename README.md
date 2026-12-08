@@ -33,7 +33,7 @@ traffic analytics from real counters · live speed · multiple admins with roles
 backups (users JSON with merge preview, full DB snapshots) · in-panel update with rollback · Persian RTL + English LTR, dark neon UI, mobile-first.
 
 ## Install (Altare / Pterodactyl)
-1. Download `Arshia-Panel-vX.Y.Z.zip` from [Releases](https://github.com/arshia8058/Arshia-Panel/releases), upload it to the server root, extract.
+1. Download `Arshia-Panel-vX.Y.Z.zip` from [Releases](https://github.com/arshia8058/Arshia-Panel/releases) to your computer, then Upload it to the server root and extract (Altare's "Download from URL" fails on GitHub release assets).
 2. Startup file: `index.js` (command `node index.js`), Node ≥ 20.
 3. Start → open the **Panel URL** from the READY block → paste the setup token → create the owner account.
 4. Protocols → **Test all**, then create users and share their subscription links.

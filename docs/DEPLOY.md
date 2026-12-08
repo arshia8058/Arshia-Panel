@@ -1,7 +1,8 @@
 # Deploy (Altare / any Pterodactyl-style Node.js host)
 
-1. Download `Arshia-Panel-vX.Y.Z.zip` from https://github.com/arshia8058/Arshia-Panel/releases
-2. In the host's File Manager upload it to the server root and **extract** it. `index.js`, `package.json`, `public/` and `sql-wasm.wasm`
+1. Download `Arshia-Panel-vX.Y.Z.zip` from https://github.com/arshia8058/Arshia-Panel/releases **to your own computer**. (Altare's File Manager
+   "Download from URL" silently fails on GitHub release assets because they redirect — use Upload instead.)
+2. In the host's File Manager **Upload** it to the server root and **Decompress** (extract) it. `index.js`, `package.json`, `public/` and `sql-wasm.wasm`
    must be in the root folder (move them up if the archive created a sub-folder).
 3. Startup: main file `index.js` (startup command `node index.js`). No `npm install` is needed. Node 20 or newer.
 4. Start the server. The first start downloads Xray-core (~15 MB, checksum-verified) into `data/bin`. The console prints:
@@ -30,10 +31,11 @@ an HTTPS name gives the panel and subscription a `https://` address and adds WS 
 (useful where plain-HTTP IP:port is filtered); gRPC, REALITY and MTProto always stay on the direct IP:port.
 
 On Altare (other hosts with a managed HTTPS edge work the same way):
-1. Server → **Network → Domains** → add a name of kind **HTTPS** (e.g. `<app>.go.altare.global`) and point it at the app's allocated port.
-2. Optional: add a name of kind **A** (e.g. `tg-<app>.go.altare.global`) — a stable name for the server IP, used for direct configs and the Telegram proxy.
-3. Tell the panel: either set the startup variables `PUBLIC_DOMAIN=<https name>` and `DIRECT_DOMAIN=<a name>` and restart, or enter them
-   in **Settings → Network** (applies immediately). Leave them empty to stay on IP:port only.
+1. Server → **Network → Domains** → add a name of kind **HTTPS** (it gets the `<name>.go.altare.global` suffix) and point it at the app's allocated port.
+2. Optional: add a name of kind **A** (it gets the `<name>.go.tryaltare.ai` suffix) — a stable name for the server IP, used for direct configs and the Telegram proxy.
+3. Tell the panel in **Settings → Network**: "HTTPS name" = the HTTPS name, "Direct name" = the A name (applies immediately). Altare's
+   Startup → Variables has no way to add custom variables, so use Settings rather than `PUBLIC_DOMAIN` / `DIRECT_DOMAIN` there (on hosts that
+   allow env vars, those still work and win over Settings). Leave both empty to stay on IP:port only.
 4. Users → open a user → the subscription list now starts with the `https://<name>/sub/…` link; existing client apps just refresh.
 
 Updating from v1.0.1 to v1.1.0 with Settings → Update: the old version's supervisor sometimes stops instead of restarting the new

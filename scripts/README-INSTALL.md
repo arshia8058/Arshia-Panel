@@ -1,7 +1,8 @@
 # Deploy (Altare / any Pterodactyl-style Node.js host)
 
-1. Download `Arshia-Panel-vX.Y.Z.zip` from https://github.com/arshia8058/Arshia-Panel/releases
-2. In the host's File Manager upload it to the server root and **extract** it. `index.js`, `package.json`, `public/` and `sql-wasm.wasm`
+1. Download `Arshia-Panel-vX.Y.Z.zip` from https://github.com/arshia8058/Arshia-Panel/releases **to your own computer**. (Altare's File Manager
+   "Download from URL" silently fails on GitHub release assets because they redirect — use Upload instead.)
+2. In the host's File Manager **Upload** it to the server root and **Decompress** (extract) it. `index.js`, `package.json`, `public/` and `sql-wasm.wasm`
    must be in the root folder (move them up if the archive created a sub-folder).
 3. Startup: main file `index.js` (startup command `node index.js`). No `npm install` is needed. Node 20 or newer.
 4. Start the server. The first start downloads Xray-core (~15 MB, checksum-verified) into `data/bin`. The console prints:
