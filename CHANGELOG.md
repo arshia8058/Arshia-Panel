@@ -30,6 +30,10 @@ XHTTP through the HTTPS name, server country flags, a faster gRPC path and a fix
 - `scripts/real-connectivity.mjs --long <secs>`: every Xray link and every sing-box profile keeps one tunnel streaming from a local slow
   server for the whole period at the same time, and one MTProto connection must answer `resPQ` every 15 s. CI runs it for 75 s direct
   and through the HTTP/2 nginx edge.
+- `ARSHIA_EGRESS_ALLOW_PRIVATE=1` (test/benchmark-only switch) now lets **both** loopbacks through Xray's freedom final rules
+  (`127.0.0.0/8` and `::1/128`). Freedom resolves a name itself and, on a dual-stack host, may pick its IPv6 answer (`localtest.me` has
+  `A 127.0.0.1` and `AAAA ::1`); `::1` was still blackholed, so every long-lived tunnel on GitHub's runners stalled with 0 bytes. The default
+  (switch unset) is unchanged: private and loopback destinations stay blocked. Unit test added.
 - CI: the emulated HTTPS edge (nginx) now speaks HTTP/2 to clients like Cloudflare; edge jobs check XHTTP packet-up over h2 with the setting
   on, and WS/HU only with it off.
 

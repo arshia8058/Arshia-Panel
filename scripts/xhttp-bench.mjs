@@ -232,7 +232,7 @@ async function delayProxy(port) {
 // ------------------------------------------------------------ Amyrax-style server
 async function amyraxServer(uuid, xhPath) {
   const xport = await freePort();
-  runXray({ log: { loglevel: 'none' }, inbounds: [{ listen: '127.0.0.1', port: xport, protocol: 'vless', settings: { clients: [{ id: uuid }], decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: xhPath, mode: 'auto' } } }], outbounds: [{ protocol: 'freedom', settings: { finalRules: [{ action: 'allow', ip: ['127.0.0.0/8'] }] } }] }, 'amyrax-xray');
+  runXray({ log: { loglevel: 'none' }, inbounds: [{ listen: '127.0.0.1', port: xport, protocol: 'vless', settings: { clients: [{ id: uuid }], decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: xhPath, mode: 'auto' } } }], outbounds: [{ protocol: 'freedom', settings: { finalRules: [{ action: 'allow', ip: ['127.0.0.0/8', '::1/128'] }] } }] }, 'amyrax-xray');
   await waitPort(xport);
   const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'te', 'trailer', 'proxy-authorization']);
   const srv = http.createServer((req, res) => {

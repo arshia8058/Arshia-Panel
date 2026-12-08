@@ -114,6 +114,8 @@ export const DEFAULT_SS_METHOD = 'aes-256-gcm';
 
 /** Private / loopback ranges every proxied connection is blocked from (protects the panel and the host network). */
 export const BLOCKED_CIDRS = ['0.0.0.0/8', '127.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10'];
+/** Loopback ranges (IPv4 + IPv6) that ARSHIA_EGRESS_ALLOW_PRIVATE=1 lets through the freedom outbound's final rules. */
+export const LOOPBACK_CIDRS = ['127.0.0.0/8', '::1/128'] as const;
 
 export const probeEmail = (tag: string) => `probe.${tag}`;
 export const userEmail = (userId: number, tag: string) => `u${userId}.${tag}`;
@@ -194,9 +196,11 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
   const outbounds: Record<string, unknown>[] = [];
   if (i.egress) outbounds.push({ ...i.egress, tag: 'egress' });
   // Xray's freedom outbound already refuses private/loopback destinations reached through a domain name (finalRules
-  // default). ARSHIA_EGRESS_ALLOW_PRIVATE=1 lets loopback through: benchmark/test-only (scripts/xhttp-bench.mjs).
+  // default: the connection is blackholed). ARSHIA_EGRESS_ALLOW_PRIVATE=1 lets loopback through: benchmark/test-only
+  // (scripts/xhttp-bench.mjs, scripts/real-connectivity.mjs --long). Both loopbacks: freedom resolves the name itself and
+  // may pick the IPv6 answer (a name like localtest.me has A 127.0.0.1 and AAAA ::1; dual-stack hosts get ::1 first).
   const allowLoopback = process.env.ARSHIA_EGRESS_ALLOW_PRIVATE === '1';
-  outbounds.push({ protocol: 'freedom', tag: 'direct', ...(allowLoopback ? { settings: { finalRules: [{ action: 'allow', ip: ['127.0.0.0/8'] }] } } : {}) }, { protocol: 'blackhole', tag: 'block' });
+  outbounds.push({ protocol: 'freedom', tag: 'direct', ...(allowLoopback ? { settings: { finalRules: [{ action: 'allow', ip: [...LOOPBACK_CIDRS] }] } } : {}) }, { protocol: 'blackhole', tag: 'block' });
   return {
     log: { loglevel: i.logLevel || 'warning', access: 'none' },
     api: { tag: 'api', services: ['StatsService', 'HandlerService'] },

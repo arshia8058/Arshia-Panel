@@ -48,6 +48,21 @@ describe('xray server config', () => {
     expect(cfg.routing.rules.some((r: any) => r.outboundTag === 'block' && r.ip?.includes('127.0.0.0/8'))).toBe(true);
     expect(parseEmail('u7.vless-ws')).toEqual({ userId: 7, tag: 'vless-ws', probe: false });
   });
+  it('freedom keeps Xray\'s private-address block by default; ARSHIA_EGRESS_ALLOW_PRIVATE=1 opens both loopbacks and nothing else', () => {
+    const input = { inbounds: [{ ...ib('vless', 'ws'), internalPort: 20001 }], users: [user], apiPort: 20000, probe: { uuid: crypto.randomUUID(), password: 'x' } };
+    const freedom = (c: any) => c.outbounds.find((o: any) => o.tag === 'direct');
+    const prev = process.env.ARSHIA_EGRESS_ALLOW_PRIVATE;
+    try {
+      delete process.env.ARSHIA_EGRESS_ALLOW_PRIVATE;
+      expect(freedom(buildServerConfig(input)).settings?.finalRules).toBeUndefined();
+      process.env.ARSHIA_EGRESS_ALLOW_PRIVATE = '1';
+      // a name such as localtest.me resolves to 127.0.0.1 and ::1; freedom may dial the IPv6 answer on dual-stack hosts
+      expect(freedom(buildServerConfig(input)).settings.finalRules).toEqual([{ action: 'allow', ip: ['127.0.0.0/8', '::1/128'] }]);
+    } finally {
+      if (prev === undefined) delete process.env.ARSHIA_EGRESS_ALLOW_PRIVATE;
+      else process.env.ARSHIA_EGRESS_ALLOW_PRIVATE = prev;
+    }
+  });
   it('client config uses the fragment dialer only for TLS', () => {
     const c: any = xrayClientConfig([paramsFor(user, ib('vless', 'ws'), tlsEp, 'r')], { fragment: { packets: 'tlshello', length: '100-200', interval: '10-20' } });
     expect(c.outbounds[0].streamSettings.sockopt.dialerProxy).toBe('fragment');
