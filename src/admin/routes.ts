@@ -784,6 +784,62 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       return { ok: true, result };
     });
 
+    // ------------------------------------------------------------ benchmark + Smart Connection
+    s.get('/api/admin/benchmark', { preHandler: perm('dashboard.read') }, async () => {
+      const smart = core.smartRecommendation();
+      return {
+        status: core.bench,
+        target: ctx.settings.get().network.benchTarget || process.env.ARSHIA_BENCH_TARGET || 'https://speed.cloudflare.com',
+        smartOrder: ctx.settings.get().network.smartOrder,
+        latest: core.benchmarkLatest(),
+        best: smart.best,
+        fallback: smart.fallback,
+        note: 'Measured from the panel host through its own inbounds to the test target. It shows how each config performs on this server, not on any user\'s network.'
+      };
+    });
+    s.get('/api/admin/benchmark/history', { preHandler: perm('dashboard.read') }, async (req) => {
+      const q = req.query as { limit?: string };
+      const limit = Math.min(Math.max(Number(q.limit) || 200, 1), 2000);
+      return { items: db.prepare('SELECT * FROM benchmarks ORDER BY id DESC LIMIT ?').all(limit) };
+    });
+    s.post('/api/admin/benchmark/run', { preHandler: perm('servers.manage') }, async (req) => {
+      const b = parseBody(z.object({ serverId: z.number().int().min(0).default(0), samples: z.number().int().min(1).max(60).optional(), downMB: z.number().int().min(0).max(50).optional(), upMB: z.number().int().min(0).max(25).optional(), tags: z.array(z.string().max(80)).max(50).optional() }), req.body ?? {});
+      const r = core.startBenchmark(b, actor(req));
+      if (!r.started) throw new HttpError(409, r.error || 'cannot start');
+      return { ok: true, status: core.bench };
+    });
+
+    // ------------------------------------------------------------ monitoring (live values + last real checks only)
+    s.get('/api/admin/monitor', { preHandler: perm('dashboard.read') }, async () => {
+      const mem = process.memoryUsage();
+      const now = Date.now();
+      const last = db.prepare('SELECT ts, cpu_pct FROM system_health ORDER BY ts DESC LIMIT 1').get() as { ts: number; cpu_pct: number } | undefined;
+      const per: Record<string, { in: number; out: number; active: number; total: number }> = {};
+      for (const [k, v] of core.gateway?.perProtocol ?? []) per[k] = { ...v };
+      const tests = core.testResults('xray');
+      const inbounds = core.listInbounds().map((ib) => ({ tag: ib.tag, protocol: ib.protocol, transport: ib.transport, enabled: ib.enabled, lastTest: tests[ib.tag] ?? null }));
+      const bench = core.benchmarkLatest();
+      return {
+        at: now,
+        cpu: { pct: last?.cpu_pct ?? null, at: last?.ts ?? null, load: os.loadavg(), cores: os.cpus().length },
+        memory: { rss: mem.rss, heapUsed: mem.heapUsed, total: os.totalmem(), free: os.freemem() },
+        network: { rate: core.gateway?.rate() ?? null, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, activeTunnels: core.gateway?.activeTunnels() ?? 0, mtprotoActive: core.mtproto.activeCount(), perProtocol: per },
+        services: {
+          xray: { state: core.xray.state, error: core.xray.lastError, restarts: core.xray.restarts, startedAt: core.xray.startedAt },
+          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+          bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
+        },
+        errors: {
+          lastHour: (db.prepare("SELECT COUNT(*) AS n FROM events WHERE ts > ? AND level = 'error'").get(now - 3600_000) as { n: number }).n,
+          warnLastHour: (db.prepare("SELECT COUNT(*) AS n FROM events WHERE ts > ? AND level = 'warn'").get(now - 3600_000) as { n: number }).n,
+          recent: db.prepare("SELECT ts, level, category, message FROM events WHERE level IN ('error', 'warn') ORDER BY id DESC LIMIT 10").all()
+        },
+        protocols: core.protocolStatus(),
+        inbounds,
+        benchmark: { running: core.bench.running, lastRunAt: core.bench.lastRunAt, results: bench.length, best: bench.find((r) => r.ok) ?? null }
+      };
+    });
+
     // ------------------------------------------------------------ system health
     s.get('/api/admin/system', { preHandler: perm('dashboard.read') }, async () => ({
       version: ctx.config.version,

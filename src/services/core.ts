@@ -22,6 +22,7 @@ import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRea
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
 import type { Gateway } from './gateway.js';
+import { BENCH_LIMITS, DEFAULT_BENCH_TARGET, benchThroughSocks, qualityScore } from './benchmark.js';
 
 /** Host name from a value that may carry a scheme, port or path ('https://a.b:443/x' → 'a.b'). */
 export function hostOnly(v: string | undefined | null): string {
@@ -523,6 +524,7 @@ export class PanelCore {
       out.push(entryFromParams(paramsFor(u, ib, ep, `${c.name}`), ib.tag, ep));
     }
     let list = opts.protocol ? out.filter((e) => e.protocol === opts.protocol) : out;
+    if (this.settings.network.smartOrder) list = this.smartSort(list);
     if (opts.limit && opts.limit > 0) list = list.slice(0, opts.limit);
     return list;
   }
@@ -621,6 +623,134 @@ export class PanelCore {
       proc.kill('SIGKILL');
       fs.rmSync(file, { force: true });
     }
+  }
+
+  // ---------------------------------------------------------------- benchmark + Smart Connection
+
+  bench: { running: boolean; startedAt: number | null; done: number; total: number; current: string | null; lastRunAt: number | null; error: string | null } = {
+    running: false, startedAt: null, done: 0, total: 0, current: null, lastRunAt: null, error: null
+  };
+
+  /** Starts a real benchmark of every enabled Xray config (each client variant) through one endpoint: a local Xray client
+   *  with the probe account dials the endpoint as a client app would and sends real traffic to the test target.
+   *  serverId 0 = loopback (the gateway port on this host: measures panel + Xray + the host's route to the target, no
+   *  network path to the server). One run at a time, at most one start per 20 s, bytes bounded per config. */
+  startBenchmark(o: { serverId: number; samples?: number; downMB?: number; upMB?: number; tags?: string[] }, actor: string): { started: boolean; error?: string } {
+    if (this.bench.running) return { started: false, error: 'a benchmark is already running' };
+    if (this.bench.lastRunAt && Date.now() - this.bench.lastRunAt < 20_000 && process.env.NODE_ENV !== 'test') return { started: false, error: 'wait 20 s between benchmark runs' };
+    if (this.xray.state !== 'running' || !this.xray.binary) return { started: false, error: `xray is ${this.xray.state}` };
+    let ep: Endpoint | null;
+    let serverName = 'loopback';
+    let allowed: (p: string) => boolean = () => true;
+    if (!o.serverId) ep = this.loopbackEndpoint();
+    else {
+      const sv = this.getServer(o.serverId);
+      if (!sv || !sv.enabled) return { started: false, error: 'server not found or disabled' };
+      ep = this.endpointFor(sv);
+      serverName = sv.name;
+      allowed = (p) => !sv.protocols.length || sv.protocols.includes(p);
+    }
+    if (!ep) return { started: false, error: 'server has no address' };
+    const edge = !!ep.httpOnly;
+    const jobs: Array<{ ib: InboundRow; v: Variant }> = [];
+    for (const ib of this.listInbounds()) {
+      if (!ib.enabled || !allowed(ib.protocol) || (o.tags?.length && !o.tags.includes(ib.tag))) continue;
+      if (edge && !edgeCapable(ib, this.settings.network.xhttpOnEdge)) continue;
+      for (const v of clientVariants(ib, edge)) jobs.push({ ib, v });
+    }
+    if (!jobs.length) return { started: false, error: 'no enabled configs for this server' };
+    const target = (this.settings.network.benchTarget || process.env.ARSHIA_BENCH_TARGET || DEFAULT_BENCH_TARGET).replace(/\/+$/, '');
+    const opts = {
+      target,
+      samples: Math.min(o.samples ?? 10, BENCH_LIMITS.samples),
+      cold: 3,
+      downBytes: Math.min((o.downMB ?? 10) << 20, BENCH_LIMITS.downBytes),
+      upBytes: Math.min((o.upMB ?? 5) << 20, BENCH_LIMITS.upBytes)
+    };
+    Object.assign(this.bench, { running: true, startedAt: Date.now(), done: 0, total: jobs.length, current: null, error: null });
+    this.activity.log('admin', actor, 'benchmark.run', serverName, `${jobs.length} configs → ${target}`, null);
+    void (async () => {
+      try {
+        for (const { ib, v } of jobs) {
+          this.bench.current = `${ib.protocol}/${v.label}`;
+          const r = await this.benchVariant(ib, v, ep!, opts);
+          const score = qualityScore(r);
+          this.db
+            .prepare('INSERT INTO benchmarks(ts, server_id, server_name, inbound_tag, protocol, variant, target, ok, ping_ms, jitter_ms, ttfb_ms, handshake_ms, down_mbps, up_mbps, loss_pct, probes, bytes, score, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(Date.now(), o.serverId || 0, serverName, ib.tag, ib.protocol, v.label, target, r.ok ? 1 : 0, r.pingMs, r.jitterMs, r.ttfbMs, r.handshakeMs, r.downMbps, r.upMbps, r.lossPct, r.probes, r.bytes, score, r.error);
+          this.bench.done++;
+        }
+        this.db.prepare('DELETE FROM benchmarks WHERE ts < ?').run(Date.now() - 30 * 86_400_000);
+      } catch (e) {
+        this.bench.error = (e as Error).message;
+      } finally {
+        Object.assign(this.bench, { running: false, current: null, lastRunAt: Date.now() });
+        this.smartCache = null;
+      }
+    })();
+    return { started: true };
+  }
+
+  private async benchVariant(ib: InboundRow, v: Variant, ep: Endpoint, opts: Parameters<typeof benchThroughSocks>[1]) {
+    const params = parseShareLink(shareLink(this.xray.paramsForProbe(ib, ep, v)));
+    const socksPort = await freePort();
+    const httpPort = await freePort();
+    const dir = path.join(this.o.dataDir, 'tmp');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, `bench-${ib.tag}-${v.mode || 'd'}-${process.pid}-${Date.now()}.json`);
+    fs.writeFileSync(file, JSON.stringify(xrayClientConfig([params], { socksPort, httpPort })), { mode: 0o600 });
+    const proc = spawn(this.xray.binary!.path, ['run', '-c', file], { stdio: ['ignore', 'ignore', 'ignore'] });
+    const fail = (error: string) => ({ ok: false, pingMs: null, jitterMs: null, ttfbMs: null, handshakeMs: null, downMbps: null, upMbps: null, lossPct: 100, probes: 0, bytes: 0, error });
+    try {
+      const t0 = Date.now();
+      while (!(await tcpProbe('127.0.0.1', socksPort, 300)).ok) {
+        if (Date.now() - t0 > 8000 || proc.exitCode !== null) return fail('client did not start');
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return await benchThroughSocks(socksPort, opts);
+    } catch (e) {
+      return fail((e as Error).message);
+    } finally {
+      proc.kill('SIGKILL');
+      fs.rmSync(file, { force: true });
+    }
+  }
+
+  /** Latest result per (server, inbound, variant) within maxAgeMs, best score first. */
+  benchmarkLatest(maxAgeMs = 7 * 86_400_000): any[] {
+    return (this.db
+      .prepare('SELECT b.* FROM benchmarks b JOIN (SELECT server_id, inbound_tag, variant, MAX(ts) AS ts FROM benchmarks WHERE ts > ? GROUP BY server_id, inbound_tag, variant) l ON b.server_id = l.server_id AND b.inbound_tag = l.inbound_tag AND b.variant = l.variant AND b.ts = l.ts')
+      .all(Date.now() - maxAgeMs) as any[]).sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  }
+
+  private smartCache: { at: number; map: Map<string, number> } | null = null;
+  /** Scores (last 24 h) keyed "serverId:tag:variant"; loopback results stand in for a server without its own. */
+  private smartScores(): Map<string, number> {
+    if (this.smartCache && Date.now() - this.smartCache.at < 60_000) return this.smartCache.map;
+    const map = new Map<string, number>();
+    for (const r of this.benchmarkLatest(86_400_000)) if (r.score !== null) map.set(`${r.server_id}:${r.inbound_tag}:${r.variant}`, r.score);
+    this.smartCache = { at: Date.now(), map };
+    return map;
+  }
+
+  /** Smart Connection recommendation: best measured config and a fallback on a different transport family. */
+  smartRecommendation() {
+    const ranked = this.benchmarkLatest(86_400_000).filter((r) => r.ok && r.score !== null);
+    const best = ranked[0] ?? null;
+    const fam = (r: any) => String(r.variant).replace(/-0RTT|-multi|-(packet|stream|one)$/, '');
+    const fallback = best ? ranked.find((r) => fam(r) !== fam(best)) ?? ranked[1] ?? null : null;
+    return { best, fallback, ranked };
+  }
+
+  /** Stable re-order by measured score (configs without a score keep their order after the measured ones). */
+  private smartSort(list: ConfigEntry[]): ConfigEntry[] {
+    const sc = this.smartScores();
+    if (!sc.size) return list;
+    const score = (e: ConfigEntry) => sc.get(`${e.endpoint.serverId ?? 0}:${e.inboundTag}:${e.variant}`) ?? sc.get(`0:${e.inboundTag}:${e.variant}`);
+    return list
+      .map((e, i) => ({ e, i, s: score(e) }))
+      .sort((a, b) => (a.s === undefined ? (b.s === undefined ? a.i - b.i : 1) : b.s === undefined ? -1 : b.s - a.s || a.i - b.i))
+      .map((x) => x.e);
   }
 
   async testMtproto(ep: { address: string; port: number } = { address: '127.0.0.1', port: this.publicPort }): Promise<TestResult> {

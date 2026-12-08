@@ -277,7 +277,7 @@ describe('direct IP:port only (no Cloudflare tunnel)', () => {
     const cfg = db.prepare("INSERT INTO configurations(user_id, name, inbound_id, server_id, overrides, enabled, created_at, updated_at) VALUES (?, 'via-tunnel', ?, ?, '{}', 1, ?, ?)").run(u.id, ibId, sid, now, now);
     db.pragma('user_version = 1');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(2);
+    expect(db.pragma('user_version', { simple: true })).toBe(3);
     expect((db.prepare("SELECT COUNT(*) c FROM servers WHERE kind = 'tunnel'").get() as any).c).toBe(0);
     const row = db.prepare('SELECT server_id FROM configurations WHERE id = ?').get(Number(cfg.lastInsertRowid)) as any;
     expect(row.server_id).toBeNull();
@@ -355,5 +355,44 @@ describe('v1.1.0: inbound seeding, upgrade from v1.0.x, per-config exports, spec
     const plain = await t.app.inject({ url: '/api/admin/dashboard', headers: { cookie } });
     expect(plain.headers['content-encoding']).toBeUndefined();
     expect(JSON.parse(plain.body).version).toBeTruthy();
+  });
+});
+
+describe('benchmark, Smart Connection and monitoring', () => {
+  it('reports no results until a real benchmark ran and refuses to start without a running Xray', async () => {
+    const b = await call('GET', '/api/admin/benchmark');
+    expect(b.status).toBe(200);
+    expect(b.json.latest).toEqual([]);
+    expect(b.json.best).toBeNull();
+    expect(b.json.smartOrder).toBe(false);
+    const r = await call('POST', '/api/admin/benchmark/run', { serverId: 0 });
+    expect(r.status).toBe(409);
+    expect((await call('POST', '/api/admin/benchmark/run', { serverId: 0, downMB: 500 })).status).toBe(400);
+  });
+  it('orders a subscription by measured score only when smartOrder is on', async () => {
+    const u = await call('POST', '/api/admin/users', { username: 'smarty', allowedProtocols: ['vless', 'trojan'] });
+    const before = (await call('GET', `/api/admin/users/${u.json.id}/configs`)).json.items;
+    const pick = before.find((x: any) => x.protocol === 'trojan' && x.variant === 'HU');
+    expect(pick).toBeTruthy();
+    expect(before[0]).not.toEqual(pick);
+    // a stored measurement (rows as the benchmark writes them) for that config on the loopback server
+    t.ctx.db.prepare("INSERT INTO benchmarks(ts, server_id, server_name, inbound_tag, protocol, variant, target, ok, ping_ms, loss_pct, probes, bytes, score) VALUES (?, 0, 'loopback', ?, 'trojan', 'HU', 'http://t', 1, 5, 0, 10, 0, 90)").run(Date.now(), pick.inboundTag);
+    expect((await call('GET', `/api/admin/users/${u.json.id}/configs`)).json.items[0]).toEqual(before[0]);
+    await call('PUT', '/api/admin/settings/network', { smartOrder: true });
+    const after = (await call('GET', `/api/admin/users/${u.json.id}/configs`)).json.items;
+    expect(after.length).toBe(before.length);
+    expect(after[0].inboundTag).toBe(pick.inboundTag);
+    expect(after[0].variant).toBe('HU');
+    await call('PUT', '/api/admin/settings/network', { smartOrder: false });
+    const b = await call('GET', '/api/admin/benchmark');
+    expect(b.json.best.variant).toBe('HU');
+  });
+  it('monitoring returns live values and last real checks', async () => {
+    const m = await call('GET', '/api/admin/monitor');
+    expect(m.status).toBe(200);
+    expect(m.json.memory.rss).toBeGreaterThan(0);
+    expect(Array.isArray(m.json.inbounds)).toBe(true);
+    expect(m.json.errors).toHaveProperty('lastHour');
+    expect(m.json.benchmark.results).toBe(1);
   });
 });

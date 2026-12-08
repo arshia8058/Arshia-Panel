@@ -31,6 +31,11 @@ export const networkSettingsSchema = z.object({
   supportUrl: z.string().trim().max(300).regex(/^$|^(https?:\/\/|tg:\/\/)\S+$/, 'http(s):// or tg:// link').default(''),
   /** Put the server's country flag (emoji, from a runtime GeoIP lookup) in front of the server name in config names. */
   remarkFlag: z.boolean().default(true),
+  /** Smart Connection: order subscription configs by the latest measured quality score (benchmarks from the panel host,
+   *  not the user's network). Off by default; configs that were never measured keep their place after the measured ones. */
+  smartOrder: z.boolean().default(false),
+  /** Benchmark test target (speed.cloudflare.com protocol: /__down?bytes=N, /__up). Empty = https://speed.cloudflare.com. */
+  benchTarget: z.string().trim().max(300).regex(/^$|^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/, 'http(s):// base URL').default(''),
   /** Remark prefix for generated config names. */
   remarkPrefix: z.string().trim().max(40).default('Arshia'),
   /** Subscription refresh hint for clients (hours). */

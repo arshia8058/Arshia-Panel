@@ -459,6 +459,31 @@ async function linkWorks() {
   p.kill('SIGKILL');
   return r.ok;
 }
+// ---- admin benchmark + Smart Connection (with --long: the panel may reach a local speed target by name)
+if (args.long && args.long !== 'true') {
+  const http = await import('node:http');
+  const tgt = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/__down') { const n = Number(u.searchParams.get('bytes') || 0); res.writeHead(200, { 'content-length': n }); return res.end(Buffer.alloc(n, 97)); }
+    if (u.pathname === '/__up') { let n = 0; req.on('data', (d) => (n += d.length)); req.on('end', () => res.writeHead(200, { 'content-length': String(n).length }).end(String(n))); return; }
+    res.writeHead(404, { 'content-length': 0 }).end();
+  });
+  await new Promise((r) => tgt.listen(0, '127.0.0.1', r));
+  await api('PUT', '/api/admin/settings/network', { benchTarget: `http://${args['long-host'] || 'localtest.me'}:${tgt.address().port}` });
+  await api('POST', '/api/admin/benchmark/run', { serverId: 0, samples: 3, downMB: 1, upMB: 1 });
+  let b;
+  for (let t0 = Date.now(); Date.now() - t0 < 240000; await sleep(1000)) { b = await api('GET', '/api/admin/benchmark'); if (!b.status.running) break; }
+  const bad = b.latest.filter((r) => !r.ok);
+  record(`benchmark: every config measured through a real tunnel (${b.latest.length})`, b.latest.length > 0 && !bad.length && b.latest.every((r) => r.ping_ms > 0 && r.down_mbps > 0 && r.up_mbps > 0 && r.loss_pct === 0), bad.map((r) => `${r.protocol}/${r.variant}: ${r.error}`).join('; ') || `best ${b.best?.protocol}/${b.best?.variant} score ${b.best?.score}, ping ${b.best?.ping_ms} ms, down ${b.best?.down_mbps} Mbit/s`);
+  record('smart connection: best and fallback recommended from measured scores', !!b.best && !!b.fallback && b.best.score >= b.fallback.score);
+  await api('PUT', '/api/admin/settings/network', { smartOrder: true });
+  const ordered = Buffer.from(await (await fetch(localSub, { headers: { 'user-agent': 'v2rayNG' } })).text(), 'base64').toString().split('\n').filter(Boolean);
+  record('smart connection: subscription still lists every config when ordered by score', ordered.length > 0, `${ordered.length} configs`);
+  await api('PUT', '/api/admin/settings/network', { smartOrder: false, benchTarget: '' });
+  const mon = await api('GET', '/api/admin/monitor');
+  record('monitoring: live values and service status', mon.services.xray.state === 'running' && typeof mon.memory.rss === 'number' && mon.benchmark.results === b.latest.length);
+  tgt.close();
+}
 await api('POST', `/api/admin/users/${user.id}/suspend`);
 await sleep(2500);
 record('suspended user: connection is refused', !(await linkWorks()));

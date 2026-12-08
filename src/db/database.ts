@@ -221,6 +221,23 @@ const MIGRATIONS: string[] = [
   `
   UPDATE configurations SET server_id = NULL WHERE server_id IN (SELECT id FROM servers WHERE kind = 'tunnel');
   DELETE FROM servers WHERE kind = 'tunnel';
+  `,
+  `
+  CREATE TABLE IF NOT EXISTS benchmarks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    server_id INTEGER NOT NULL,
+    server_name TEXT NOT NULL,
+    inbound_tag TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    target TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    ping_ms REAL, jitter_ms REAL, ttfb_ms REAL, handshake_ms REAL, down_mbps REAL, up_mbps REAL,
+    loss_pct REAL NOT NULL, probes INTEGER NOT NULL, bytes INTEGER NOT NULL,
+    score INTEGER, error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_benchmarks_key ON benchmarks(server_id, inbound_tag, variant, ts);
   `
 ];
 
