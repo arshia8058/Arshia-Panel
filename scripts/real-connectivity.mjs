@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+/**
+ * REAL end-to-end connectivity test (no mocks):
+ *  1. starts Arshia-Panel (or uses --url of a running one, e.g. inside an Altare-like container),
+ *  2. logs in, creates a real user, downloads the user's real subscription,
+ *  3. for every share link: starts a real Xray client with that link and fetches a URL through it (curl over SOCKS5),
+ *  4. checks the traffic shows up on the user, checks the MTProto link against Telegram (resPQ),
+ *  5. runs the sing-box profile with a real sing-box client (when --singbox is given),
+ *  6. suspends / expires the user and verifies the same links STOP working.
+ *
+ * Usage:
+ *   node scripts/real-connectivity.mjs --entry dist/server/index.js      (starts its own panel)
+ *   node scripts/real-connectivity.mjs --url http://127.0.0.1:3000 --admin admin --password '...'
+ * Options: --xray <path to xray binary for the client> (default: the panel's data/bin/xray or XRAY_BIN)
+ *          --connect-host/--connect-port  override the address the clients dial (when the public address is not reachable from here)
+ *          --singbox <path to sing-box binary>  --report <file.json>
+ */
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+
+const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, arr) => (v.startsWith('--') ? [...a, [v.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : 'true']] : a), []));
+const results = [];
+const record = (name, ok, detail) => {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+
+let panel = null;
+let base = args.url;
+const admin = args.admin || 'admin';
+const password = args.password || 'Real-Test-Pass-1';
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arshia-real-'));
+
+if (!base) {
+  const port = Number(args.port || (await freePort()));
+  const env = { ...process.env, PORT: String(port), DATA_DIR: path.join(tmp, 'data'), ADMIN_USERNAME: admin, ADMIN_PASSWORD: password, ARSHIA_TRAFFIC_INTERVAL_MS: '3000', FORCE_HOST: '127.0.0.1', ARSHIA_SUPERVISOR: '0' };
+  panel = spawn(process.execPath, [args.entry || 'dist/server/index.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  panel.stdout.on('data', (d) => (log += d));
+  panel.stderr.on('data', (d) => (log += d));
+  process.on('exit', () => panel?.kill('SIGKILL'));
+  panel.on('exit', (c) => { if (c !== null && c !== 0) { console.log(log.slice(-3000)); process.exit(2); } });
+  base = `http://127.0.0.1:${port}`;
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      const r = await fetch(`${base}/healthz`);
+      const j = await r.json();
+      if (j.xray === 'running') break;
+    } catch {}
+    if (Date.now() - t0 > 180000) { console.log(log.slice(-3000)); throw new Error('panel/xray did not start'); }
+    await sleep(1000);
+  }
+}
+
+let cookie = '';
+async function api(method, url, body) {
+  const r = await fetch(base + url, { method, headers: { 'content-type': 'application/json', 'x-arshia-csrf': '1', cookie }, body: body ? JSON.stringify(body) : undefined });
+  const sc = r.headers.get('set-cookie');
+  if (sc) cookie = sc.split(';')[0];
+  const t = await r.text();
+  let j; try { j = JSON.parse(t); } catch { j = t; }
+  if (!r.ok) throw new Error(`${method} ${url} → ${r.status} ${t.slice(0, 200)}`);
+  return j;
+}
+
+await api('POST', '/api/auth/login', { username: admin, password });
+const health = await (await fetch(`${base}/healthz`)).json();
+record('panel healthy, xray running', health.xray === 'running', `version ${health.version}`);
+const uname = `rt${Date.now() % 100000}`;
+const user = await api('POST', '/api/admin/users', { username: uname, quotaGb: 1, days: 30 });
+await sleep(1500);
+const detail = await api('GET', `/api/admin/users/${user.id}`);
+const subUrl = new URL(detail.subscription.urls[0].url);
+const localSub = `${base}${subUrl.pathname}`;
+const subRes = await fetch(localSub, { headers: { 'user-agent': 'v2rayNG/1.9' } });
+const userinfo = subRes.headers.get('subscription-userinfo');
+const links = Buffer.from(await subRes.text(), 'base64').toString('utf8').split('\n').filter(Boolean);
+record('subscription (base64, v2rayNG UA) returns links', links.length > 0, `${links.length} links; subscription-userinfo: ${userinfo}`);
+
+const xrayBin = args.xray || process.env.XRAY_BIN || path.join(tmp, 'data', 'bin', 'xray');
+const connectHost = args['connect-host'];
+const connectPort = args['connect-port'] ? Number(args['connect-port']) : null;
+const target = args.target || 'http://www.gstatic.com/generate_204';
+
+function linkToOutbound(link) {
+  // minimal independent parser (does not reuse the panel's code on purpose)
+  if (link.startsWith('vmess://')) {
+    const o = JSON.parse(Buffer.from(link.slice(8), 'base64').toString());
+    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, tls: o.tls === 'tls', sni: o.sni, settings: (a, p) => ({ vnext: [{ address: a, port: p, users: [{ id: o.id, security: 'auto' }] }] }) };
+  }
+  const u = new URL(link);
+  const proto = u.protocol.slice(0, -1);
+  if (proto === 'ss') {
+    const [method, pw] = Buffer.from(decodeURIComponent(u.username), 'base64url').toString().split(/:(.*)/s);
+    const kv = Object.fromEntries(decodeURIComponent(u.searchParams.get('plugin') || '').split(';').slice(1).map((x) => x.split('=')));
+    return { protocol: 'shadowsocks', addr: u.hostname, port: +u.port, net: 'ws', path: kv.path, host: kv.host, tls: 'tls' in kv, settings: (a, p) => ({ servers: [{ address: a, port: p, method, password: pw }] }) };
+  }
+  const q = u.searchParams;
+  const cred = decodeURIComponent(u.username);
+  return {
+    protocol: proto, addr: u.hostname, port: +u.port, net: q.get('type'), path: q.get('path'), host: q.get('host'), tls: q.get('security') === 'tls', sni: q.get('sni'),
+    settings: (a, p) => (proto === 'vless' ? { vnext: [{ address: a, port: p, users: [{ id: cred, encryption: 'none' }] }] } : { servers: [{ address: a, port: p, password: cred }] })
+  };
+}
+
+async function runClient(link) {
+  const o = linkToOutbound(link);
+  const addr = connectHost || o.addr;
+  const port = connectPort || o.port;
+  const socks = await freePort();
+  const ss = o.net === 'ws' ? { network: 'ws', wsSettings: { path: o.path, host: o.host || undefined } } : { network: 'httpupgrade', httpupgradeSettings: { path: o.path, host: o.host || undefined } };
+  if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.host } });
+  const cfg = { log: { loglevel: 'warning' }, inbounds: [{ listen: '127.0.0.1', port: socks, protocol: 'socks', settings: { udp: false } }], outbounds: [{ protocol: o.protocol, settings: o.settings(addr, port), streamSettings: ss }] };
+  const f = path.join(tmp, `c-${socks}.json`);
+  fs.writeFileSync(f, JSON.stringify(cfg));
+  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore' });
+  for (let i = 0; i < 40; i++) { if (await new Promise((r) => { const s = net.connect(socks, '127.0.0.1', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); })) break; await sleep(150); }
+  return { p, socks, o };
+}
+
+function curlVia(socks, url = target) {
+  try {
+    const out = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code} %{size_download} %{time_total}', '--max-time', '20', '--socks5-hostname', `127.0.0.1:${socks}`, url], { encoding: 'utf8' });
+    const [code, size, time] = out.trim().split(' ');
+    return { ok: code === '204' || code === '200', code, size: +size, time: +time };
+  } catch (e) {
+    return { ok: false, code: 'ERR', error: e.message.split('\n')[0] };
+  }
+}
+
+const xrayLinks = links.filter((l) => !l.startsWith('tg://'));
+for (const link of xrayLinks) {
+  const name = decodeURIComponent(link.startsWith('vmess://') ? JSON.parse(Buffer.from(link.slice(8), 'base64').toString()).ps : new URL(link).hash.slice(1));
+  const { p, socks } = await runClient(link);
+  const r = curlVia(socks);
+  // a bigger download to produce measurable traffic
+  const big = curlVia(socks, args['big-url'] || 'http://speed.cloudflare.com/__down?bytes=2000000');
+  p.kill('SIGKILL');
+  record(`real traffic via ${name}`, r.ok, `HTTP ${r.code} in ${r.time}s; 2 MB download HTTP ${big.code} (${big.size} bytes)`);
+}
+
+const tg = links.find((l) => l.startsWith('tg://'));
+if (tg) {
+  const q = new URL(tg.replace('tg://proxy', 'http://x/proxy')).searchParams;
+  const { mtprotoProbe } = await import(pathToModule('adapters/mtproto/client.js'));
+  const r = await mtprotoProbe(connectHost || q.get('server'), connectPort || Number(q.get('port')), q.get('secret'));
+  record('MTProto user link: Telegram DC answers resPQ through the proxy', r.ok, r.ok ? `${r.ms} ms` : r.error);
+} else record('MTProto link present in subscription', false, 'no tg:// link');
+
+function pathToModule(rel) {
+  const distDir = path.resolve(args['dist'] || 'dist/server');
+  return 'file://' + path.join(distDir, rel);
+}
+
+await sleep(Number(args['traffic-wait'] || 8000));
+const after = await api('GET', `/api/admin/users/${user.id}`);
+record('traffic accounted to the user (Xray stats + MTProto counters)', after.used > 1_000_000, `used ${after.used} bytes (up ${after.usedUp}, down ${after.usedDown})`);
+const traffic = await api('GET', `/api/admin/users/${user.id}/traffic`);
+record('per-day traffic series populated', traffic.days.length > 0 && traffic.days[0].down > 0, JSON.stringify(traffic.days.slice(-1)));
+
+// Xray JSON (v2rayN custom config) format: run the first generated config with a real Xray client
+{
+  const arr = await (await fetch(`${localSub}?format=xray`)).json();
+  const cfg = arr[0];
+  const socks = await freePort();
+  cfg.inbounds = [{ listen: '127.0.0.1', port: socks, protocol: 'socks' }];
+  if (connectHost) for (const ob of cfg.outbounds) for (const v of [...(ob.settings?.vnext || []), ...(ob.settings?.servers || [])]) { v.address = connectHost; if (connectPort) v.port = connectPort; }
+  const f = path.join(tmp, 'xjson.json');
+  fs.writeFileSync(f, JSON.stringify(cfg));
+  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore' });
+  await sleep(1500);
+  const r = curlVia(socks);
+  p.kill('SIGKILL');
+  record('format=xray: generated full client config works with a real Xray client', r.ok, `HTTP ${r.code}`);
+}
+
+if (args.singbox) {
+  const prof = await (await fetch(`${localSub}?format=singbox`)).json();
+  const mixed = await freePort();
+  prof.inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: mixed }];
+  prof.route.auto_detect_interface = false;
+  prof.dns = { servers: [{ tag: 'local', type: 'local' }], final: 'local' };
+  prof.route.default_domain_resolver = 'local';
+  // pick a non-shadowsocks outbound (v2ray-plugin is an external SIP003 binary for sing-box)
+  const first = prof.outbounds.find((o) => ['vless', 'vmess', 'trojan'].includes(o.type));
+  if (connectHost) for (const o of prof.outbounds) if (o.server) { o.server = connectHost; if (connectPort) o.server_port = connectPort; }
+  prof.outbounds = prof.outbounds.filter((o) => o.type !== 'shadowsocks').map((o) => (o.outbounds ? { ...o, outbounds: o.outbounds.filter((t) => prof.outbounds.some((x) => x.tag === t && x.type !== 'shadowsocks') || t === 'Auto Select') } : o));
+  prof.outbounds.find((o) => o.tag === 'Select').default = first.tag;
+  const f = path.join(tmp, 'sb.json');
+  fs.writeFileSync(f, JSON.stringify(prof));
+  let check = 'ok';
+  try { execFileSync(args.singbox, ['check', '-c', f], { encoding: 'utf8', stdio: 'pipe' }); } catch (e) { check = (e.stderr || e.message).toString().slice(0, 300); }
+  record('format=singbox: profile passes `sing-box check`', check === 'ok', check);
+  const p = spawn(args.singbox, ['run', '-c', f], { stdio: 'ignore' });
+  await sleep(2500);
+  let r;
+  try { r = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '20', '-x', `socks5h://127.0.0.1:${mixed}`, target], { encoding: 'utf8' }); } catch (e) { r = 'ERR ' + e.message.split('\n')[0]; }
+  p.kill('SIGKILL');
+  record(`format=singbox: real sing-box client passes traffic (outbound "${first.tag}")`, r === '204' || r === '200', `HTTP ${r}`);
+}
+
+// enforcement: suspend → links must stop working; reactivate → work again; expiry → stop
+async function linkWorks() {
+  const { p, socks } = await runClient(xrayLinks[0]);
+  const r = curlVia(socks);
+  p.kill('SIGKILL');
+  return r.ok;
+}
+await api('POST', `/api/admin/users/${user.id}/suspend`);
+await sleep(2500);
+record('suspended user: connection is refused', !(await linkWorks()));
+const subSusp = Buffer.from(await (await fetch(localSub, { headers: { 'user-agent': 'v2rayNG' } })).text(), 'base64').toString();
+record('suspended user: subscription returns no configs', subSusp.trim() === '');
+await api('POST', `/api/admin/users/${user.id}/reactivate`);
+await sleep(2500);
+record('reactivated user: connection works again', await linkWorks());
+await api('PUT', `/api/admin/users/${user.id}`, { expireAt: Date.now() - 1000 });
+await sleep(2500);
+const exp = await api('GET', `/api/admin/users/${user.id}`);
+record('expired user: status is expired', exp.effectiveStatus === 'expired', exp.effectiveStatus);
+record('expired user: connection is refused', !(await linkWorks()));
+if (tg) {
+  const q = new URL(tg.replace('tg://proxy', 'http://x/proxy')).searchParams;
+  const { mtprotoProbe } = await import(pathToModule('adapters/mtproto/client.js'));
+  const r = await mtprotoProbe(connectHost || q.get('server'), connectPort || Number(q.get('port')), q.get('secret'), 2, 6000);
+  record('expired user: MTProto secret is rejected', !r.ok, r.error || 'connected (unexpected)');
+}
+await api('DELETE', `/api/admin/users/${user.id}`);
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+if (args.report) fs.writeFileSync(args.report, JSON.stringify({ at: new Date().toISOString(), base, node: process.version, results }, null, 2));
+panel?.kill('SIGTERM');
+process.exit(failed.length ? 1 : 0);

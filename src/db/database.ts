@@ -1,0 +1,243 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { openRawDatabase, type DB, type OpenOptions } from './driver.js';
+
+export type { DB } from './driver.js';
+
+const MIGRATIONS: string[] = [
+  // 1: initial schema (SQLite; types and constraints kept portable to PostgreSQL — see docs/ARCHITECTURE.md)
+  `
+  CREATE TABLE admins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin',
+    totp_secret_enc TEXT,
+    totp_enabled INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    password_changed_at INTEGER NOT NULL,
+    last_login_at INTEGER
+  );
+  CREATE TABLE sessions (
+    id_hash TEXT PRIMARY KEY,
+    admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    ip TEXT,
+    user_agent TEXT
+  );
+  CREATE INDEX idx_sessions_expires ON sessions(expires_at);
+  CREATE TABLE login_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    admin_id INTEGER,
+    username TEXT NOT NULL,
+    ip TEXT,
+    user_agent TEXT,
+    success INTEGER NOT NULL,
+    reason TEXT
+  );
+  CREATE INDEX idx_login_history_ts ON login_history(ts);
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    cred_enc TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    expire_at INTEGER,
+    duration_days INTEGER NOT NULL DEFAULT 0,
+    start_on_first_use INTEGER NOT NULL DEFAULT 0,
+    activated_at INTEGER,
+    quota_bytes INTEGER NOT NULL DEFAULT 0,
+    used_up INTEGER NOT NULL DEFAULT 0,
+    used_down INTEGER NOT NULL DEFAULT 0,
+    lifetime_used INTEGER NOT NULL DEFAULT 0,
+    reset_period TEXT NOT NULL DEFAULT 'none',
+    last_reset_at INTEGER,
+    allowed_protocols TEXT NOT NULL DEFAULT '[]',
+    device_limit INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    last_activity_at INTEGER,
+    sub_token_hash TEXT NOT NULL UNIQUE,
+    sub_token_enc TEXT NOT NULL
+  );
+  CREATE TABLE subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    last_access_at INTEGER,
+    last_user_agent TEXT,
+    access_count INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX idx_subscriptions_user ON subscriptions(user_id);
+  CREATE TABLE servers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'custom',
+    address TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    tls INTEGER NOT NULL DEFAULT 0,
+    sni TEXT NOT NULL DEFAULT '',
+    host_header TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT 'chrome',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    protocols TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'unknown',
+    last_check_at INTEGER,
+    last_error TEXT,
+    latency_ms INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE protocols (
+    name TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'not_tested',
+    last_check_at INTEGER,
+    last_test_at INTEGER,
+    last_test_ok INTEGER,
+    last_error TEXT,
+    settings TEXT NOT NULL DEFAULT '{}'
+  );
+  CREATE TABLE inbounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tag TEXT NOT NULL UNIQUE,
+    protocol TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    inbound_id INTEGER NOT NULL REFERENCES inbounds(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    synced_at INTEGER NOT NULL,
+    UNIQUE(user_id, inbound_id)
+  );
+  CREATE TABLE configurations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    inbound_id INTEGER NOT NULL REFERENCES inbounds(id) ON DELETE CASCADE,
+    server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL,
+    overrides TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_configurations_user ON configurations(user_id);
+  CREATE TABLE traffic_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bucket INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    protocol TEXT NOT NULL,
+    up INTEGER NOT NULL DEFAULT 0,
+    down INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(bucket, user_id, protocol)
+  );
+  CREATE INDEX idx_traffic_bucket ON traffic_logs(bucket);
+  CREATE INDEX idx_traffic_user ON traffic_logs(user_id, bucket);
+  CREATE TABLE activity_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    actor_type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT,
+    details TEXT,
+    ip TEXT
+  );
+  CREATE INDEX idx_activity_ts ON activity_logs(ts);
+  CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    meta TEXT
+  );
+  CREATE INDEX idx_events_ts ON events(ts);
+  CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    read_at INTEGER,
+    dedupe_key TEXT
+  );
+  CREATE INDEX idx_notifications_ts ON notifications(ts);
+  CREATE TABLE telegram_integrations (
+    id INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    bot_token_enc TEXT,
+    bot_username TEXT,
+    admin_chat_ids TEXT NOT NULL DEFAULT '[]',
+    alerts TEXT NOT NULL DEFAULT '{}',
+    last_update_id INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_ok_at INTEGER
+  );
+  CREATE TABLE system_health (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    cpu_pct REAL,
+    rss_bytes INTEGER,
+    mem_total INTEGER,
+    mem_free INTEGER,
+    load1 REAL,
+    xray_up INTEGER,
+    mtproto_up INTEGER,
+    conns INTEGER
+  );
+  CREATE INDEX idx_system_health_ts ON system_health(ts);
+  CREATE TABLE backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    file TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    note TEXT
+  );
+  `
+];
+
+export async function openDatabase(file: string, opts: OpenOptions = {}): Promise<DB> {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = await openRawDatabase(file, opts);
+  try {
+    migrate(db);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  return db;
+}
+
+export function migrate(db: DB): void {
+  const current = db.pragma('user_version', { simple: true }) as number;
+  for (let i = current; i < MIGRATIONS.length; i++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[i]);
+      db.pragma(`user_version = ${i + 1}`);
+    })();
+  }
+}
+
+export function schemaVersion(): number {
+  return MIGRATIONS.length;
+}

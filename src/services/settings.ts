@@ -1,0 +1,129 @@
+import { z } from 'zod';
+import type { DB } from '../db/database.js';
+
+export const generalSettingsSchema = z.object({
+  instanceName: z.string().min(1).max(60).default('Arshia-Panel'),
+  sessionTtlHours: z.number().int().min(1).max(24 * 90).default(24 * 7),
+  adminRateLimitPerMin: z.number().int().min(30).max(100_000).default(600),
+  eventRetentionDays: z.number().int().min(1).max(3650).default(30),
+  trafficRetentionDays: z.number().int().min(7).max(3650).default(400),
+  maxRequestBodyMb: z.number().int().min(1).max(100).default(25),
+  /** Default UI language for new browsers. */
+  defaultLanguage: z.enum(['fa', 'en']).default('fa')
+});
+
+export const networkSettingsSchema = z.object({
+  /** Public host used in generated links (empty = the detected public address). */
+  linkHost: z.string().trim().max(253).default(''),
+  /** Public port used in links (0 = the port the panel listens on / the detected public port). */
+  linkPort: z.number().int().min(0).max(65535).default(0),
+  linkTls: z.boolean().default(false),
+  /** Remark prefix for generated config names. */
+  remarkPrefix: z.string().trim().max(40).default('Arshia'),
+  /** Subscription refresh hint for clients (hours). */
+  subUpdateHours: z.number().int().min(1).max(168).default(12),
+  /** Cloudflare quick tunnel (gives an HTTPS hostname without opening ports). */
+  tunnelEnabled: z.boolean().default(false),
+  tunnelProtocol: z.enum(['http2', 'quic', 'auto']).default('http2'),
+  /** Optional upstream for all proxied traffic (vless://, vmess://, trojan://, ss:// link). Empty = direct. */
+  egressLink: z.string().trim().max(4000).default(''),
+  /** TLS fragment settings for the "fragment" client output. */
+  fragmentPackets: z.string().trim().max(20).default('tlshello'),
+  fragmentLength: z.string().trim().max(20).default('100-200'),
+  fragmentInterval: z.string().trim().max(20).default('10-20')
+});
+
+export const mtprotoSettingsSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Telegram DC addresses (index = DC id). Defaults are Telegram's published production DCs. */
+  dcs: z.record(z.string(), z.string()).default({
+    '1': '149.154.175.50',
+    '2': '149.154.167.51',
+    '3': '149.154.175.100',
+    '4': '149.154.167.91',
+    '5': '91.108.56.100'
+  }),
+  /** Ad-tag from @MTProxybot is NOT supported (requires middle proxies); kept explicit for honesty. */
+  connectTimeoutMs: z.number().int().min(1000).max(60000).default(10000)
+});
+
+export type GeneralSettings = z.infer<typeof generalSettingsSchema>;
+export type NetworkSettings = z.infer<typeof networkSettingsSchema>;
+export type MtprotoSettings = z.infer<typeof mtprotoSettingsSchema>;
+export interface AllSettings {
+  general: GeneralSettings;
+  network: NetworkSettings;
+  mtproto: MtprotoSettings;
+}
+const SCHEMAS = { general: generalSettingsSchema, network: networkSettingsSchema, mtproto: mtprotoSettingsSchema } as const;
+type Section = keyof typeof SCHEMAS;
+
+export class SettingsService {
+  private cache: AllSettings;
+  private listeners: Array<(s: AllSettings, section: Section) => void> = [];
+
+  constructor(private readonly db: DB) {
+    this.cache = this.load();
+  }
+
+  private read(key: string): unknown {
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+    if (!row) return {};
+    try {
+      return JSON.parse(row.value);
+    } catch {
+      return {};
+    }
+  }
+
+  private load(): AllSettings {
+    const out: any = {};
+    for (const [k, schema] of Object.entries(SCHEMAS)) {
+      const r = (schema as z.ZodTypeAny).safeParse(this.read(k));
+      out[k] = r.success ? r.data : (schema as z.ZodTypeAny).parse({});
+    }
+    return out as AllSettings;
+  }
+
+  get(): AllSettings {
+    return this.cache;
+  }
+  get general(): GeneralSettings {
+    return this.cache.general;
+  }
+  get network(): NetworkSettings {
+    return this.cache.network;
+  }
+  get mtproto(): MtprotoSettings {
+    return this.cache.mtproto;
+  }
+
+  update<S extends Section>(section: S, patch: Partial<AllSettings[S]>): AllSettings[S] {
+    const next = (SCHEMAS[section] as z.ZodTypeAny).parse({ ...this.cache[section], ...patch }) as AllSettings[S];
+    this.write(section, next);
+    this.cache = { ...this.cache, [section]: next };
+    for (const l of this.listeners) l(this.cache, section);
+    return next;
+  }
+
+  reload(): void {
+    this.cache = this.load();
+  }
+
+  /** Small internal key/value state stored next to the settings. */
+  getState(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(`state:${key}`) as { value: string } | undefined;
+    return row ? row.value : null;
+  }
+  setState(key: string, value: string): void {
+    this.write(`state:${key}`, value, true);
+  }
+
+  onChange(fn: (s: AllSettings, section: Section) => void): void {
+    this.listeners.push(fn);
+  }
+
+  private write(key: string, value: unknown, raw = false) {
+    this.db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, raw ? String(value) : JSON.stringify(value));
+  }
+}

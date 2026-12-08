@@ -1,0 +1,362 @@
+import crypto from 'node:crypto';
+import type { DB } from '../../db/database.js';
+import type { SecretBox } from '../../security/crypto.js';
+import { randomToken, sha256 } from '../../security/crypto.js';
+import type { AdapterUser, CredentialSet } from '../../adapters/types.js';
+import { newSecret } from '../../adapters/mtproto/obfs.js';
+
+export const ALL_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'] as const;
+export const RESET_PERIODS = ['none', 'daily', 'weekly', 'monthly'] as const;
+export type EffectiveStatus = 'active' | 'on_hold' | 'suspended' | 'expired' | 'limited';
+export const GiB = 1024 ** 3;
+/** Iran Standard Time (no DST since 2022). Used for daily/weekly/monthly boundaries and chart buckets. */
+export const TZ_OFFSET_MS = Number(process.env.TZ_OFFSET_MINUTES ?? 210) * 60_000;
+
+export interface UserRow {
+  id: number;
+  username: string;
+  status: 'active' | 'suspended';
+  effectiveStatus: EffectiveStatus;
+  createdAt: number;
+  updatedAt: number;
+  expireAt: number | null;
+  durationDays: number;
+  startOnFirstUse: boolean;
+  activatedAt: number | null;
+  quotaBytes: number;
+  usedUp: number;
+  usedDown: number;
+  used: number;
+  lifetimeUsed: number;
+  resetPeriod: (typeof RESET_PERIODS)[number];
+  lastResetAt: number | null;
+  allowedProtocols: string[];
+  deviceLimit: number;
+  note: string;
+  lastActivityAt: number | null;
+}
+
+export interface UserInput {
+  username: string;
+  quotaBytes: number;
+  expireAt: number | null;
+  durationDays: number;
+  startOnFirstUse: boolean;
+  allowedProtocols: string[];
+  deviceLimit: number;
+  note: string;
+  resetPeriod: (typeof RESET_PERIODS)[number];
+}
+
+function genCreds(): CredentialSet {
+  return { uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() };
+}
+
+export function effectiveStatus(r: { status: string; expire_at: number | null; quota_bytes: number; used_up: number; used_down: number; start_on_first_use: number; activated_at: number | null }, now = Date.now()): EffectiveStatus {
+  if (r.status === 'suspended') return 'suspended';
+  if (r.expire_at && now >= r.expire_at) return 'expired';
+  if (r.quota_bytes > 0 && r.used_up + r.used_down >= r.quota_bytes) return 'limited';
+  if (r.start_on_first_use && !r.activated_at) return 'on_hold';
+  return 'active';
+}
+
+/** Start of the current period (in TZ_OFFSET local time) for quota resets. */
+export function periodStart(period: string, now = Date.now()): number | null {
+  if (period === 'none') return null;
+  const local = new Date(now + TZ_OFFSET_MS);
+  const y = local.getUTCFullYear(), m = local.getUTCMonth(), d = local.getUTCDate();
+  let startLocal: number;
+  if (period === 'daily') startLocal = Date.UTC(y, m, d);
+  else if (period === 'weekly') {
+    // weeks start on Saturday (Iranian week)
+    const dow = local.getUTCDay(); // 0 = Sunday … 6 = Saturday
+    const back = (dow + 1) % 7;
+    startLocal = Date.UTC(y, m, d - back);
+  } else startLocal = Date.UTC(y, m, 1);
+  return startLocal - TZ_OFFSET_MS;
+}
+
+export class UserService {
+  private listeners: Array<() => void> = [];
+  private credCache = new Map<number, { enc: string; creds: CredentialSet }>();
+
+  constructor(private readonly db: DB, private readonly box: SecretBox) {}
+
+  onChange(fn: () => void) {
+    this.listeners.push(fn);
+  }
+  changed() {
+    for (const l of this.listeners) l();
+  }
+
+  private map(r: any): UserRow {
+    return {
+      id: r.id,
+      username: r.username,
+      status: r.status,
+      effectiveStatus: effectiveStatus(r),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      expireAt: r.expire_at,
+      durationDays: r.duration_days,
+      startOnFirstUse: !!r.start_on_first_use,
+      activatedAt: r.activated_at,
+      quotaBytes: r.quota_bytes,
+      usedUp: r.used_up,
+      usedDown: r.used_down,
+      used: r.used_up + r.used_down,
+      lifetimeUsed: r.lifetime_used,
+      resetPeriod: r.reset_period,
+      lastResetAt: r.last_reset_at,
+      allowedProtocols: JSON.parse(r.allowed_protocols || '[]'),
+      deviceLimit: r.device_limit,
+      note: r.note,
+      lastActivityAt: r.last_activity_at
+    };
+  }
+
+  creds(id: number): CredentialSet {
+    const r = this.db.prepare('SELECT cred_enc FROM users WHERE id = ?').get(id) as { cred_enc: string } | undefined;
+    if (!r) throw new Error('user not found');
+    const c = this.credCache.get(id);
+    if (c && c.enc === r.cred_enc) return c.creds;
+    const creds = JSON.parse(this.box.decrypt(r.cred_enc)) as CredentialSet;
+    this.credCache.set(id, { enc: r.cred_enc, creds });
+    return creds;
+  }
+
+  subToken(id: number): string {
+    const r = this.db.prepare('SELECT sub_token_enc FROM users WHERE id = ?').get(id) as { sub_token_enc: string } | undefined;
+    if (!r) throw new Error('user not found');
+    return this.box.decrypt(r.sub_token_enc);
+  }
+
+  get(id: number): UserRow | null {
+    const r = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    return r ? this.map(r) : null;
+  }
+
+  getByUsername(name: string): UserRow | null {
+    const r = this.db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(name);
+    return r ? this.map(r) : null;
+  }
+
+  byToken(token: string): UserRow | null {
+    if (!token || token.length < 16 || token.length > 128) return null;
+    const r = this.db.prepare('SELECT * FROM users WHERE sub_token_hash = ?').get(sha256(token));
+    return r ? this.map(r) : null;
+  }
+
+  all(): UserRow[] {
+    return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as any[]).map((r) => this.map(r));
+  }
+
+  list(opts: { page: number; pageSize: number; search?: string; status?: string; sort?: string }): { items: UserRow[]; total: number } {
+    let rows = this.all();
+    if (opts.search) {
+      const q = opts.search.toLowerCase();
+      rows = rows.filter((u) => u.username.toLowerCase().includes(q) || u.note.toLowerCase().includes(q));
+    }
+    if (opts.status && opts.status !== 'all') rows = rows.filter((u) => u.effectiveStatus === opts.status);
+    const sorters: Record<string, (a: UserRow, b: UserRow) => number> = {
+      newest: (a, b) => b.id - a.id,
+      usage: (a, b) => b.used - a.used,
+      expiry: (a, b) => (a.expireAt ?? Infinity) - (b.expireAt ?? Infinity),
+      name: (a, b) => a.username.localeCompare(b.username),
+      activity: (a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+    };
+    rows.sort(sorters[opts.sort || 'newest'] ?? sorters.newest);
+    const total = rows.length;
+    return { items: rows.slice((opts.page - 1) * opts.pageSize, opts.page * opts.pageSize), total };
+  }
+
+  create(i: UserInput): UserRow {
+    const now = Date.now();
+    const token = randomToken(24);
+    const expireAt = i.expireAt ?? (i.durationDays > 0 && !i.startOnFirstUse ? now + i.durationDays * 86_400_000 : null);
+    const info = this.db
+      .prepare(
+        `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
+          allowed_protocols, device_limit, note, sub_token_hash, sub_token_enc) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(i.username, this.box.encrypt(JSON.stringify(genCreds())), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
+        JSON.stringify(i.allowedProtocols), i.deviceLimit, i.note, sha256(token), this.box.encrypt(token));
+    const id = Number(info.lastInsertRowid);
+    this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
+    this.changed();
+    return this.get(id)!;
+  }
+
+  /** Import path: keeps the given credentials and token (backup restore). */
+  importUser(i: UserInput & { creds: CredentialSet; subToken: string; status: string; createdAt: number; usedUp: number; usedDown: number; activatedAt: number | null }, replaceId?: number): number {
+    const now = Date.now();
+    if (replaceId) this.db.prepare('DELETE FROM users WHERE id = ?').run(replaceId);
+    const info = this.db
+      .prepare(
+        `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, activated_at, quota_bytes, used_up, used_down, lifetime_used, reset_period, last_reset_at,
+          allowed_protocols, device_limit, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(i.username, this.box.encrypt(JSON.stringify(i.creds)), i.status === 'suspended' ? 'suspended' : 'active', i.createdAt || now, now, i.expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0,
+        i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols), i.deviceLimit, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
+    const id = Number(info.lastInsertRowid);
+    this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(i.subToken), now);
+    return id;
+  }
+
+  update(id: number, patch: Partial<UserInput>): UserRow {
+    const cur = this.get(id);
+    if (!cur) throw new Error('user not found');
+    const cols: string[] = [];
+    const vals: unknown[] = [];
+    const set = (c: string, v: unknown) => {
+      cols.push(`${c} = ?`);
+      vals.push(v);
+    };
+    if (patch.username !== undefined) set('username', patch.username);
+    if (patch.quotaBytes !== undefined) set('quota_bytes', patch.quotaBytes);
+    if (patch.expireAt !== undefined) set('expire_at', patch.expireAt);
+    if (patch.durationDays !== undefined) set('duration_days', patch.durationDays);
+    if (patch.startOnFirstUse !== undefined) set('start_on_first_use', patch.startOnFirstUse ? 1 : 0);
+    if (patch.allowedProtocols !== undefined) set('allowed_protocols', JSON.stringify(patch.allowedProtocols));
+    if (patch.deviceLimit !== undefined) set('device_limit', patch.deviceLimit);
+    if (patch.note !== undefined) set('note', patch.note);
+    if (patch.resetPeriod !== undefined) set('reset_period', patch.resetPeriod);
+    set('updated_at', Date.now());
+    this.db.prepare(`UPDATE users SET ${cols.join(', ')} WHERE id = ?`).run(...vals, id);
+    this.changed();
+    return this.get(id)!;
+  }
+
+  delete(id: number): boolean {
+    const ok = this.db.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
+    this.credCache.delete(id);
+    if (ok) this.changed();
+    return ok;
+  }
+
+  setStatus(id: number, status: 'active' | 'suspended') {
+    this.db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(status, Date.now(), id);
+    this.changed();
+  }
+
+  /** Extend validity by `days` from max(now, current expiry); optionally also reset usage. */
+  renew(id: number, days: number, resetUsage = false) {
+    const u = this.get(id);
+    if (!u) throw new Error('user not found');
+    const now = Date.now();
+    const base = u.expireAt && u.expireAt > now ? u.expireAt : now;
+    this.db.prepare('UPDATE users SET expire_at = ?, updated_at = ?, activated_at = COALESCE(activated_at, ?) WHERE id = ?').run(base + days * 86_400_000, now, now, id);
+    if (resetUsage) this.resetTraffic(id, false);
+    this.changed();
+  }
+
+  resetTraffic(id: number, notify = true) {
+    this.db.prepare('UPDATE users SET used_up = 0, used_down = 0, last_reset_at = ?, updated_at = ? WHERE id = ?').run(Date.now(), Date.now(), id);
+    if (notify) this.changed();
+  }
+
+  regenerateToken(id: number): string {
+    const token = randomToken(24);
+    const now = Date.now();
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE subscriptions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, id);
+      this.db.prepare('UPDATE users SET sub_token_hash = ?, sub_token_enc = ?, updated_at = ? WHERE id = ?').run(sha256(token), this.box.encrypt(token), now, id);
+      this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
+    })();
+    return token;
+  }
+
+  regenerateCredentials(id: number) {
+    this.db.prepare('UPDATE users SET cred_enc = ?, updated_at = ? WHERE id = ?').run(this.box.encrypt(JSON.stringify(genCreds())), Date.now(), id);
+    this.credCache.delete(id);
+    this.changed();
+  }
+
+  noteSubAccess(id: number, tokenHash: string, ua: string) {
+    this.db.prepare('UPDATE subscriptions SET last_access_at = ?, last_user_agent = ?, access_count = access_count + 1 WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL').run(Date.now(), ua.slice(0, 200), id, tokenHash);
+  }
+
+  adapterUsers(): AdapterUser[] {
+    return this.all().map((u) => ({
+      id: u.id,
+      username: u.username,
+      creds: this.creds(u.id),
+      allowedProtocols: u.allowedProtocols,
+      canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold'
+    }));
+  }
+
+  adapterUser(id: number): AdapterUser | null {
+    const u = this.get(id);
+    if (!u) return null;
+    return { id: u.id, username: u.username, creds: this.creds(u.id), allowedProtocols: u.allowedProtocols, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' };
+  }
+
+  /**
+   * Records measured traffic. Starts the validity of "start on first use" users on their first real traffic.
+   * Returns true when some user's access state changed (expired/limited/activated) so adapters must resync.
+   */
+  addTraffic(entries: Array<{ userId: number; protocol: string; up: number; down: number }>, now = Date.now()): boolean {
+    if (!entries.length) return false;
+    const bucket = Math.floor(now / 1_800_000) * 1_800_000;
+    const before = new Map(this.all().map((u) => [u.id, u.effectiveStatus]));
+    this.db.transaction(() => {
+      const upd = this.db.prepare('UPDATE users SET used_up = used_up + ?, used_down = used_down + ?, lifetime_used = lifetime_used + ?, last_activity_at = ? WHERE id = ?');
+      const act = this.db.prepare('UPDATE users SET activated_at = ?, expire_at = CASE WHEN duration_days > 0 THEN ? + duration_days * 86400000 ELSE expire_at END WHERE id = ? AND start_on_first_use = 1 AND activated_at IS NULL');
+      const log = this.db.prepare('INSERT INTO traffic_logs(bucket, user_id, protocol, up, down) VALUES (?, ?, ?, ?, ?) ON CONFLICT(bucket, user_id, protocol) DO UPDATE SET up = up + excluded.up, down = down + excluded.down');
+      for (const e of entries) {
+        if (!before.has(e.userId)) continue;
+        upd.run(e.up, e.down, e.up + e.down, now, e.userId);
+        act.run(now, now, e.userId);
+        log.run(bucket, e.userId, e.protocol, e.up, e.down);
+      }
+    })();
+    let changed = false;
+    for (const u of this.all()) {
+      const b = before.get(u.id);
+      if (b !== undefined && b !== u.effectiveStatus) changed = true;
+    }
+    return changed;
+  }
+
+  /** Applies periodic quota resets. Returns usernames that were reset. */
+  applyPeriodicResets(now = Date.now()): string[] {
+    const done: string[] = [];
+    for (const u of this.all()) {
+      const start = periodStart(u.resetPeriod, now);
+      if (start === null) continue;
+      if ((u.lastResetAt ?? u.createdAt) < start) {
+        this.resetTraffic(u.id, false);
+        done.push(u.username);
+      }
+    }
+    if (done.length) this.changed();
+    return done;
+  }
+
+  /** Detect status transitions caused by time passing (expiry) — compares with the last known snapshot. */
+  private lastStatuses = new Map<number, EffectiveStatus>();
+  statusTransitions(): Array<{ user: UserRow; from: EffectiveStatus | undefined; to: EffectiveStatus }> {
+    const out: Array<{ user: UserRow; from: EffectiveStatus | undefined; to: EffectiveStatus }> = [];
+    const seen = new Set<number>();
+    for (const u of this.all()) {
+      seen.add(u.id);
+      const prev = this.lastStatuses.get(u.id);
+      if (prev !== u.effectiveStatus) {
+        if (prev !== undefined) out.push({ user: u, from: prev, to: u.effectiveStatus });
+        this.lastStatuses.set(u.id, u.effectiveStatus);
+      }
+    }
+    for (const id of [...this.lastStatuses.keys()]) if (!seen.has(id)) this.lastStatuses.delete(id);
+    return out;
+  }
+
+  counts() {
+    const c = { total: 0, active: 0, on_hold: 0, suspended: 0, expired: 0, limited: 0 };
+    for (const u of this.all()) {
+      c.total++;
+      c[u.effectiveStatus]++;
+    }
+    return c;
+  }
+}

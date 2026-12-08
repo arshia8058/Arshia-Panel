@@ -1,0 +1,86 @@
+/**
+ * Common protocol-adapter contract. Every protocol family (Xray, MTProto — and, on a host that allows it,
+ * future WireGuard/OpenVPN adapters) implements this interface so the panel, subscriptions and health
+ * checks can treat them uniformly. See docs/ARCHITECTURE.md → "Adding a protocol adapter".
+ */
+export const STATUS_LABELS = ['fully_operational', 'partially_supported', 'configuration_only', 'unsupported', 'not_tested', 'service_offline'] as const;
+export type StatusLabel = (typeof STATUS_LABELS)[number];
+
+export const STATUS_TEXT: Record<StatusLabel, { en: string; fa: string }> = {
+  fully_operational: { en: 'Fully Operational', fa: 'کاملاً عملیاتی' },
+  partially_supported: { en: 'Partially Supported', fa: 'پشتیبانی جزئی' },
+  configuration_only: { en: 'Configuration Only', fa: 'فقط پیکربندی' },
+  unsupported: { en: 'Unsupported', fa: 'پشتیبانی‌نشده' },
+  not_tested: { en: 'Not Tested', fa: 'آزمایش‌نشده' },
+  service_offline: { en: 'Service Offline', fa: 'سرویس خاموش' }
+};
+
+export interface Capability {
+  /** Can this host run the protocol's server at all? */
+  supported: boolean;
+  /** Human-readable reasons (exact host limitation when unsupported). */
+  reasons: string[];
+}
+
+export interface Health {
+  running: boolean;
+  detail: string;
+  checkedAt: number;
+}
+
+export interface CredentialSet {
+  uuid: string;
+  password: string;
+  mtSecret: string;
+}
+
+/** A user as adapters see it (credentials decrypted, access already decided by the user service). */
+export interface AdapterUser {
+  id: number;
+  username: string;
+  creds: CredentialSet;
+  allowedProtocols: string[];
+  canConnect: boolean;
+}
+
+/** A public endpoint that clients connect to (one row of the Servers page, resolved). */
+export interface Endpoint {
+  serverId: number | null;
+  name: string;
+  address: string;
+  port: number;
+  tls: boolean;
+  sni: string;
+  hostHeader: string;
+  fingerprint: string;
+  /** URL path prefix in front of transport paths (BASE_PATH). */
+  pathPrefix: string;
+}
+
+/** One generated client configuration. */
+export interface ConfigEntry {
+  protocol: string; // vless | vmess | trojan | shadowsocks | mtproto
+  transport: string; // ws | httpupgrade | tcp
+  inboundTag: string;
+  remark: string;
+  link: string;
+  endpoint: Endpoint;
+  /** Structured parameters used by the Clash / sing-box / Xray-JSON serializers. */
+  params: Record<string, any>;
+}
+
+export interface ProtocolAdapter {
+  readonly id: string;
+  readonly label: string;
+  /** Protocol names this adapter serves (used for per-user protocol permissions). */
+  readonly protocols: string[];
+  detectCapability(): Promise<Capability>;
+  health(): Health;
+  status(): StatusLabel;
+  /** Apply the current user set (add/remove credentials, enforce suspensions). */
+  sync(users: AdapterUser[]): Promise<void>;
+  /** Client configs for one user on the given endpoints. */
+  buildConfigs(user: AdapterUser, endpoints: Endpoint[]): ConfigEntry[];
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}

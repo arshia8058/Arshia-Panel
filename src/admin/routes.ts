@@ -1,0 +1,787 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import QRCode from 'qrcode';
+import type { AppContext } from '../context.js';
+import { HttpError, idParam, parseBody, patchOf, perm, requireSession } from './common.js';
+import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from '../modules/users/service.js';
+import { generalSettingsSchema, mtprotoSettingsSchema, networkSettingsSchema } from '../services/settings.js';
+import { ROLES } from '../security/rbac.js';
+import { applyUsersImport, exportUsers, previewUsersImport } from '../services/backup.js';
+import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
+import { singboxOutbound } from '../adapters/singbox/format.js';
+import { schemaVersion } from '../db/database.js';
+import { httpGet } from '../utils/net.js';
+import { WS_CHECK_PATH } from '../services/gateway.js';
+
+const usernameRe = /^[A-Za-z0-9_.@-]{2,32}$/;
+const userBody = z.object({
+  username: z.string().trim().regex(usernameRe, 'username: 2-32 chars, letters/digits/_ . @ -'),
+  quotaGb: z.number().min(0).max(1_000_000).default(0),
+  days: z.number().int().min(0).max(36500).default(0),
+  expireAt: z.number().int().positive().nullable().optional(),
+  startOnFirstUse: z.boolean().default(false),
+  allowedProtocols: z.array(z.enum(ALL_PROTOCOLS)).min(1).default([...ALL_PROTOCOLS]),
+  deviceLimit: z.number().int().min(0).max(1000).default(0),
+  note: z.string().max(1000).default(''),
+  resetPeriod: z.enum(RESET_PERIODS).default('none')
+});
+
+function actor(req: FastifyRequest) {
+  return req.session!.admin.username;
+}
+
+function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
+  const out: Partial<UserInput> = {};
+  if (b.username !== undefined) out.username = b.username;
+  if (b.quotaGb !== undefined) out.quotaBytes = Math.round(b.quotaGb * GiB);
+  if (b.days !== undefined) out.durationDays = b.days;
+  if (b.expireAt !== undefined) out.expireAt = b.expireAt;
+  if (b.startOnFirstUse !== undefined) out.startOnFirstUse = b.startOnFirstUse;
+  if (b.allowedProtocols !== undefined) out.allowedProtocols = b.allowedProtocols;
+  if (b.deviceLimit !== undefined) out.deviceLimit = b.deviceLimit;
+  if (b.note !== undefined) out.note = b.note;
+  if (b.resetPeriod !== undefined) out.resetPeriod = b.resetPeriod;
+  return out;
+}
+
+export function subUrls(ctx: AppContext, token: string) {
+  const base = ctx.config.basePath;
+  const out: Array<{ name: string; url: string }> = [];
+  const pub = ctx.publicUrl.value;
+  const ln = ctx.settings.network;
+  if (ln.linkHost) out.push({ name: 'Direct', url: `${ln.linkTls ? 'https' : 'http'}://${ln.linkHost}${ln.linkPort && ![80, 443].includes(ln.linkPort) ? ':' + ln.linkPort : ''}${base}/sub/${token}` });
+  else if (pub) out.push({ name: 'Direct', url: `${pub.origin}${base}/sub/${token}` });
+  if (ctx.tunnel.state === 'online' && ctx.tunnel.url) out.push({ name: 'Cloudflare Tunnel', url: `${ctx.tunnel.url}${base}/sub/${token}` });
+  return out;
+}
+
+const dayKey = (t: number) => new Date(t + TZ_OFFSET_MS).toISOString().slice(0, 10);
+
+export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
+  const { core, activity, db } = ctx;
+  const users = core.users;
+
+  app.register(async (s) => {
+    s.addHook('preHandler', requireSession(ctx));
+
+    // ------------------------------------------------------------ dashboard
+    s.get('/api/admin/dashboard', { preHandler: perm('dashboard.read') }, async () => {
+      const mem = process.memoryUsage();
+      return {
+        ...core.dashboard(),
+        protocols: core.protocolStatus(),
+        services: {
+          xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, startedAt: core.xray.startedAt },
+          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+          tunnel: { state: ctx.tunnel.state, url: ctx.tunnel.url },
+          bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
+        },
+        system: { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: os.totalmem(), memFree: os.freemem(), load: os.loadavg(), cpus: os.cpus().length },
+        health: db.prepare('SELECT ts, cpu_pct, rss_bytes, conns FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 6 * 3600_000),
+        recentActivity: db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all(),
+        notifications: ctx.notifications.list(8),
+        version: ctx.config.version
+      };
+    });
+
+    // ------------------------------------------------------------ users
+    s.get('/api/admin/users', { preHandler: perm('users.read') }, async (req) => {
+      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(64).optional(), status: z.string().max(20).optional(), sort: z.string().max(20).optional() }), req.query);
+      const r = users.list(q);
+      return { ...r, items: r.items.map((u) => ({ ...u, online: core.online.has(u.id) })), page: q.page, pageSize: q.pageSize };
+    });
+
+    s.post('/api/admin/users', { preHandler: perm('users.write') }, async (req) => {
+      const b = parseBody(userBody, req.body);
+      if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
+      const u = users.create(toInput(b) as UserInput);
+      activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols }, req.ip);
+      return u;
+    });
+
+    s.get('/api/admin/users/:id', { preHandler: perm('users.read') }, async (req) => {
+      const u = users.get(idParam(req));
+      if (!u) throw new HttpError(404, 'کاربر یافت نشد / user not found');
+      const token = users.subToken(u.id);
+      const subs = db.prepare('SELECT id, created_at, revoked_at, last_access_at, last_user_agent, access_count FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 10').all(u.id);
+      const mt = core.mtproto.activeByUser().get(u.id);
+      return { ...u, online: core.online.has(u.id), subscription: { urls: subUrls(ctx, token), history: subs }, mtprotoConnections: mt ? { conns: mt.conns, ips: mt.ips.size } : null };
+    });
+
+    s.put('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
+      const id = idParam(req);
+      const b = parseBody(patchOf(userBody), req.body);
+      if (b.username) {
+        const ex = users.getByUsername(b.username);
+        if (ex && ex.id !== id) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
+      }
+      if (!users.get(id)) throw new HttpError(404, 'user not found');
+      const u = users.update(id, toInput(b));
+      activity.log('admin', actor(req), 'users.update', u.username, b, req.ip);
+      return u;
+    });
+
+    s.delete('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
+      const u = users.get(idParam(req));
+      if (!u) throw new HttpError(404, 'user not found');
+      users.delete(u.id);
+      activity.log('admin', actor(req), 'users.delete', u.username, null, req.ip);
+      return { ok: true };
+    });
+
+    const userAction = (name: string, fn: (id: number, body: any) => unknown, bodySchema: z.ZodTypeAny = z.object({})) =>
+      s.post(`/api/admin/users/:id/${name}`, { preHandler: perm('users.write') }, async (req) => {
+        const u = users.get(idParam(req));
+        if (!u) throw new HttpError(404, 'user not found');
+        const body = parseBody(bodySchema, req.body);
+        const result = await fn(u.id, body);
+        activity.log('admin', actor(req), `users.${name.replace(/-/g, '_')}`, u.username, Object.keys(body as object).length ? body : null, req.ip);
+        return { ok: true, user: users.get(u.id), ...(result && typeof result === 'object' ? result : {}) };
+      });
+    userAction('suspend', (id) => users.setStatus(id, 'suspended'));
+    userAction('reactivate', (id) => users.setStatus(id, 'active'));
+    userAction('renew', (id, b) => users.renew(id, b.days, b.resetUsage), z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
+    userAction('reset-traffic', (id) => users.resetTraffic(id));
+    userAction('regenerate-token', (id) => ({ urls: subUrls(ctx, users.regenerateToken(id)) }));
+    userAction('regenerate-credentials', (id) => users.regenerateCredentials(id));
+
+    s.get('/api/admin/users/:id/configs', { preHandler: perm('users.read') }, async (req) => {
+      const id = idParam(req);
+      if (!users.get(id)) throw new HttpError(404, 'user not found');
+      return { items: core.configsFor(id).map((e) => ({ protocol: e.protocol, transport: e.transport, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
+    });
+
+    s.get('/api/admin/users/:id/traffic', { preHandler: perm('users.read') }, async (req) => {
+      const id = idParam(req);
+      const days = Math.min(Number((req.query as any).days) || 30, 365);
+      const rows = db.prepare('SELECT bucket, protocol, up, down FROM traffic_logs WHERE user_id = ? AND bucket >= ? ORDER BY bucket').all(id, Date.now() - days * 86_400_000) as any[];
+      const byDay = new Map<string, { day: string; up: number; down: number }>();
+      for (const r of rows) {
+        const k = dayKey(r.bucket);
+        const e = byDay.get(k) ?? { day: k, up: 0, down: 0 };
+        e.up += r.up;
+        e.down += r.down;
+        byDay.set(k, e);
+      }
+      return { days: [...byDay.values()] };
+    });
+
+    s.get('/api/admin/users/:id/activity', { preHandler: perm('users.read') }, async (req) => {
+      const u = users.get(idParam(req));
+      if (!u) throw new HttpError(404, 'user not found');
+      return activity.list({ page: 1, pageSize: 50, target: u.username });
+    });
+
+    s.post('/api/admin/users/bulk', { preHandler: perm('users.bulk') }, async (req) => {
+      const b = parseBody(
+        z.object({
+          ids: z.array(z.number().int().positive()).min(1).max(5000),
+          action: z.enum(['suspend', 'reactivate', 'delete', 'renew', 'reset-traffic', 'set-protocols', 'regenerate-token']),
+          days: z.number().int().min(1).max(36500).optional(),
+          protocols: z.array(z.enum(ALL_PROTOCOLS)).min(1).optional(),
+          confirm: z.literal(true)
+        }),
+        req.body
+      );
+      let done = 0;
+      const names: string[] = [];
+      db.transaction(() => {
+        for (const id of b.ids) {
+          const u = users.get(id);
+          if (!u) continue;
+          names.push(u.username);
+          if (b.action === 'suspend') db.prepare("UPDATE users SET status = 'suspended', updated_at = ? WHERE id = ?").run(Date.now(), id);
+          else if (b.action === 'reactivate') db.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(Date.now(), id);
+          else if (b.action === 'delete') db.prepare('DELETE FROM users WHERE id = ?').run(id);
+          else if (b.action === 'renew') {
+            if (!b.days) throw new HttpError(400, 'days required');
+            const base = u.expireAt && u.expireAt > Date.now() ? u.expireAt : Date.now();
+            db.prepare('UPDATE users SET expire_at = ?, updated_at = ? WHERE id = ?').run(base + b.days * 86_400_000, Date.now(), id);
+          } else if (b.action === 'reset-traffic') db.prepare('UPDATE users SET used_up = 0, used_down = 0, last_reset_at = ? WHERE id = ?').run(Date.now(), id);
+          else if (b.action === 'set-protocols') {
+            if (!b.protocols) throw new HttpError(400, 'protocols required');
+            db.prepare('UPDATE users SET allowed_protocols = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(b.protocols), Date.now(), id);
+          }
+          done++;
+        }
+      })();
+      if (b.action === 'regenerate-token') for (const id of b.ids) if (users.get(id)) users.regenerateToken(id);
+      users.changed();
+      activity.log('admin', actor(req), `users.bulk_${b.action.replace(/-/g, '_')}`, `${done} users`, { users: names.slice(0, 100), days: b.days, protocols: b.protocols }, req.ip);
+      return { ok: true, affected: done };
+    });
+
+    s.post('/api/admin/qr', { preHandler: perm('users.read') }, async (req) => {
+      const { text } = parseBody(z.object({ text: z.string().min(1).max(4000) }), req.body);
+      return { svg: await QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }) };
+    });
+
+    // ------------------------------------------------------------ subscriptions
+    s.get('/api/admin/subscriptions', { preHandler: perm('users.read') }, async () => {
+      const rows = db.prepare('SELECT user_id, MAX(last_access_at) last_access_at, SUM(access_count) access_count FROM subscriptions WHERE revoked_at IS NULL GROUP BY user_id').all() as any[];
+      const m = new Map(rows.map((r) => [r.user_id, r]));
+      const ua = db.prepare('SELECT user_id, last_user_agent FROM subscriptions WHERE revoked_at IS NULL AND last_user_agent IS NOT NULL').all() as any[];
+      const uam = new Map(ua.map((r) => [r.user_id, r.last_user_agent]));
+      return {
+        items: users.all().map((u) => ({
+          id: u.id, username: u.username, effectiveStatus: u.effectiveStatus, urls: subUrls(ctx, users.subToken(u.id)),
+          lastAccessAt: m.get(u.id)?.last_access_at ?? null, accessCount: m.get(u.id)?.access_count ?? 0, lastUserAgent: uam.get(u.id) ?? null
+        }))
+      };
+    });
+
+    // ------------------------------------------------------------ custom configurations
+    const cfgBody = z.object({
+      userId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(80),
+      inboundId: z.number().int().positive(),
+      serverId: z.number().int().positive().nullable().default(null),
+      enabled: z.boolean().default(true),
+      overrides: z.object({
+        address: z.string().trim().max(253).regex(/^[A-Za-z0-9.:\-\[\]]*$/).optional(),
+        port: z.number().int().min(1).max(65535).optional(),
+        tls: z.boolean().optional(),
+        sni: z.string().trim().max(253).optional(),
+        host: z.string().trim().max(253).optional(),
+        fingerprint: z.enum(['chrome', 'firefox', 'safari', 'edge', 'ios', 'android', 'random', 'randomized']).optional()
+      }).default({})
+    });
+    const mapCfg = (r: any) => ({ id: r.id, userId: r.user_id, name: r.name, inboundId: r.inbound_id, serverId: r.server_id, overrides: JSON.parse(r.overrides), enabled: !!r.enabled, createdAt: r.created_at, updatedAt: r.updated_at });
+    const previewCfg = (b: z.infer<typeof cfgBody>) => {
+      const u = users.adapterUser(b.userId);
+      const ib = core.listInbounds().find((i) => i.id === b.inboundId);
+      if (!u || !ib) throw new HttpError(400, 'user or inbound not found');
+      const srv = b.serverId ? core.getServer(b.serverId) : core.listServers().find((x) => x.kind === 'auto')!;
+      const ep0 = srv ? core.endpointFor(srv) : null;
+      const o = b.overrides;
+      const ep = { ...(ep0 ?? { serverId: null, name: 'custom', address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: ctx.config.basePath }), ...(o.address ? { address: o.address } : {}), ...(o.port ? { port: o.port } : {}), ...(o.tls !== undefined ? { tls: o.tls } : {}), ...(o.sni !== undefined ? { sni: o.sni } : {}), ...(o.host !== undefined ? { hostHeader: o.host } : {}), ...(o.fingerprint ? { fingerprint: o.fingerprint } : {}) };
+      if (!ep.address || !ep.port) throw new HttpError(400, 'no address: choose a server or set address and port');
+      const p = paramsFor(u, ib, ep, b.name);
+      return { link: shareLink(p), xray: outboundFromParams(p, b.name), singbox: singboxOutbound({ protocol: p.protocol, transport: p.transport, inboundTag: ib.tag, remark: b.name, link: '', endpoint: ep, params: p as any }, b.name) };
+    };
+    s.get('/api/admin/configurations', { preHandler: perm('users.read') }, async () => ({ items: (db.prepare('SELECT * FROM configurations ORDER BY id DESC').all() as any[]).map(mapCfg) }));
+    s.post('/api/admin/configurations/preview', { preHandler: perm('configs.write') }, async (req) => previewCfg(parseBody(cfgBody, req.body)));
+    s.post('/api/admin/configurations', { preHandler: perm('configs.write') }, async (req) => {
+      const b = parseBody(cfgBody, req.body);
+      previewCfg(b);
+      const now = Date.now();
+      const info = db.prepare('INSERT INTO configurations(user_id, name, inbound_id, server_id, overrides, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(b.userId, b.name, b.inboundId, b.serverId, JSON.stringify(b.overrides), b.enabled ? 1 : 0, now, now);
+      activity.log('admin', actor(req), 'configs.create', b.name, { userId: b.userId }, req.ip);
+      return mapCfg(db.prepare('SELECT * FROM configurations WHERE id = ?').get(Number(info.lastInsertRowid)));
+    });
+    s.put('/api/admin/configurations/:id', { preHandler: perm('configs.write') }, async (req) => {
+      const id = idParam(req);
+      const cur = db.prepare('SELECT * FROM configurations WHERE id = ?').get(id) as any;
+      if (!cur) throw new HttpError(404, 'not found');
+      const b = parseBody(cfgBody, { ...mapCfg(cur), ...(req.body as object) });
+      previewCfg(b);
+      db.prepare('UPDATE configurations SET user_id = ?, name = ?, inbound_id = ?, server_id = ?, overrides = ?, enabled = ?, updated_at = ? WHERE id = ?').run(b.userId, b.name, b.inboundId, b.serverId, JSON.stringify(b.overrides), b.enabled ? 1 : 0, Date.now(), id);
+      activity.log('admin', actor(req), 'configs.update', b.name, null, req.ip);
+      return mapCfg(db.prepare('SELECT * FROM configurations WHERE id = ?').get(id));
+    });
+    s.delete('/api/admin/configurations/:id', { preHandler: perm('configs.write') }, async (req) => {
+      const id = idParam(req);
+      db.prepare('DELETE FROM configurations WHERE id = ?').run(id);
+      activity.log('admin', actor(req), 'configs.delete', String(id), null, req.ip);
+      return { ok: true };
+    });
+    s.get('/api/admin/configurations/:id/export', { preHandler: perm('users.read') }, async (req) => {
+      const cur = db.prepare('SELECT * FROM configurations WHERE id = ?').get(idParam(req)) as any;
+      if (!cur) throw new HttpError(404, 'not found');
+      return previewCfg(parseBody(cfgBody, mapCfg(cur)));
+    });
+
+    // ------------------------------------------------------------ protocols / inbounds / xray
+    s.get('/api/admin/protocols', { preHandler: perm('dashboard.read') }, async () => ({
+      protocols: core.protocolStatus(),
+      inbounds: core.rawInbounds().map((i: any) => ({ ...i, test: core.testResults('xray')[i.tag] ?? null })),
+      mtprotoTest: core.testResults('mtproto').mtproto ?? null,
+      xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, source: core.xray.binary?.source ?? null, error: core.xray.lastError, startedAt: core.xray.startedAt, restarts: core.xray.restarts, output: core.xray.recentOutput(), enabled: core.protocolEnabled('xray') },
+      capability: { xray: await core.xray.detectCapability(), mtproto: { supported: core.mtproto.dcReachable !== false, reasons: [] } },
+      dropped: [
+        { name: 'wireguard', reason: 'Removed by design: needs inbound UDP plus a TUN device or a userspace netstack server; the target host (non-root, no /dev/net/tun, no CAP_NET_ADMIN, single TCP port) cannot run it. See docs/AMYRAX-PARITY.md.' },
+        { name: 'openvpn', reason: 'Removed by design: an OpenVPN server needs a TUN/TAP device (root or CAP_NET_ADMIN), unavailable on the target host. See docs/AMYRAX-PARITY.md.' }
+      ],
+      ssMethods: SS_METHODS
+    }));
+
+    s.put('/api/admin/protocols/:name', { preHandler: perm('protocols.manage') }, async (req) => {
+      const name = (req.params as any).name;
+      if (!['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'].includes(name)) throw new HttpError(404, 'unknown protocol');
+      const { enabled } = parseBody(z.object({ enabled: z.boolean() }), req.body);
+      db.prepare('UPDATE protocols SET enabled = ? WHERE name = ?').run(enabled ? 1 : 0, name);
+      if (name === 'xray') {
+        if (enabled) void core.xray.start();
+        else await core.xray.stop();
+      } else await core.syncAdapters();
+      if (name === 'mtproto') await core.mtproto.sync(users.adapterUsers());
+      activity.log('admin', actor(req), 'protocols.toggle', name, { enabled }, req.ip);
+      return { ok: true };
+    });
+
+    const inboundBody = z.object({
+      protocol: z.enum(XRAY_PROTOCOLS),
+      transport: z.enum(XRAY_TRANSPORTS),
+      path: z.string().regex(/^\/[A-Za-z0-9._~\-/]{2,100}$/, 'path must start with / and use URL-safe characters'),
+      enabled: z.boolean().default(true),
+      method: z.enum(SS_METHODS).optional()
+    });
+    const reservedPath = (p: string) => /^\/(api|sub|assets|healthz|health|sub-assets)(\/|$)/.test(p) || p === WS_CHECK_PATH;
+    s.post('/api/admin/inbounds', { preHandler: perm('protocols.manage') }, async (req) => {
+      const b = parseBody(inboundBody, req.body);
+      if (reservedPath(b.path)) throw new HttpError(400, 'this path is reserved by the panel');
+      const tag = `${b.protocol}-${b.transport}-${crypto.randomBytes(2).toString('hex')}`;
+      try {
+        db.prepare('INSERT INTO inbounds(tag, protocol, transport, path, enabled, settings, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(tag, b.protocol, b.transport, b.path, b.enabled ? 1 : 0, JSON.stringify(b.protocol === 'shadowsocks' ? { method: b.method || 'aes-256-gcm' } : {}), Date.now());
+      } catch {
+        throw new HttpError(409, 'path already in use');
+      }
+      await core.xray.apply(true);
+      activity.log('admin', actor(req), 'inbounds.create', tag, b, req.ip);
+      return { ok: true, tag };
+    });
+    s.put('/api/admin/inbounds/:id', { preHandler: perm('protocols.manage') }, async (req) => {
+      const id = idParam(req);
+      const cur = db.prepare('SELECT * FROM inbounds WHERE id = ?').get(id) as any;
+      if (!cur) throw new HttpError(404, 'not found');
+      const b = parseBody(z.object({ enabled: z.boolean().optional(), path: inboundBody.shape.path.optional(), method: z.enum(SS_METHODS).optional() }), req.body);
+      if (b.path && reservedPath(b.path)) throw new HttpError(400, 'this path is reserved by the panel');
+      const settings = JSON.parse(cur.settings || '{}');
+      if (b.method && cur.protocol === 'shadowsocks') settings.method = b.method;
+      try {
+        db.prepare('UPDATE inbounds SET enabled = ?, path = ?, settings = ? WHERE id = ?').run(b.enabled === undefined ? cur.enabled : b.enabled ? 1 : 0, b.path ?? cur.path, JSON.stringify(settings), id);
+      } catch {
+        throw new HttpError(409, 'path already in use');
+      }
+      await core.xray.apply(true);
+      activity.log('admin', actor(req), 'inbounds.update', cur.tag, b, req.ip);
+      return { ok: true };
+    });
+    s.delete('/api/admin/inbounds/:id', { preHandler: perm('protocols.manage') }, async (req) => {
+      const id = idParam(req);
+      const cur = db.prepare('SELECT * FROM inbounds WHERE id = ?').get(id) as any;
+      if (!cur) throw new HttpError(404, 'not found');
+      db.prepare('DELETE FROM inbounds WHERE id = ?').run(id);
+      await core.xray.apply(true);
+      activity.log('admin', actor(req), 'inbounds.delete', cur.tag, null, req.ip);
+      return { ok: true };
+    });
+
+    s.post('/api/admin/protocols/test', { preHandler: perm('protocols.manage') }, async (req) => {
+      const { key } = parseBody(z.object({ key: z.string().max(80) }), req.body);
+      if (key === 'all') return { results: await core.runAllTests(actor(req)) };
+      return { result: await core.runTest(key, actor(req)) };
+    });
+
+    s.post('/api/admin/xray/restart', { preHandler: perm('protocols.manage') }, async (req) => {
+      if (!core.xray.binary) await core.xray.start();
+      else await core.xray.apply(true);
+      activity.log('admin', actor(req), 'xray.restart', null, null, req.ip);
+      return { ok: true, state: core.xray.state, error: core.xray.lastError };
+    });
+
+    s.post('/api/admin/egress/check', { preHandler: perm('protocols.manage') }, async (req) => {
+      const { link } = parseBody(z.object({ link: z.string().trim().min(1).max(4000) }), req.body);
+      if (!core.xray.binary) throw new HttpError(409, 'Xray is not installed yet');
+      let outbound: Record<string, unknown>;
+      try {
+        outbound = link.startsWith('{') ? JSON.parse(link) : outboundFromParams(parseShareLink(link), 'egress');
+      } catch (e) {
+        throw new HttpError(400, `invalid link: ${(e as Error).message}`);
+      }
+      const file = `${ctx.config.dataDir}/tmp/egress-check-${Date.now()}.json`;
+      fs.mkdirSync(`${ctx.config.dataDir}/tmp`, { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ log: { loglevel: 'warning' }, inbounds: [], outbounds: [{ ...outbound, tag: 'egress' }] }), { mode: 0o600 });
+      const r = await core.xray.testConfig(file);
+      fs.rmSync(file, { force: true });
+      return { valid: r.ok, output: r.output, note: 'Validated with xray -test only; this does not prove the upstream server is reachable.' };
+    });
+
+    // ------------------------------------------------------------ MTProto
+    s.get('/api/admin/mtproto', { preHandler: perm('dashboard.read') }, async () => {
+      const active = core.mtproto.activeByUser();
+      return {
+        settings: ctx.settings.mtproto,
+        status: core.protocolStatus().find((p) => p.name === 'mtproto'),
+        health: core.mtproto.health(),
+        dcReachable: core.mtproto.dcReachable,
+        totalConnections: core.mtproto.totalConnections,
+        rejected: core.mtproto.rejected,
+        lastError: core.mtproto.lastError,
+        test: core.testResults('mtproto').mtproto ?? null,
+        endpoints: core.endpoints('mtproto').filter((e) => !e.endpoint.tls).map((e) => ({ name: e.server.name, address: e.endpoint.address, port: e.endpoint.port })),
+        users: users.all().filter((u) => u.allowedProtocols.includes('mtproto')).map((u) => ({ id: u.id, username: u.username, effectiveStatus: u.effectiveStatus, active: active.get(u.id)?.conns ?? 0, ips: active.get(u.id)?.ips.size ?? 0 }))
+      };
+    });
+    s.put('/api/admin/mtproto/settings', { preHandler: perm('protocols.manage') }, async (req) => {
+      const b = parseBody(patchOf(mtprotoSettingsSchema), req.body);
+      const next = ctx.settings.update('mtproto', b as any);
+      await core.mtproto.sync(users.adapterUsers());
+      activity.log('admin', actor(req), 'mtproto.settings', null, b, req.ip);
+      return next;
+    });
+
+    // ------------------------------------------------------------ servers
+    const serverBody = z.object({
+      name: z.string().trim().min(1).max(60),
+      address: z.string().trim().max(253).regex(/^[A-Za-z0-9.:\-\[\]]*$/, 'invalid address'),
+      port: z.number().int().min(0).max(65535),
+      tls: z.boolean().default(false),
+      sni: z.string().trim().max(253).default(''),
+      hostHeader: z.string().trim().max(253).default(''),
+      fingerprint: z.string().trim().max(20).default('chrome'),
+      enabled: z.boolean().default(true),
+      protocols: z.array(z.enum(ALL_PROTOCOLS)).default([]),
+      note: z.string().max(500).default('')
+    });
+    s.get('/api/admin/servers', { preHandler: perm('dashboard.read') }, async () => ({
+      items: core.listServers().map((sv) => ({ ...sv, endpoint: core.endpointFor(sv) })),
+      publicPort: core.publicPort,
+      tunnel: { state: ctx.tunnel.state, url: ctx.tunnel.url, error: ctx.tunnel.lastError, version: ctx.tunnel.version, log: ctx.tunnel.logTail() }
+    }));
+    s.post('/api/admin/servers', { preHandler: perm('servers.manage') }, async (req) => {
+      const b = parseBody(serverBody, req.body);
+      if (!b.address || !b.port) throw new HttpError(400, 'address and port are required');
+      const info = db.prepare('INSERT INTO servers(name, kind, address, port, tls, sni, host_header, fingerprint, enabled, protocols, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.name, 'custom', b.address, b.port, b.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), b.note, Date.now());
+      activity.log('admin', actor(req), 'servers.create', b.name, null, req.ip);
+      const sv = core.getServer(Number(info.lastInsertRowid))!;
+      void core.checkServer(sv);
+      return sv;
+    });
+    s.put('/api/admin/servers/:id', { preHandler: perm('servers.manage') }, async (req) => {
+      const sv = core.getServer(idParam(req));
+      if (!sv) throw new HttpError(404, 'not found');
+      const b = parseBody(serverBody, { ...sv, ...(req.body as object) });
+      db.prepare('UPDATE servers SET name = ?, address = ?, port = ?, tls = ?, sni = ?, host_header = ?, fingerprint = ?, enabled = ?, protocols = ?, note = ? WHERE id = ?').run(b.name, sv.kind === 'custom' ? b.address : sv.address, sv.kind === 'custom' ? b.port : sv.port, sv.kind === 'custom' ? (b.tls ? 1 : 0) : sv.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), b.note, sv.id);
+      activity.log('admin', actor(req), 'servers.update', b.name, null, req.ip);
+      return core.getServer(sv.id);
+    });
+    s.delete('/api/admin/servers/:id', { preHandler: perm('servers.manage') }, async (req) => {
+      const sv = core.getServer(idParam(req));
+      if (!sv) throw new HttpError(404, 'not found');
+      if (sv.kind !== 'custom') throw new HttpError(400, 'built-in servers can be disabled, not deleted');
+      db.prepare('DELETE FROM servers WHERE id = ?').run(sv.id);
+      activity.log('admin', actor(req), 'servers.delete', sv.name, null, req.ip);
+      return { ok: true };
+    });
+    s.post('/api/admin/servers/:id/check', { preHandler: perm('dashboard.read') }, async (req) => {
+      const sv = core.getServer(idParam(req));
+      if (!sv) throw new HttpError(404, 'not found');
+      return core.checkServer(sv);
+    });
+    s.post('/api/admin/tunnel', { preHandler: perm('servers.manage') }, async (req) => {
+      const { enabled } = parseBody(z.object({ enabled: z.boolean() }), req.body);
+      ctx.settings.update('network', { tunnelEnabled: enabled });
+      if (enabled) void ctx.tunnel.start();
+      else await ctx.tunnel.stop();
+      activity.log('admin', actor(req), 'tunnel.toggle', null, { enabled }, req.ip);
+      return { ok: true, state: ctx.tunnel.state };
+    });
+
+    /** Public connectivity check (DNS, reaches this panel, HTTPS, WebSocket through the host). */
+    s.post('/api/admin/connectivity-check', { preHandler: perm('dashboard.read') }, async (req) => {
+      const { serverId } = parseBody(z.object({ serverId: z.number().int().positive() }), req.body);
+      const sv = core.getServer(serverId);
+      const ep = sv ? core.endpointFor(sv) : null;
+      if (!ep) throw new HttpError(400, 'server has no address');
+      const steps: Array<{ step: string; ok: boolean; detail: string }> = [];
+      try {
+        const ips = net.isIP(ep.address) ? [ep.address] : (await dns.lookup(ep.address, { all: true })).map((a) => a.address);
+        steps.push({ step: 'dns', ok: true, detail: ips.join(', ') });
+      } catch (e) {
+        steps.push({ step: 'dns', ok: false, detail: (e as Error).message });
+        return { steps };
+      }
+      const r = await core.checkServer(sv!);
+      steps.push({ step: 'reaches_panel', ok: r.status === 'online', detail: r.error || `${r.ms} ms` });
+      steps.push({ step: 'https', ok: ep.tls ? r.status === 'online' : false, detail: ep.tls ? (r.status === 'online' ? 'valid TLS' : r.error || 'failed') : 'endpoint is plain HTTP' });
+      const ws = await new Promise<{ ok: boolean; detail: string }>((resolve) => {
+        const key = crypto.randomBytes(16).toString('base64');
+        const mod: any = ep.tls ? https : http;
+        const rq = mod.request({ host: ep.address, port: ep.port, path: `${ctx.config.basePath}${WS_CHECK_PATH}`, headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': key, ...(ep.hostHeader ? { Host: ep.hostHeader } : {}) }, timeout: 8000, servername: ep.sni || undefined });
+        rq.on('upgrade', (_res: any, sock: net.Socket) => {
+          let data = Buffer.alloc(0);
+          sock.on('data', (d: Buffer) => (data = Buffer.concat([data, d])));
+          sock.on('close', () => resolve({ ok: data.includes(Buffer.from('arshia-ws-ok')), detail: 'WebSocket upgrade passed through the host' }));
+          setTimeout(() => sock.destroy(), 3000);
+        });
+        rq.on('response', (res: any) => resolve({ ok: false, detail: `HTTP ${res.statusCode} instead of 101 (host blocks WebSocket?)` }));
+        rq.on('timeout', () => rq.destroy(new Error('timeout')));
+        rq.on('error', (e: Error) => resolve({ ok: false, detail: e.message }));
+        rq.end();
+      });
+      steps.push({ step: 'websocket', ok: ws.ok, detail: ws.detail });
+      return { steps, note: 'A passing check does not prove that every ISP can reach this address.' };
+    });
+
+    // ------------------------------------------------------------ analytics
+    s.get('/api/admin/analytics', { preHandler: perm('analytics.read') }, async (req) => {
+      const days = Math.min(Math.max(Number((req.query as any).days) || 30, 1), 365);
+      const since = Date.now() - days * 86_400_000;
+      const rows = db.prepare('SELECT bucket, user_id, protocol, up, down FROM traffic_logs WHERE bucket >= ?').all(since) as any[];
+      const daily = new Map<string, { day: string; up: number; down: number }>();
+      const proto = new Map<string, number>();
+      const perUser = new Map<number, { up: number; down: number }>();
+      const monthly = new Map<string, { month: string; up: number; down: number }>();
+      for (const r of rows) {
+        const d = dayKey(r.bucket);
+        const e = daily.get(d) ?? { day: d, up: 0, down: 0 };
+        e.up += r.up;
+        e.down += r.down;
+        daily.set(d, e);
+        proto.set(r.protocol, (proto.get(r.protocol) ?? 0) + r.up + r.down);
+        const pu = perUser.get(r.user_id) ?? { up: 0, down: 0 };
+        pu.up += r.up;
+        pu.down += r.down;
+        perUser.set(r.user_id, pu);
+      }
+      for (const r of db.prepare('SELECT bucket, up, down FROM traffic_logs WHERE bucket >= ?').all(Date.now() - 365 * 86_400_000) as any[]) {
+        const m = dayKey(r.bucket).slice(0, 7);
+        const e = monthly.get(m) ?? { month: m, up: 0, down: 0 };
+        e.up += r.up;
+        e.down += r.down;
+        monthly.set(m, e);
+      }
+      const all = users.all();
+      const total = [...daily.values()].reduce((a, b) => ({ up: a.up + b.up, down: a.down + b.down }), { up: 0, down: 0 });
+      return {
+        days,
+        total,
+        daily: [...daily.values()].sort((a, b) => a.day.localeCompare(b.day)),
+        monthly: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
+        byProtocol: [...proto].map(([protocol, bytes]) => ({ protocol, bytes })).sort((a, b) => b.bytes - a.bytes),
+        users: all.map((u) => ({ id: u.id, username: u.username, period: perUser.get(u.id) ?? { up: 0, down: 0 }, used: u.used, quotaBytes: u.quotaBytes, remaining: u.quotaBytes ? Math.max(0, u.quotaBytes - u.used) : null, lifetime: u.lifetimeUsed })).sort((a, b) => b.period.up + b.period.down - (a.period.up + a.period.down)),
+        live: ctx.core.gateway?.rate() ?? { up: 0, down: 0 },
+        measurement: 'Xray per-user counters (StatsService) + MTProto socket byte counts, collected every 30 s. Traffic through custom servers is counted the same way because every config terminates at this panel.'
+      };
+    });
+
+    // ------------------------------------------------------------ logs & notifications
+    s.get('/api/admin/activity', { preHandler: perm('logs.read') }, async (req) => {
+      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(50), action: z.string().max(60).optional(), actor: z.string().max(80).optional() }), req.query);
+      return activity.list(q);
+    });
+    s.get('/api/admin/events', { preHandler: perm('logs.read') }, async (req) => {
+      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(50), level: z.enum(['info', 'warn', 'error', 'debug']).optional() }), req.query);
+      const w = q.level ? 'WHERE level = ?' : '';
+      const args = q.level ? [q.level] : [];
+      return {
+        items: db.prepare(`SELECT * FROM events ${w} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args, q.pageSize, (q.page - 1) * q.pageSize),
+        total: (db.prepare(`SELECT COUNT(*) c FROM events ${w}`).get(...args) as { c: number }).c
+      };
+    });
+    s.get('/api/admin/notifications', { preHandler: perm('dashboard.read') }, async () => ctx.notifications.list(50));
+    s.post('/api/admin/notifications/read', { preHandler: perm('dashboard.read') }, async () => {
+      ctx.notifications.markAllRead();
+      return { ok: true };
+    });
+
+    // ------------------------------------------------------------ telegram bot
+    s.get('/api/admin/telegram', { preHandler: perm('bot.manage') }, async () => ctx.bot.config());
+    s.put('/api/admin/telegram', { preHandler: perm('bot.manage') }, async (req) => {
+      const b = parseBody(z.object({
+        token: z.string().trim().regex(/^\d{5,15}:[A-Za-z0-9_-]{30,60}$/, 'invalid bot token format').nullable().optional(),
+        enabled: z.boolean().optional(),
+        adminChatIds: z.array(z.number().int()).max(20).optional(),
+        alerts: z.object({ expiry: z.boolean(), quota: z.boolean(), health: z.boolean(), errors: z.boolean(), dailyReport: z.boolean() }).partial().optional()
+      }), req.body);
+      try {
+        const c = await ctx.bot.save(b);
+        activity.log('admin', actor(req), 'bot.update', null, { enabled: b.enabled, tokenChanged: b.token !== undefined, chats: b.adminChatIds?.length }, req.ip);
+        return c;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.post('/api/admin/telegram/test', { preHandler: perm('bot.manage') }, async (req) => {
+      const c = ctx.bot.config();
+      if (!c.hasToken || !c.adminChatIds.length) throw new HttpError(400, 'set a token and at least one admin chat id first');
+      const results: Array<{ chatId: number; ok: boolean; error?: string }> = [];
+      for (const id of c.adminChatIds) {
+        try {
+          await ctx.bot.send(id, `✅ Arshia-Panel test message (${new Date().toISOString()})`);
+          results.push({ chatId: id, ok: true });
+        } catch (e) {
+          results.push({ chatId: id, ok: false, error: (e as Error).message });
+        }
+      }
+      activity.log('admin', actor(req), 'bot.test', null, results.map((r) => r.ok), req.ip);
+      return { results };
+    });
+
+    // ------------------------------------------------------------ settings
+    const schemas = { general: generalSettingsSchema, network: networkSettingsSchema, mtproto: mtprotoSettingsSchema } as const;
+    s.get('/api/admin/settings', { preHandler: perm('dashboard.read') }, async () => ctx.settings.get());
+    s.put('/api/admin/settings/:section', { preHandler: perm('settings.write') }, async (req) => {
+      const section = (req.params as any).section as keyof typeof schemas;
+      if (!schemas[section]) throw new HttpError(404, 'unknown section');
+      const b = parseBody(patchOf(schemas[section] as any), req.body) as Record<string, unknown>;
+      const prev = ctx.settings.get()[section] as Record<string, unknown>;
+      let next;
+      try {
+        next = ctx.settings.update(section, b as any);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      if (section === 'network') {
+        if (b.egressLink !== undefined && b.egressLink !== prev.egressLink) await core.xray.apply(true);
+        if (b.tunnelEnabled !== undefined && b.tunnelEnabled !== prev.tunnelEnabled) b.tunnelEnabled ? void ctx.tunnel.start() : await ctx.tunnel.stop();
+        if (b.tunnelProtocol !== undefined && b.tunnelProtocol !== prev.tunnelProtocol && ctx.settings.network.tunnelEnabled) {
+          await ctx.tunnel.stop();
+          void ctx.tunnel.start();
+        }
+      }
+      if (section === 'mtproto') await core.mtproto.sync(users.adapterUsers());
+      activity.log('admin', actor(req), `settings.${section}`, null, Object.keys(b), req.ip);
+      return next;
+    });
+
+    // ------------------------------------------------------------ admins (RBAC)
+    s.get('/api/admin/admins', { preHandler: perm('admins.manage') }, async () => ({ items: ctx.auth.listAdmins(), roles: ROLES }));
+    s.post('/api/admin/admins', { preHandler: perm('admins.manage') }, async (req) => {
+      const b = parseBody(z.object({ username: z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._@-]+$/), password: z.string().min(1).max(256), role: z.enum(ROLES) }), req.body);
+      if (ctx.auth.listAdmins().some((a) => a.username.toLowerCase() === b.username.toLowerCase())) throw new HttpError(409, 'admin already exists');
+      const { passwordProblems } = await import('../security/password.js');
+      const prob = passwordProblems(b.password);
+      if (prob) throw new HttpError(400, prob);
+      const a = await ctx.auth.createAdmin(b.username, b.password, b.role);
+      activity.log('admin', actor(req), 'admins.create', a.username, { role: b.role }, req.ip);
+      return a;
+    });
+    s.put('/api/admin/admins/:id', { preHandler: perm('admins.manage') }, async (req) => {
+      const id = idParam(req);
+      const a = ctx.auth.getAdmin(id);
+      if (!a) throw new HttpError(404, 'not found');
+      const b = parseBody(z.object({ role: z.enum(ROLES).optional(), disabled: z.boolean().optional(), password: z.string().min(1).max(256).optional() }), req.body);
+      if (a.role === 'owner' && ((b.role && b.role !== 'owner') || b.disabled) && ctx.auth.ownerCount() <= 1) throw new HttpError(400, 'cannot demote or disable the last owner');
+      ctx.auth.updateAdmin(id, b);
+      if (b.password) {
+        const err = await ctx.auth.setPassword(id, b.password);
+        if (err) throw new HttpError(400, err);
+      }
+      activity.log('admin', actor(req), 'admins.update', a.username, { role: b.role, disabled: b.disabled, passwordReset: !!b.password }, req.ip);
+      return ctx.auth.getAdmin(id);
+    });
+    s.delete('/api/admin/admins/:id', { preHandler: perm('admins.manage') }, async (req) => {
+      const id = idParam(req);
+      const a = ctx.auth.getAdmin(id);
+      if (!a) throw new HttpError(404, 'not found');
+      if (id === req.session!.admin.id) throw new HttpError(400, 'you cannot delete yourself');
+      if (a.role === 'owner' && ctx.auth.ownerCount() <= 1) throw new HttpError(400, 'cannot delete the last owner');
+      ctx.auth.deleteAdmin(id);
+      activity.log('admin', actor(req), 'admins.delete', a.username, null, req.ip);
+      return { ok: true };
+    });
+    s.get('/api/admin/login-history', { preHandler: perm('admins.manage') }, async () => ({ items: ctx.auth.loginHistory(200) }));
+
+    // ------------------------------------------------------------ backup / restore / maintenance
+    s.get('/api/admin/backup/users', { preHandler: perm('backup.manage') }, async (req, reply) => {
+      activity.log('admin', actor(req), 'backup.users_export', null, null, req.ip);
+      reply.header('content-disposition', `attachment; filename="arshia-panel-users-${new Date().toISOString().slice(0, 10)}.json"`);
+      return exportUsers(users);
+    });
+    s.post('/api/admin/backup/users/preview', { preHandler: perm('backup.manage'), bodyLimit: 50 * 1024 * 1024 }, async (req) => {
+      try {
+        return previewUsersImport(users, req.body).preview;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.post('/api/admin/backup/users/import', { preHandler: perm('backup.manage'), bodyLimit: 50 * 1024 * 1024 }, async (req) => {
+      const b = req.body as any;
+      const mode = b?.mode === 'overwrite' ? 'overwrite' : 'merge';
+      if (b?.confirm !== true) throw new HttpError(400, 'confirm: true is required');
+      try {
+        const r = applyUsersImport(db, users, b.backup, mode);
+        activity.log('admin', actor(req), 'backup.users_import', null, { mode, ...r }, req.ip);
+        return r;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.get('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async () => ({ items: ctx.snapshots.list() }));
+    s.post('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async (req) => {
+      const { note } = parseBody(z.object({ note: z.string().max(200).optional() }), req.body);
+      const r = ctx.snapshots.create(note ?? null);
+      activity.log('admin', actor(req), 'backup.snapshot', r.file, null, req.ip);
+      return r;
+    });
+    s.get('/api/admin/backup/snapshots/:id/download', { preHandler: perm('backup.manage') }, async (req, reply) => {
+      const p = ctx.snapshots.pathOf(idParam(req));
+      if (!p) throw new HttpError(404, 'not found');
+      activity.log('admin', actor(req), 'backup.snapshot_download', p.split('/').pop(), null, req.ip);
+      reply.header('content-disposition', `attachment; filename="${p.split('/').pop()}"`).type('application/octet-stream');
+      return reply.send(fs.createReadStream(p));
+    });
+    s.delete('/api/admin/backup/snapshots/:id', { preHandler: perm('backup.manage') }, async (req) => {
+      ctx.snapshots.delete(idParam(req));
+      activity.log('admin', actor(req), 'backup.snapshot_delete', String((req.params as any).id), null, req.ip);
+      return { ok: true };
+    });
+    s.post('/api/admin/backup/snapshots/:id/restore', { preHandler: perm('backup.manage') }, async (req) => {
+      const { confirm } = parseBody(z.object({ confirm: z.literal(true) }), req.body);
+      void confirm;
+      try {
+        ctx.snapshots.scheduleRestore(idParam(req));
+      } catch (e) {
+        throw new HttpError(404, (e as Error).message);
+      }
+      activity.log('admin', actor(req), 'backup.restore_scheduled', String((req.params as any).id), null, req.ip);
+      const canRestart = ctx.updates.status().runtime?.supervised;
+      if (canRestart) setTimeout(() => ctx.updates.requestRestart(), 500);
+      return { ok: true, restart: canRestart ? 'restarting automatically' : 'restart the app from your host panel to apply the restore' };
+    });
+    s.post('/api/admin/maintenance/:op', { preHandler: perm('system.manage') }, async (req) => {
+      const op = (req.params as any).op;
+      let result: unknown;
+      if (op === 'integrity') result = db.prepare('PRAGMA integrity_check').all();
+      else if (op === 'vacuum') {
+        db.exec('VACUUM');
+        db.flush();
+        result = 'ok';
+      } else if (op === 'prune') {
+        result = { events: ctx.logs.prune(ctx.settings.general.eventRetentionDays), activity: activity.prune(365), notifications: ctx.notifications.prune(90), traffic: db.prepare('DELETE FROM traffic_logs WHERE bucket < ?').run(Date.now() - ctx.settings.general.trafficRetentionDays * 86_400_000).changes };
+      } else throw new HttpError(404, 'unknown operation');
+      activity.log('admin', actor(req), `maintenance.${op}`, null, null, req.ip);
+      return { ok: true, result };
+    });
+
+    // ------------------------------------------------------------ system health
+    s.get('/api/admin/system', { preHandler: perm('dashboard.read') }, async () => ({
+      version: ctx.config.version,
+      node: process.version,
+      dbDriver: ctx.db.driver,
+      schemaVersion: schemaVersion(),
+      dataDir: ctx.config.dataDir,
+      keySource: ctx.keySource,
+      startedAt: ctx.startedAt,
+      publicPort: core.publicPort,
+      panelUrl: ctx.publicUrl.value?.panelUrl ?? null,
+      capabilities: core.capabilities,
+      services: {
+        xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, restarts: core.xray.restarts },
+        mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+        tunnel: { state: ctx.tunnel.state, url: ctx.tunnel.url, error: ctx.tunnel.lastError },
+        gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
+      },
+      memory: process.memoryUsage(),
+      os: { total: os.totalmem(), free: os.freemem(), load: os.loadavg(), uptime: os.uptime(), cpus: os.cpus().length, platform: `${process.platform}/${process.arch}` },
+      health: db.prepare('SELECT * FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 24 * 3600_000)
+    }));
+    s.post('/api/admin/system/capabilities', { preHandler: perm('system.manage') }, async () => {
+      const { detectCapabilities } = await import('../services/capabilities.js');
+      core.capabilities = await detectCapabilities(ctx.config.dataDir);
+      await core.mtproto.detectCapability();
+      return core.capabilities;
+    });
+  });
+
+  void httpGet;
+}
