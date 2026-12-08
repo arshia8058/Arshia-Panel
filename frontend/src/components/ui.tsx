@@ -1,4 +1,4 @@
-import { L } from '../lib/i18n';
+import { L, isFa } from '../lib/i18n';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ReactNode, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { Icon } from './icons';
@@ -164,7 +164,7 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
       onClick={() => onChange(!checked)}
       className={cx('relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition disabled:opacity-50', checked ? 'border-accent bg-accent' : 'border-line bg-panel2')}
     >
-      <span className={cx('inline-block h-4 w-4 rounded-full bg-white shadow transition', checked ? '-translate-x-6' : '-translate-x-1')} />
+      <span className={cx('inline-block h-4 w-4 rounded-full bg-white shadow transition', isFa ? (checked ? '-translate-x-6' : '-translate-x-1') : checked ? 'translate-x-6' : 'translate-x-1')} />
     </button>
   );
 }
@@ -388,7 +388,7 @@ export function Pagination({ page, pageSize, total, onPage }: { page: number; pa
   return (
     <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2.5 text-xs text-muted">
       <span>
-        {fa(total)} مورد · صفحهٔ {fa(page)} از {fa(pages)}
+        {L(`${fa(total)} مورد · صفحهٔ ${fa(page)} از ${fa(pages)}`, `${fa(total)} items · page ${fa(page)} of ${fa(pages)}`)}
       </span>
       <div className="flex gap-1">
         <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)}>

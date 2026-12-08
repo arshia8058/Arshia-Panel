@@ -48,13 +48,13 @@ Status: ✅ done & verified · 🟡 done with documented limitation · ⏳ waiti
 ## Phase 10 — Subscriptions / analytics / bot
 - ✅ All formats tested (base64/plain/clash/singbox/xray/fragment/html/json), filters, userinfo headers, revoke/regenerate
 - ✅ Analytics: daily/monthly/per-user/per-protocol/remaining from real counters
-- 🟡 Telegram bot: implemented (alerts + commands, token validated with getMe); not exercised against a real bot token in this build (needs the owner's token)
+- 🟡 Telegram bot: alerts + commands, token validated with getMe, admin-chat allow-list — tested against a local Bot API stand-in; not yet run with a real bot token (needs the owner's token)
 
 ## Phase 11 — Integration / security / real connectivity
-- ✅ 46 vitest tests (unit + integration) on node:sqlite and sql.js
+- ✅ 48 vitest tests (unit + integration) on node:sqlite and sql.js
 - ✅ `scripts/real-connectivity.mjs`: real Xray clients through every generated link, MTProto resPQ, traffic accounting, Xray-JSON format with real Xray, sing-box format with real sing-box (CI), suspension/expiry enforcement
 - ✅ CI on Node 20 + 22; release workflow on `v*` tags (tests → ZIP → smoke on Node 20/22 both drivers → publish)
 
 ## Phase 12 — Deploy to Altare
 - ✅ Release ZIP + deploy guide (`docs/DEPLOY.md`, `README-INSTALL.md` inside the ZIP)
-- ⏳ Live Altare deployment + restart-persistence check on Altare — waiting for the owner's go-ahead (restart persistence verified in CI container)
+- ⏳ Live Altare deployment + restart-persistence check on Altare — waiting for the owner's go-ahead (restart persistence verified in the CI container: 19/19 after `docker restart`)
