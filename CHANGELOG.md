@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.9.2] - 2026-12-09
+The direct outbound keeps Xray's `AsIs` strategy, so the two integration jobs on `main` pass again.
+- **`domainStrategy: 'UseIP'` is gone from the `freedom` outbound.** Xray resolves the name itself and dials **one random
+  IP** from the answer (`ips[dice.Roll(len(ips))]`) with no fallback. A name with both A and AAAA records whose IPv6 route
+  is dead therefore failed on a share of connections: `localtest.me` resolves to `127.0.0.1` and `::1`, the test server
+  listens on IPv4 only, and ~3 % of tunnels died with `HTTP 000 0/76800 bytes`. With the default `AsIs` the OS resolver
+  order applies and a dead address falls back to the next one. A comment in `src/adapters/xray/config.ts` records why, and
+  the unit test now asserts the strategy is **undefined** (the Xray default) instead of `UseIP`.
+- Tests: 233 passing. The `altare-emulation` and `https-edge` integration jobs are green again (run 48401891174: zero
+  `FAIL`, 85 + 121 + 61 + 42 + 40 + 40 checks, 34- and 54-tunnel sets, 20-config benchmark).
+
 ## [1.9.1] - 2026-12-09
 Bug fixes found in a review of the panel: a failing probe no longer marks a config dead, bulk delete cleans up its traffic rows, and the Xray sync runs once per change.
 - **A failed health probe is retried before the config is marked dead.** `testVariant` retries a failed probe once, so a
