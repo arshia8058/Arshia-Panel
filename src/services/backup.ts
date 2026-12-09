@@ -21,6 +21,10 @@ const userSchema = z.object({
   usedDown: z.number().min(0).default(0),
   resetPeriod: z.enum(RESET_PERIODS).default('none'),
   allowedProtocols: z.array(z.enum(ALL_PROTOCOLS)).default([...ALL_PROTOCOLS]),
+  allowedSchemes: z.array(z.enum(['http', 'https'])).default([]),
+  allowedSecurities: z.array(z.enum(['none', 'tls', 'reality'])).default([]),
+  allowedTransports: z.array(z.enum(['raw', 'ws', 'httpupgrade', 'grpc', 'xhttp'])).default([]),
+  configCount: z.number().int().min(0).default(0),
   deviceLimit: z.number().int().min(0).default(0),
   note: z.string().max(1000).default(''),
   subToken: z.string().min(16).max(128),
@@ -36,6 +40,7 @@ export function exportUsers(users: UserService) {
     users: users.all().map((u) => ({
       username: u.username, status: u.status, createdAt: u.createdAt, expireAt: u.expireAt, durationDays: u.durationDays, startOnFirstUse: u.startOnFirstUse,
       activatedAt: u.activatedAt, quotaBytes: u.quotaBytes, usedUp: u.usedUp, usedDown: u.usedDown, resetPeriod: u.resetPeriod, allowedProtocols: u.allowedProtocols,
+      allowedSchemes: u.allowedSchemes, allowedSecurities: u.allowedSecurities, allowedTransports: u.allowedTransports, configCount: u.configCount,
       deviceLimit: u.deviceLimit, note: u.note, subToken: users.subToken(u.id), creds: users.creds(u.id)
     }))
   };

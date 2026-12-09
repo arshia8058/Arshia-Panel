@@ -36,6 +36,42 @@ Telegram sponsored channel (MTProxy ad tag).
 - Tests: local fake middle proxy (server side of the handshake, CRC/seq checks, decrypts RPC_PROXY_REQ and asserts the ad tag,
   end-to-end relay with a real obfuscated2 client), fallback to direct when the ME is down, cached config, tag validation,
   empty tag = no ME. Not verified against real Telegram middle proxies.
+## [1.4.0] - 2026-12-09
+Advanced user creation (independent protocol / domain-scheme / security / transport), operator config quotas, and per-config health.
+- **Four independent selection sections (schema 5).** A user now stores `allowed_protocols`, `allowed_schemes` (`http`/`https`),
+  `allowed_securities` (`none`/`tls`/`reality`) and `allowed_transports` (`raw`/`ws`/`httpupgrade`/`grpc`/`xhttp`); an empty list
+  means "all", so users created before 1.6 keep exactly the configs they had. Each section has its own **All**, and the four are
+  never mixed: the domain scheme is the link address (`http://IP:port` vs `https://name`), not TLS/REALITY, and not the
+  Shadowsocks cipher. Every generated entry is filtered by all four dimensions, so a subscription carries only the selected configs.
+- **Catalog, preview and count from the real server.** `GET /api/admin/config-catalog` lists each value with the number of real
+  configs behind it; `POST /api/admin/config-preview` returns the exact links, their count, per-dimension breakdown, duplicate
+  links (must stay 0) and every selected combination that produced nothing **with a reason** (gRPC/REALITY behind the HTTPS
+  edge, REALITY for non-VLESS, MTProto over TLS, SS-over-WS only …). Nothing is generated twice (`buildEntries` de-duplicates).
+- **Create-user UI** (`Users`): four checkbox sections with All, live preview (count, combos, incompatibilities, quota) and a
+  disabled save button when the selection produces no config, is empty, exceeds the operator quota, or duplicates. Checked at
+  390 px and desktop width (no horizontal overflow; sections stack); creating a user from the UI was verified against the API.
+- **Operator config quotas.** `admins.config_limit` (-1 = unlimited, set explicitly by an owner; required for an operator) and
+  `users.config_count` / `users.created_by`. Usage is the sum of the real config counts of the users an admin created, so deleting
+  a user frees exactly what it consumed. Enforced on create, on selection change, and on bulk `set-protocols`; check + write run in
+  one synchronous block, so two concurrent creates cannot both pass the last slot (tested). Owners are never limited; operators
+  cannot change limits (`admins.manage` is owner-only). `POST /api/admin/config-recount` realigns stored counts after a
+  server/network change.
+- **Per-config health (PART 6).** `GET /api/admin/config-health` lists every real config (inbound × client variant) with
+  `working · timeout · unavailable · invalid_configuration · authentication_failed · server_error · not_tested`, the last real
+  test time and error; the link is parsed back and compared with the inbound, so a serializer/inbound drift is reported as
+  `invalid_configuration`. `POST /api/admin/config-health/test` runs the real Xray probe (all or one inbound). Protocols page shows
+  the table with a per-row retest button. Live check on this host: 20/20 configs `working`.
+- **MTProto test seam.** `MtprotoDeps.connectDc` lets a test replace the TCP leg to Telegram; `tests/unit/mtproto-proxy.test.ts`
+  runs the real obfuscated2 proxy against a fake DC (`req_pq` → `resPQ`) and proves the proxy path independently of the host's
+  egress. Real-DC probing from this sandbox is blocked by the network (raw non-TLS payloads to `149.154.167.51:443` are closed in
+  1–3 ms while a TLS ClientHello stays open), not by the panel.
+- Verification: `real-connectivity` 43/44 direct (every one of 20 Xray links + 13/13 real sing-box profiles pass real traffic;
+  the only failure is the Telegram DC resPQ, blocked by the sandbox) and 59/60 through the emulated HTTPS edge (31/31 links pass
+  real traffic, 29/29 links parse with v2rayNG rules, every UA-tailored list checked).
+- Works on top of v1.5.0 Connection Profiles: `buildConfigs` keeps its version/enable/profile gates, and per-user selection is a
+  further filter, so config counts and previews reflect disabled profiles exactly.
+- Tests: 188 passing on the merged tree (new `selection.test.ts` 16, `mtproto-proxy.test.ts` 1). Migration 5 is idempotent
+  (ADD COLUMN guarded by `PRAGMA table_info`), so a rollback/re-run cannot fail on an existing column.
 
 ## [1.3.2] - 2026-12-09
 Security-hardening release: owner-only data files, updates that cannot install unauthenticated bytes.

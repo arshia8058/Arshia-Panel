@@ -19,6 +19,7 @@ import { availability, getProfile, PROFILES, validateCombo } from '../profiles/r
 import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XHTTP_MODES, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
 import { singboxOutbound } from '../adapters/singbox/format.js';
 import { schemaVersion } from '../db/database.js';
+import { SCHEME_VALUES, SECURITY_VALUES, TRANSPORT_VALUES, normalizeSelection, selectionOf } from '../services/catalog.js';
 import { httpGet } from '../utils/net.js';
 import { WS_CHECK_PATH } from '../services/gateway.js';
 
@@ -30,6 +31,10 @@ const userBody = z.object({
   expireAt: z.number().int().positive().nullable().optional(),
   startOnFirstUse: z.boolean().default(false),
   allowedProtocols: z.array(z.enum(ALL_PROTOCOLS)).min(1).default([...ALL_PROTOCOLS]),
+  // independent selection dimensions (never mixed with each other or with the Shadowsocks cipher)
+  allowedSchemes: z.array(z.enum(SCHEME_VALUES)).min(1).default([...SCHEME_VALUES]),
+  allowedSecurities: z.array(z.enum(SECURITY_VALUES)).min(1).default([...SECURITY_VALUES]),
+  allowedTransports: z.array(z.enum(TRANSPORT_VALUES)).min(1).default([...TRANSPORT_VALUES]),
   deviceLimit: z.number().int().min(0).max(1000).default(0),
   note: z.string().max(1000).default(''),
   resetPeriod: z.enum(RESET_PERIODS).default('none')
@@ -47,6 +52,9 @@ function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
   if (b.expireAt !== undefined) out.expireAt = b.expireAt;
   if (b.startOnFirstUse !== undefined) out.startOnFirstUse = b.startOnFirstUse;
   if (b.allowedProtocols !== undefined) out.allowedProtocols = b.allowedProtocols;
+  if (b.allowedSchemes !== undefined) out.allowedSchemes = b.allowedSchemes;
+  if (b.allowedSecurities !== undefined) out.allowedSecurities = b.allowedSecurities;
+  if (b.allowedTransports !== undefined) out.allowedTransports = b.allowedTransports;
   if (b.deviceLimit !== undefined) out.deviceLimit = b.deviceLimit;
   if (b.note !== undefined) out.note = b.note;
   if (b.resetPeriod !== undefined) out.resetPeriod = b.resetPeriod;
@@ -80,6 +88,28 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
   const { core, activity, db } = ctx;
   const users = core.users;
 
+  /**
+   * Config quota of an operator (PART 4). Usage is the sum of the *real* config counts of the users this
+   * admin created, so deleting a user frees exactly the capacity it consumed. Owners are never limited.
+   * The check and the write that follows it run in one synchronous block (SQLite driver is serialized),
+   * so two simultaneous requests cannot both slip under a limit that only fits one of them.
+   */
+  const quotaState = (adminId: number) => {
+    const a = ctx.auth.getAdmin(adminId);
+    return a ? { admin: a, limit: a.configLimit, used: a.configUsed } : null;
+  };
+  const assertQuota = (adminId: number, delta: number) => {
+    if (!delta || delta < 0) return;
+    const q = quotaState(adminId);
+    if (!q || q.admin.role === 'owner' || q.limit < 0) return;
+    if (q.used + delta > q.limit) {
+      throw new HttpError(
+        409,
+        `سهمیهٔ کانفیگ این اپراتور کافی نیست — سقف ${q.limit}، مصرف‌شده ${q.used}، این کاربر ${delta} کانفیگ می‌سازد (باقی‌مانده ${Math.max(0, q.limit - q.used)}) / config quota exceeded: limit ${q.limit}, used ${q.used}, requested ${delta}`
+      );
+    }
+  };
+
   app.register(async (s) => {
     s.addHook('preHandler', requireSession(ctx));
 
@@ -112,12 +142,58 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       return { ...r, items: r.items.map((u) => ({ ...u, online: core.online.has(u.id) })), page: q.page, pageSize: q.pageSize };
     });
 
+    // What the four selection sections can offer on THIS server right now (with real config counts).
+    s.get('/api/admin/config-catalog', { preHandler: perm('users.read') }, async () => core.catalogOptions());
+
+    // Preview of a Create-user form selection: the exact configs, their count, incompatible combinations, duplicates.
+    const selectionBody = z.object({
+      username: z.string().trim().max(32).default('preview'),
+      userId: z.number().int().positive().optional(),
+      protocols: z.array(z.enum(ALL_PROTOCOLS)).default([...ALL_PROTOCOLS]),
+      schemes: z.array(z.enum(SCHEME_VALUES)).default([...SCHEME_VALUES]),
+      securities: z.array(z.enum(SECURITY_VALUES)).default([...SECURITY_VALUES]),
+      transports: z.array(z.enum(TRANSPORT_VALUES)).default([...TRANSPORT_VALUES])
+    });
+    s.post('/api/admin/config-preview', { preHandler: perm('users.read') }, async (req) => {
+      const b = parseBody(selectionBody, req.body);
+      const sel = normalizeSelection(b);
+      const r = core.previewSelection(sel, { username: b.username, userId: b.userId });
+      const actorId = req.session!.admin.id;
+      const q = quotaState(actorId);
+      return {
+        ...r,
+        quota: q && q.admin.role !== 'owner' ? { limit: q.limit, used: q.used, remaining: q.limit < 0 ? -1 : Math.max(0, q.limit - q.used), fits: q.limit < 0 || q.used + r.count <= q.limit } : { limit: -1, used: q?.used ?? 0, remaining: -1, fits: true }
+      };
+    });
+
+    // Recompute stored config counts after a server/network change (owner; keeps quotas honest).
+    s.post('/api/admin/config-recount', { preHandler: perm('admins.manage') }, async (req) => {
+      let n = 0;
+      const rows = users.all();
+      const counts = new Map(rows.map((u) => [u.id, core.previewSelection(selectionOf(u), { username: u.username, userId: u.id }).count]));
+      db.transaction(() => {
+        for (const [id, c] of counts) {
+          db.prepare('UPDATE users SET config_count = ? WHERE id = ?').run(c, id);
+          n += c;
+        }
+      })();
+      users.changed();
+      activity.log('admin', actor(req), 'users.recount', `${rows.length} users`, { configs: n }, req.ip);
+      return { ok: true, users: rows.length, configs: n, admins: ctx.auth.listAdmins() };
+    });
+
     s.post('/api/admin/users', { preHandler: perm('users.write') }, async (req) => {
       const b = parseBody(userBody, req.body);
       if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
-      const u = users.create(toInput(b) as UserInput);
-      activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols }, req.ip);
-      return u;
+      const sel = normalizeSelection({ protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
+      const configCount = core.selectionCount(sel, { username: b.username });
+      if (configCount === 0) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند — انتخاب‌ها را اصلاح کنید / this selection produces no valid config');
+      const adminId = req.session!.admin.id;
+      // check + insert in one synchronous block: concurrent requests cannot both pass the same remaining slot
+      assertQuota(adminId, configCount);
+      const u = users.create({ ...toInput(b), createdBy: adminId, configCount } as UserInput);
+      activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports, configs: configCount }, req.ip);
+      return { ...u, configCount };
     });
 
     s.get('/api/admin/users/:id', { preHandler: perm('users.read') }, async (req) => {
@@ -136,8 +212,24 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         const ex = users.getByUsername(b.username);
         if (ex && ex.id !== id) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
       }
-      if (!users.get(id)) throw new HttpError(404, 'user not found');
-      const u = users.update(id, toInput(b));
+      const cur = users.get(id);
+      if (!cur) throw new HttpError(404, 'user not found');
+      const patch = toInput(b) as Partial<UserInput>;
+      const selectionChanged = b.allowedProtocols !== undefined || b.allowedSchemes !== undefined || b.allowedSecurities !== undefined || b.allowedTransports !== undefined;
+      if (selectionChanged) {
+        const merged = {
+          protocols: b.allowedProtocols ?? cur.allowedProtocols,
+          schemes: b.allowedSchemes ?? cur.allowedSchemes,
+          securities: b.allowedSecurities ?? cur.allowedSecurities,
+          transports: b.allowedTransports ?? cur.allowedTransports
+        };
+        const next = core.selectionCount(normalizeSelection(merged), { username: b.username ?? cur.username, userId: id });
+        if (next === 0) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند / this selection produces no valid config');
+        // the creator's quota absorbs only the difference; deleting/freeing configs returns capacity
+        if (cur.createdBy != null) assertQuota(cur.createdBy, next - cur.configCount);
+        patch.configCount = next;
+      }
+      const u = users.update(id, patch);
       activity.log('admin', actor(req), 'users.update', u.username, b, req.ip);
       return u;
     });
@@ -206,6 +298,20 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       );
       let done = 0;
       const names: string[] = [];
+      // set-protocols changes how many configs each user generates: check every creator's quota delta first
+      const planned = new Map<number, number>();
+      if (b.action === 'set-protocols') {
+        if (!b.protocols) throw new HttpError(400, 'protocols required');
+        const deltas = new Map<number, number>();
+        for (const id of b.ids) {
+          const u = users.get(id);
+          if (!u) continue;
+          const next = core.selectionCount(normalizeSelection({ protocols: b.protocols, schemes: u.allowedSchemes, securities: u.allowedSecurities, transports: u.allowedTransports }), { username: u.username, userId: id });
+          planned.set(id, next);
+          if (u.createdBy != null) deltas.set(u.createdBy, (deltas.get(u.createdBy) ?? 0) + next - u.configCount);
+        }
+        for (const [creator, delta] of deltas) assertQuota(creator, delta);
+      }
       db.transaction(() => {
         for (const id of b.ids) {
           const u = users.get(id);
@@ -221,7 +327,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           } else if (b.action === 'reset-traffic') db.prepare('UPDATE users SET used_up = 0, used_down = 0, last_reset_at = ? WHERE id = ?').run(Date.now(), id);
           else if (b.action === 'set-protocols') {
             if (!b.protocols) throw new HttpError(400, 'protocols required');
-            db.prepare('UPDATE users SET allowed_protocols = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(b.protocols), Date.now(), id);
+            db.prepare('UPDATE users SET allowed_protocols = ?, config_count = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(b.protocols), planned.get(id) ?? u.configCount, Date.now(), id);
           }
           done++;
         }
@@ -438,6 +544,20 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const { key } = parseBody(z.object({ key: z.string().max(80) }), req.body);
       if (key === 'all') return { results: await core.runAllTests(actor(req)) };
       return { result: await core.runTest(key, actor(req)) };
+    });
+
+    // PART 6 — per-config health (every generated config, last real test, explicit status)
+    s.get('/api/admin/config-health', { preHandler: perm('dashboard.read') }, async () => {
+      const items = core.configHealth();
+      const summary: Record<string, number> = {};
+      for (const r of items) summary[r.status] = (summary[r.status] ?? 0) + 1;
+      return { items, summary, xray: core.xray.state, mtproto: core.mtproto.health().running };
+    });
+    s.post('/api/admin/config-health/test', { preHandler: perm('protocols.manage') }, async (req) => {
+      const b = parseBody(z.object({ tag: z.string().max(80).optional() }), req.body);
+      if (b.tag) await core.runTest(b.tag, actor(req));
+      else await core.runAllTests(actor(req));
+      return { ok: true, items: core.configHealth() };
     });
 
     s.post('/api/admin/xray/restart', { preHandler: perm('protocols.manage') }, async (req) => {
@@ -695,27 +815,43 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     // ------------------------------------------------------------ admins (RBAC)
     s.get('/api/admin/admins', { preHandler: perm('admins.manage') }, async () => ({ items: ctx.auth.listAdmins(), roles: ROLES }));
     s.post('/api/admin/admins', { preHandler: perm('admins.manage') }, async (req) => {
-      const b = parseBody(z.object({ username: z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._@-]+$/), password: z.string().min(1).max(256), role: z.enum(ROLES) }), req.body);
+      const b = parseBody(
+        z.object({
+          username: z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._@-]+$/),
+          password: z.string().min(1).max(256),
+          role: z.enum(ROLES),
+          // -1 = unlimited; an explicit number is required for operators (the owner decides, PART 4)
+          configLimit: z.number().int().min(-1).max(1_000_000).optional()
+        }),
+        req.body
+      );
       if (ctx.auth.listAdmins().some((a) => a.username.toLowerCase() === b.username.toLowerCase())) throw new HttpError(409, 'admin already exists');
+      // an operator is always created with an explicit cap (-1 = unlimited, chosen by the owner); other roles default to -1
+      const needsLimit = b.role === 'operator';
+      if (needsLimit && b.configLimit === undefined) throw new HttpError(400, 'configLimit is required for an operator (-1 = unlimited)');
+      const limit = b.configLimit ?? -1;
       const { passwordProblems } = await import('../security/password.js');
       const prob = passwordProblems(b.password);
       if (prob) throw new HttpError(400, prob);
-      const a = await ctx.auth.createAdmin(b.username, b.password, b.role);
-      activity.log('admin', actor(req), 'admins.create', a.username, { role: b.role }, req.ip);
+      const a = await ctx.auth.createAdmin(b.username, b.password, b.role, limit as number);
+      activity.log('admin', actor(req), 'admins.create', a.username, { role: b.role, configLimit: limit }, req.ip);
       return a;
     });
     s.put('/api/admin/admins/:id', { preHandler: perm('admins.manage') }, async (req) => {
       const id = idParam(req);
       const a = ctx.auth.getAdmin(id);
       if (!a) throw new HttpError(404, 'not found');
-      const b = parseBody(z.object({ role: z.enum(ROLES).optional(), disabled: z.boolean().optional(), password: z.string().min(1).max(256).optional() }), req.body);
+      const b = parseBody(z.object({ role: z.enum(ROLES).optional(), disabled: z.boolean().optional(), password: z.string().min(1).max(256).optional(), configLimit: z.number().int().min(-1).max(1_000_000).optional() }), req.body);
       if (a.role === 'owner' && ((b.role && b.role !== 'owner') || b.disabled) && ctx.auth.ownerCount() <= 1) throw new HttpError(400, 'cannot demote or disable the last owner');
+      // only the owner reaches this route (admins.manage); an operator can never raise its own cap
+      if (b.configLimit !== undefined && (b.role ?? a.role) === 'owner') throw new HttpError(400, 'an owner is never limited');
+      if (b.configLimit !== undefined && b.configLimit >= 0 && b.configLimit < a.configUsed) throw new HttpError(400, `limit below current usage (${a.configUsed})`);
       ctx.auth.updateAdmin(id, b);
       if (b.password) {
         const err = await ctx.auth.setPassword(id, b.password);
         if (err) throw new HttpError(400, err);
       }
-      activity.log('admin', actor(req), 'admins.update', a.username, { role: b.role, disabled: b.disabled, passwordReset: !!b.password }, req.ip);
+      activity.log('admin', actor(req), 'admins.update', a.username, { role: b.role, disabled: b.disabled, passwordReset: !!b.password, configLimit: b.configLimit }, req.ip);
       return ctx.auth.getAdmin(id);
     });
     s.delete('/api/admin/admins/:id', { preHandler: perm('admins.manage') }, async (req) => {

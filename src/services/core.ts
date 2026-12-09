@@ -26,6 +26,7 @@ import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
 import type { Gateway } from './gateway.js';
 import { BENCH_LIMITS, DEFAULT_BENCH_TARGET, benchThroughSocks, qualityScore } from './benchmark.js';
+import { ALL_SELECTION, SECURITY_VALUES, SCHEME_VALUES, SELECTABLE_PROTOCOLS, TRANSPORT_VALUES, entryProfile, incompatibilityReason, matchesSelection, selectionOf, type ConfigSelection, type Scheme, type Security, type Transport } from './catalog.js';
 
 /** Host name from a value that may carry a scheme, port or path ('https://a.b:443/x' → 'a.b'). */
 export function hostOnly(v: string | undefined | null): string {
@@ -36,6 +37,12 @@ export function hostOnly(v: string | undefined | null): string {
   } catch {
     return '';
   }
+}
+
+/** One row of the per-config health table (PART 6). */
+export interface ConfigHealthRow {
+  tag: string; protocol: string; transport: string; variant: string; security: string; scheme: 'http' | 'https';
+  remark: string; status: string; ok: boolean | null; error: string | null; ms: number | null; testedAt: number | null;
 }
 
 export interface ServerRow {
@@ -524,6 +531,18 @@ export class PanelCore {
   configsFor(userId: number, opts: { protocol?: string; limit?: number } = {}): ConfigEntry[] {
     const u = this.users.adapterUser(userId);
     if (!u) return [];
+    const row = this.users.get(userId);
+    const out = this.buildEntries(u, userId);
+    const sel = row ? selectionOf(row) : ALL_SELECTION;
+    let list = out.filter((e) => matchesSelection(e, sel));
+    if (opts.protocol) list = list.filter((e) => e.protocol === opts.protocol);
+    if (this.settings.network.smartOrder) list = this.smartSort(list);
+    if (opts.limit && opts.limit > 0) list = list.slice(0, opts.limit);
+    return list;
+  }
+
+  /** Unfiltered configs of an adapter user (servers × inbounds × client variants + custom configurations of `userId`). */
+  buildEntries(u: AdapterUser, userId?: number): ConfigEntry[] {
     const out: ConfigEntry[] = [];
     // the HTTPS name first: it is what most clients in filtered networks can reach
     const servers = this.listServers().filter((s) => s.enabled).sort((a, b) => (a.kind === 'https' ? 0 : 1) - (b.kind === 'https' ? 0 : 1) || a.id - b.id);
@@ -537,7 +556,7 @@ export class PanelCore {
     }
     // custom configurations (Configurations page)
     const inbounds = new Map(this.listInbounds().map((i) => [i.id, i]));
-    for (const c of this.db.prepare('SELECT * FROM configurations WHERE user_id = ? AND enabled = 1 ORDER BY id').all(userId) as any[]) {
+    for (const c of (userId != null ? (this.db.prepare('SELECT * FROM configurations WHERE user_id = ? AND enabled = 1 ORDER BY id').all(userId) as any[]) : [])) {
       const ib = inbounds.get(c.inbound_id);
       if (!ib || !ib.enabled || !u.allowedProtocols.includes(ib.protocol)) continue;
       const srv = c.server_id ? this.getServer(c.server_id) : servers.find((s) => s.kind === 'auto') ?? null;
@@ -555,10 +574,146 @@ export class PanelCore {
       };
       out.push(entryFromParams(paramsFor(u, ib, ep, `${c.name}`), ib.tag, ep));
     }
-    let list = opts.protocol ? out.filter((e) => e.protocol === opts.protocol) : out;
-    if (this.settings.network.smartOrder) list = this.smartSort(list);
-    if (opts.limit && opts.limit > 0) list = list.slice(0, opts.limit);
-    return list;
+    // one link per config: never hand a client the same config twice (duplicate inbounds / servers with one address)
+    const seen = new Set<string>();
+    return out.filter((e) => {
+      const k = `${e.protocol}|${e.link}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+
+  /** A synthetic adapter user for previews (no database row, throwaway credentials). */
+  private previewUser(username: string, protocols: string[]): AdapterUser {
+    return {
+      id: 0,
+      username,
+      creds: { uuid: '00000000-0000-4000-8000-000000000000', password: 'preview-password', mtSecret: '00'.repeat(16) },
+      allowedProtocols: protocols,
+      canConnect: true
+    };
+  }
+
+  /**
+   * Everything the four selection sections can offer right now, with the number of real configs behind each
+   * value — measured from the running server's inbounds/servers, never from a fixed list.
+   */
+  catalogOptions(): {
+    protocols: Array<{ value: string; label: string; configs: number; available: boolean }>;
+    schemes: Array<{ value: Scheme; label: string; configs: number; available: boolean }>;
+    securities: Array<{ value: Security; label: string; configs: number; available: boolean }>;
+    transports: Array<{ value: Transport; label: string; configs: number; available: boolean }>;
+    total: number;
+    httpsName: string | null;
+    combos: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>;
+    warnings: string[];
+  } {
+    const entries = this.buildEntries(this.previewUser('preview', [...SELECTABLE_PROTOCOLS]));
+    const by = <T extends string>(values: readonly T[], pick: (e: ConfigEntry) => string) => {
+      const counts = new Map<string, number>();
+      for (const e of entries) counts.set(pick(e), (counts.get(pick(e)) ?? 0) + 1);
+      return values.map((value) => ({ value, label: value, configs: counts.get(value) ?? 0, available: (counts.get(value) ?? 0) > 0 }));
+    };
+    const combos = new Map<string, { protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>();
+    for (const e of entries) {
+      const pr = entryProfile(e);
+      const k = `${pr.protocol}|${pr.scheme}|${pr.security}|${pr.transport}`;
+      const c = combos.get(k) ?? { ...pr, configs: 0 };
+      c.configs++;
+      combos.set(k, c);
+    }
+    const warnings: string[] = [];
+    const h = this.httpsName();
+    if (!h) warnings.push('No HTTPS name is configured (Settings → Network): https configs cannot be produced yet.');
+    if (!this.protocolEnabled('xray')) warnings.push('Xray is not running: no Xray config can be produced right now.');
+    if (!this.mtproto.health().running) warnings.push('MTProto is not running: no tg:// config can be produced right now.');
+    return {
+      protocols: by(SELECTABLE_PROTOCOLS, (e) => e.protocol),
+      schemes: by(SCHEME_VALUES, (e) => (e.endpoint.tls ? 'https' : 'http')) as any,
+      securities: by(SECURITY_VALUES, (e) => entryProfile(e).security) as any,
+      transports: by(TRANSPORT_VALUES, (e) => entryProfile(e).transport) as any,
+      total: entries.length,
+      httpsName: h?.name ?? null,
+      combos: [...combos.values()].sort((a, b) => b.configs - a.configs || a.protocol.localeCompare(b.protocol)),
+      warnings
+    };
+  }
+
+  /**
+   * Preview for the Create-user form: exactly the configs the selection would generate, the count, the
+   * incompatible combinations (with a reason) and duplicate links (must stay empty).
+   */
+  previewSelection(sel: ConfigSelection, opts: { username?: string; userId?: number } = {}): {
+    count: number;
+    items: Array<{ protocol: string; variant: string | null; scheme: Scheme; security: Security; transport: Transport; remark: string; endpoint: string; link: string }>;
+    byProtocol: Record<string, number>;
+    byScheme: Record<string, number>;
+    bySecurity: Record<string, number>;
+    byTransport: Record<string, number>;
+    combos: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>;
+    incompatible: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; reason: string }>;
+    duplicates: number;
+    warnings: string[];
+  } {
+    const username = opts.username?.trim() || 'preview';
+    const u = this.previewUser(username, sel.protocols.length ? sel.protocols : [...SELECTABLE_PROTOCOLS]);
+    const all = this.buildEntries(u, opts.userId);
+    const entries = all.filter((e) => matchesSelection(e, sel));
+    const count = (arr: ConfigEntry[], f: (e: ConfigEntry) => string) => {
+      const m: Record<string, number> = {};
+      for (const e of arr) m[f(e)] = (m[f(e)] ?? 0) + 1;
+      return m;
+    };
+    const combos = new Map<string, { protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>();
+    for (const e of entries) {
+      const pr = entryProfile(e);
+      const k = `${pr.protocol}|${pr.scheme}|${pr.security}|${pr.transport}`;
+      const c = combos.get(k) ?? { ...pr, configs: 0 };
+      c.configs++;
+      combos.set(k, c);
+    }
+    // request every selected combination that produced nothing — it is a real incompatibility, not an empty selection
+    const incompatible: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; reason: string }> = [];
+    if (sel.protocols.length && sel.schemes.length && sel.securities.length && sel.transports.length) {
+      for (const protocol of sel.protocols)
+        for (const scheme of sel.schemes)
+          for (const security of sel.securities)
+            for (const transport of sel.transports) {
+              if (combos.has(`${protocol}|${scheme}|${security}|${transport}`)) continue;
+              const reason = incompatibilityReason(protocol, scheme, security, transport);
+              if (reason) incompatible.push({ protocol, scheme, security, transport, reason });
+            }
+    }
+    const links = new Set<string>();
+    let duplicates = 0;
+    for (const e of entries) {
+      if (links.has(e.link)) duplicates++;
+      links.add(e.link);
+    }
+    const warnings: string[] = [];
+    if (!this.httpsName() && sel.schemes.includes('https')) warnings.push('HTTPS was selected but no HTTPS name is configured (Settings → Network); those combinations are skipped.');
+    if (!this.protocolEnabled('xray') && sel.protocols.some((p) => p !== 'mtproto')) warnings.push('Xray is not running; Xray configs cannot be produced right now.');
+    return {
+      count: entries.length,
+      items: entries.slice(0, 200).map((e) => {
+        const pr = entryProfile(e);
+        return { protocol: e.protocol, variant: e.variant ?? null, scheme: pr.scheme, security: pr.security, transport: pr.transport, remark: e.remark, endpoint: `${e.endpoint.tls ? 'https' : 'http'}://${e.endpoint.address}:${e.endpoint.port}`, link: e.link };
+      }),
+      byProtocol: count(entries, (e) => e.protocol),
+      byScheme: count(entries, (e) => entryProfile(e).scheme),
+      bySecurity: count(entries, (e) => entryProfile(e).security),
+      byTransport: count(entries, (e) => entryProfile(e).transport),
+      combos: [...combos.values()].sort((a, b) => a.protocol.localeCompare(b.protocol) || a.transport.localeCompare(b.transport)),
+      incompatible,
+      duplicates,
+      warnings
+    };
+  }
+
+  /** Number of configs these selections would generate for a new user (quota check without building links twice). */
+  selectionCount(sel: ConfigSelection, opts: { username?: string; userId?: number } = {}): number {
+    return this.previewSelection(sel, opts).count;
   }
 
   async checkServer(s: ServerRow): Promise<{ status: string; error: string | null; ms: number | null }> {
@@ -616,10 +771,15 @@ export class PanelCore {
     if (!ib.enabled) return { ok: false, at, error: 'inbound disabled' };
     if (this.xray.state !== 'running' || !this.xray.binary) return { ok: false, at, error: `xray is ${this.xray.state}` };
     // every client variant (gRPC gun/multi, each XHTTP mode) is tested; the inbound passes only if all pass
-    const rs = await Promise.all(clientVariants(ib, !!ep.httpOnly).map((v) => this.testVariant(ib, v, ep)));
+    const variants = clientVariants(ib, !!ep.httpOnly);
+    const rs = await Promise.all(variants.map((v) => this.testVariant(ib, v, ep)));
+    variants.forEach((v, i) => this.variantResults.set(`${tag}|${v.mode || v.label}`, rs[i]));
     const bad = rs.find((r) => !r.ok);
     return { ok: !bad, at, ms: Math.max(...rs.map((r) => r.ms ?? 0)), error: bad ? bad.error : null, detail: rs.map((r) => r.detail || r.error).join(' · ') };
   }
+
+  /** Per-client-variant results of the last real test (key `${inboundTag}|${variant}`). */
+  private variantResults = new Map<string, TestResult & { detail?: string }>();
 
   private async testVariant(ib: InboundRow, v: Variant, ep: Endpoint): Promise<TestResult & { detail?: string }> {
     const at = Date.now();
@@ -655,6 +815,65 @@ export class PanelCore {
       proc.kill('SIGKILL');
       fs.rmSync(file, { force: true });
     }
+  }
+
+  /**
+   * PART 6 — per-config health: every config a client would receive (inbound × client variant on the direct
+   * address), its link validated by parsing it back, and the result of the last REAL connection test.
+   * Statuses: working · timeout · unavailable · invalid_configuration · authentication_failed · server_error · not_tested.
+   */
+  configHealth(): ConfigHealthRow[] {
+    const ep = this.loopbackEndpoint();
+    const out: ConfigHealthRow[] = [];
+    const classify = (r: TestResult | undefined): { status: string; ok: boolean | null } => {
+      if (!r) return { status: 'not_tested', ok: null };
+      if (r.ok) return { status: 'working', ok: true };
+      const e = (r.error || '').toLowerCase();
+      if (/timeout|timed out|did not start/.test(e)) return { status: 'timeout', ok: false };
+      if (/auth|rejected|invalid user|not found/.test(e)) return { status: 'authentication_failed', ok: false };
+      if (/invalid|parse|unsupported/.test(e)) return { status: 'invalid_configuration', ok: false };
+      if (/closed|refused|unreachable|unavailable|econn/.test(e)) return { status: 'unavailable', ok: false };
+      return { status: 'server_error', ok: false };
+    };
+    for (const ib of this.listInbounds()) {
+      for (const v of clientVariants(ib)) {
+        const p = this.xray.paramsForProbe(ib, ep, v);
+        const link = shareLink(p);
+        const remark = this.remark('probe', ib.protocol, v.label, ep.name);
+        const r = this.variantResults.get(`${ib.tag}|${v.mode || v.label}`);
+        let status: string;
+        let ok: boolean | null;
+        let error: string | null = r?.error ?? null;
+        if (!this.protocolEnabled('xray') || this.xray.state !== 'running') {
+          status = 'unavailable';
+          ok = false;
+          error = `xray is ${this.xray.state}`;
+        } else if (!ib.enabled) {
+          status = 'unavailable';
+          ok = false;
+          error = 'inbound disabled';
+        } else {
+          // the generated link must describe exactly this inbound (catches a serializer/inbound drift)
+          try {
+            const back = parseShareLink(link);
+            const bad = back.protocol !== ib.protocol || back.transport !== ib.transport || (ib.transport === 'grpc' ? back.mode !== (v.mode || 'gun') : false) || (back.security === 'reality') !== (ib.settings.security === 'reality');
+            if (bad) {
+              status = 'invalid_configuration';
+              ok = false;
+              error = `link/inbound mismatch: ${back.protocol}/${back.transport}/${back.mode ?? ''} vs ${ib.protocol}/${ib.transport}/${v.mode ?? ''}`;
+            } else {
+              ({ status, ok } = classify(r));
+            }
+          } catch (e) {
+            status = 'invalid_configuration';
+            ok = false;
+            error = (e as Error).message;
+          }
+        }
+        out.push({ tag: ib.tag, protocol: ib.protocol, transport: ib.transport, variant: v.label, security: ib.settings.security === 'reality' ? 'reality' : 'none', scheme: 'http', remark, status, ok, error, ms: r?.ms ?? null, testedAt: r?.at ?? null });
+      }
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- benchmark + Smart Connection
@@ -906,30 +1125,25 @@ export class PanelCore {
 
   /** Number of generated configs for these users, computed without building links (was N × configsFor). */
   configCount(users: UserRow[]): number {
-    const servers = this.listServers().filter((s) => s.enabled && this.endpointFor(s));
-    const inbounds = this.protocolEnabled('xray') ? this.listInbounds().filter((i) => i.enabled && (i.settings.security !== 'reality' || i.settings.realityPublicKey)) : [];
-    const count = (edge: boolean) => {
-      const m = new Map<string, number>();
-      for (const ib of inbounds) if (!edge || edgeCapable(ib, this.settings.network.xhttpOnEdge)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib, edge).filter((v) => {
-          const pr = profileFor(ib, v, { httpOnly: edge });
-          const ver = this.xray.binary?.version;
-          return !pr || ((!ver || availability(pr, ver).active) && this.profileEnabled(pr.id));
-        }).length);
-      return m;
-    };
-    const perProtoDirect = count(false);
-    const perProtoEdge = count(true);
-    const mt = this.mtproto.health().running;
+    if (!users.length) return 0;
+    // count the real entries once (buildConfigs already applies the profile/version/enable gates),
+    // keyed by the four selection dimensions, then sum per user selection
+    const perCombo = new Map<string, number>();
+    for (const e of this.buildEntries(this.previewUser('count', [...SELECTABLE_PROTOCOLS]))) {
+      const pr = entryProfile(e);
+      const k = `${pr.protocol}|${pr.scheme}|${pr.security}|${pr.transport}`;
+      perCombo.set(k, (perCombo.get(k) ?? 0) + 1);
+    }
     const custom = new Map((this.db.prepare('SELECT c.user_id u, COUNT(*) n FROM configurations c JOIN inbounds i ON i.id = c.inbound_id WHERE c.enabled = 1 AND i.enabled = 1 GROUP BY c.user_id').all() as Array<{ u: number; n: number }>).map((r) => [r.u, r.n]));
     let n = 0;
     for (const u of users) {
       if (u.effectiveStatus !== 'active' && u.effectiveStatus !== 'on_hold') continue;
-      for (const s of servers) {
-        const ep = this.endpointFor(s)!;
-        const ok = (p: string) => u.allowedProtocols.includes(p) && (!s.protocols.length || s.protocols.includes(p));
-        for (const [p, c] of ep.httpOnly ? perProtoEdge : perProtoDirect) if (ok(p)) n += c;
-        if (mt && !ep.tls && ok('mtproto')) n += 1;
-      }
+      const sel = selectionOf(u);
+      const allow = (k: string) => {
+        const [p, s, sec, tr] = k.split('|');
+        return sel.protocols.includes(p) && sel.schemes.includes(s as Scheme) && sel.securities.includes(sec as Security) && sel.transports.includes(tr as Transport);
+      };
+      for (const [k, c] of perCombo) if (allow(k)) n += c;
       n += custom.get(u.id) ?? 0;
     }
     return n;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useApi, useDebounced } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
@@ -89,7 +89,7 @@ export function UsersPage({ can }: { can: Can }) {
                     <td className="p-3" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={sel.has(u.id)} onChange={(e) => { const s = new Set(sel); e.target.checked ? s.add(u.id) : s.delete(u.id); setSel(s); }} /></td>
                     <td className="p-3">
                       <div className="ltr flex items-center gap-2 font-medium">{u.online && <span className="h-2 w-2 rounded-full bg-accent shadow shadow-accent" title="online" />}{u.username}</div>
-                      <div className="ltr text-[11px] text-muted">{u.allowedProtocols.join(' · ')}</div>
+                      <div className="ltr text-[11px] text-muted">{u.allowedProtocols.join(' · ')}{u.configCount > 0 ? ` · ${u.configCount} cfg` : ''}</div>
                     </td>
                     <td className="p-3"><UserStatus s={u.effectiveStatus} /></td>
                     <td className="p-3">
@@ -112,32 +112,147 @@ export function UsersPage({ can }: { can: Can }) {
   );
 }
 
+function Chip({ active, label, count, onClick, disabled }: { active: boolean; label: string; count?: number; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${active ? 'border-accent/70 bg-accent/10 text-accent' : 'border-line text-muted hover:bg-panel2'} ${disabled ? 'cursor-not-allowed opacity-40' : ''}`}
+    >
+      <span className={`flex h-3.5 w-3.5 items-center justify-center rounded border text-[9px] ${active ? 'border-accent bg-accent text-black' : 'border-line'}`}>{active ? '✓' : ''}</span>
+      <span className="ltr">{label}</span>
+      {count !== undefined && <span className="opacity-50">{fa(count)}</span>}
+    </button>
+  );
+}
+
+/** One independent selection section (Protocol / Domain scheme / Security / Transport) with its own "All". */
+function SelectSection({ title, hint, options, selected, onChange, allLabel }: { title: string; hint?: string; options: Array<{ value: string; label: string; configs: number; available: boolean }>; selected: string[]; onChange: (v: string[]) => void; allLabel: string }) {
+  const available = options.filter((o) => o.available).map((o) => o.value);
+  const allOn = available.length > 0 && available.every((v) => selected.includes(v));
+  return (
+    <div className="rounded-xl border border-line/70 bg-panel2/30 p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-sm font-medium">{title}</div>
+          {hint && <div className="text-[11px] text-muted">{hint}</div>}
+        </div>
+        <Chip
+          active={allOn}
+          label={allLabel}
+          onClick={() => onChange(allOn ? [] : available)}
+          disabled={!available.length}
+        />
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map((o) => (
+          <Chip
+            key={o.value}
+            active={selected.includes(o.value)}
+            label={o.label}
+            count={o.configs}
+            disabled={!o.available}
+            onClick={() => onChange(selected.includes(o.value) ? selected.filter((x) => x !== o.value) : [...selected, o.value])}
+          />
+        ))}
+      </div>
+      {!selected.length && <div className="mt-2 text-[11px] text-warn">{L('حداقل یک گزینه انتخاب کنید', 'Select at least one option')}</div>}
+    </div>
+  );
+}
+
 function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; onSaved: () => void }) {
   const isNew = !user.id;
+  const cat = useApi<any>('/api/admin/config-catalog');
   const [f, setF] = useState(() => ({
     username: user.username ?? '',
     quotaGb: user.quotaBytes ? +(user.quotaBytes / GB).toFixed(2) : 0,
     days: user.durationDays ?? 30,
     expireAt: user.expireAt ? new Date(user.expireAt).toISOString().slice(0, 10) : '',
     startOnFirstUse: user.startOnFirstUse ?? false,
-    allowedProtocols: user.allowedProtocols ?? PROTOS,
+    allowedProtocols: user.allowedProtocols ?? [],
+    allowedSchemes: user.allowedSchemes ?? [],
+    allowedSecurities: user.allowedSecurities ?? [],
+    allowedTransports: user.allowedTransports ?? [],
     deviceLimit: user.deviceLimit ?? 0,
     note: user.note ?? '',
     resetPeriod: user.resetPeriod ?? 'none'
   }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [preview, setPreview] = useState<any>(null);
+  const [pvBusy, setPvBusy] = useState(false);
   const toast = useToast();
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
+
+  // an empty stored list means "all" (users created before this feature): show it as every available option
+  useEffect(() => {
+    if (!cat.data) return;
+    const all = (key: string) => (cat.data[key] as any[]).filter((o) => o.available).map((o) => o.value);
+    setF((x) => ({
+      ...x,
+      allowedProtocols: x.allowedProtocols.length ? x.allowedProtocols : all('protocols'),
+      allowedSchemes: x.allowedSchemes.length ? x.allowedSchemes : all('schemes'),
+      allowedSecurities: x.allowedSecurities.length ? x.allowedSecurities : all('securities'),
+      allowedTransports: x.allowedTransports.length ? x.allowedTransports : all('transports')
+    }));
+  }, [cat.data]);
+
+  const selectionKey = JSON.stringify([f.allowedProtocols, f.allowedSchemes, f.allowedSecurities, f.allowedTransports]);
+  useEffect(() => {
+    let alive = true;
+    const t = setTimeout(async () => {
+      setPvBusy(true);
+      try {
+        const r = await post('/api/admin/config-preview', {
+          username: f.username || 'preview',
+          ...(isNew ? {} : { userId: user.id }),
+          protocols: f.allowedProtocols,
+          schemes: f.allowedSchemes,
+          securities: f.allowedSecurities,
+          transports: f.allowedTransports
+        });
+        if (alive) setPreview(r);
+      } catch (e) {
+        if (alive) setPreview({ count: 0, error: (e as Error).message, items: [], incompatible: [], warnings: [], byProtocol: {}, byScheme: {}, bySecurity: {}, byTransport: {}, combos: [], duplicates: 0 });
+      } finally {
+        if (alive) setPvBusy(false);
+      }
+    }, 350);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionKey, f.username]);
+
+  const sectionsEmpty = [f.allowedProtocols, f.allowedSchemes, f.allowedSecurities, f.allowedTransports].some((a) => !a.length);
+  const quotaBad = preview?.quota && preview.quota.limit >= 0 && !preview.quota.fits;
+  const blocked = sectionsEmpty || !preview || pvBusy || preview.count === 0 || preview.duplicates > 0 || quotaBad;
+
   const save = async () => {
+    if (blocked) return;
     setBusy(true);
     setErr(null);
     try {
-      const body: any = { username: f.username, quotaGb: f.quotaGb || 0, allowedProtocols: f.allowedProtocols, deviceLimit: f.deviceLimit || 0, note: f.note, resetPeriod: f.resetPeriod, startOnFirstUse: f.startOnFirstUse, days: f.days || 0 };
+      const body: any = {
+        username: f.username,
+        quotaGb: f.quotaGb || 0,
+        allowedProtocols: f.allowedProtocols,
+        allowedSchemes: f.allowedSchemes,
+        allowedSecurities: f.allowedSecurities,
+        allowedTransports: f.allowedTransports,
+        deviceLimit: f.deviceLimit || 0,
+        note: f.note,
+        resetPeriod: f.resetPeriod,
+        startOnFirstUse: f.startOnFirstUse,
+        days: f.days || 0
+      };
       if (!isNew) body.expireAt = f.expireAt ? new Date(f.expireAt + 'T23:59:59').getTime() : null;
       if (isNew) await post('/api/admin/users', body);
       else await put(`/api/admin/users/${user.id}`, body);
-      toast(L('ذخیره شد', 'Saved'));
+      toast(L(`ذخیره شد — ${fa(preview.count)} کانفیگ`, `Saved — ${preview.count} configs`));
       onSaved();
     } catch (e) {
       setErr((e as Error).message);
@@ -145,34 +260,93 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
       setBusy(false);
     }
   };
+
+  const reasons = new Map<string, number>();
+  for (const x of preview?.incompatible ?? []) reasons.set(x.reason, (reasons.get(x.reason) ?? 0) + 1);
+
   return (
-    <Modal open onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} onClick={save}>{L('ذخیره', 'Save')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={L('نام کاربر', 'Username')}><Input className="ltr" value={f.username} onChange={(e) => set('username', e.target.value)} /></Field>
-        <Field label={L('حجم (GiB، ۰ = نامحدود)', 'Quota (GiB, 0 = unlimited)')}><NumberInput value={f.quotaGb} onChange={(v) => set('quotaGb', v ?? 0)} min={0} step={0.5} /></Field>
-        {isNew || f.startOnFirstUse ? (
-          <Field label={L('مدت (روز، ۰ = نامحدود)', 'Duration (days, 0 = unlimited)')}><NumberInput value={f.days} onChange={(v) => set('days', v ?? 0)} min={0} /></Field>
-        ) : (
-          <Field label={L('تاریخ انقضا (خالی = نامحدود)', 'Expiry date (empty = never)')}><Input type="date" className="ltr" value={f.expireAt} onChange={(e) => set('expireAt', e.target.value)} /></Field>
-        )}
-        <Field label={L('بازنشانی دوره‌ای حجم', 'Periodic quota reset')}>
-          <Select value={f.resetPeriod} onChange={(e) => set('resetPeriod', e.target.value)}>{RESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
-        </Field>
-        <Field label={L('محدودیت دستگاه (۰ = بدون محدودیت)', 'Device limit (0 = none)')} hint={L('برای MTProto اعمال می‌شود؛ برای Xray فقط پایش می‌شود.', 'Enforced for MTProto; monitored only for Xray.')}><NumberInput value={f.deviceLimit} onChange={(v) => set('deviceLimit', v ?? 0)} min={0} /></Field>
-        <div className="flex items-end pb-2"><Toggle checked={f.startOnFirstUse} onChange={(v) => set('startOnFirstUse', v)} label={L('شروع اعتبار از اولین اتصال', 'Start validity on first connection')} /></div>
-        <Field label={L('پروتکل‌های مجاز', 'Allowed protocols')} className="sm:col-span-2">
-          <div className="flex flex-wrap gap-2">
-            {PROTOS.map((p) => (
-              <label key={p} className="ltr flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs">
-                <input type="checkbox" checked={f.allowedProtocols.includes(p)} onChange={(e) => set('allowedProtocols', e.target.checked ? [...f.allowedProtocols, p] : f.allowedProtocols.filter((x: string) => x !== p))} />
-                {p}
-              </label>
-            ))}
+    <Modal open wide onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} disabled={blocked} onClick={save}>{L('ساخت کاربر', 'Create user')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
+      <div className="space-y-4">
+        {/* 1. user information */}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label={L('نام کاربر', 'Username')}><Input className="ltr" value={f.username} onChange={(e) => set('username', e.target.value)} /></Field>
+          <Field label={L('حجم (GiB، ۰ = نامحدود)', 'Quota (GiB, 0 = unlimited)')}><NumberInput value={f.quotaGb} onChange={(v) => set('quotaGb', v ?? 0)} min={0} step={0.5} /></Field>
+          {isNew || f.startOnFirstUse ? (
+            <Field label={L('مدت (روز، ۰ = نامحدود)', 'Duration (days, 0 = unlimited)')}><NumberInput value={f.days} onChange={(v) => set('days', v ?? 0)} min={0} /></Field>
+          ) : (
+            <Field label={L('تاریخ انقضا (خالی = نامحدود)', 'Expiry date (empty = never)')}><Input type="date" className="ltr" value={f.expireAt} onChange={(e) => set('expireAt', e.target.value)} /></Field>
+          )}
+          <Field label={L('بازنشانی دوره‌ای حجم', 'Periodic quota reset')}>
+            <Select value={f.resetPeriod} onChange={(e) => set('resetPeriod', e.target.value)}>{RESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+          </Field>
+          <Field label={L('محدودیت دستگاه (۰ = بدون محدودیت)', 'Device limit (0 = none)')} hint={L('برای MTProto اعمال می‌شود؛ برای Xray فقط پایش می‌شود.', 'Enforced for MTProto; monitored only for Xray.')}><NumberInput value={f.deviceLimit} onChange={(v) => set('deviceLimit', v ?? 0)} min={0} /></Field>
+          <div className="flex items-end pb-2"><Toggle checked={f.startOnFirstUse} onChange={(v) => set('startOnFirstUse', v)} label={L('شروع اعتبار از اولین اتصال', 'Start validity on first connection')} /></div>
+          <Field label={L('یادداشت', 'Note')} className="sm:col-span-2"><Textarea rows={2} value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+        </div>
+
+        {/* 2–5. independent selection sections */}
+        {!cat.data ? <Loading /> : (
+          <div className="grid gap-3 lg:grid-cols-2">
+            <SelectSection title={L('۱. پروتکل', '1. Protocol')} hint={L('هر ترکیبی از پروتکل‌ها؛ All همهٔ پروتکل‌های واقعاً قابل سرو را انتخاب می‌کند.', 'Any combination; All selects every protocol the server really serves.')} options={cat.data.protocols} selected={f.allowedProtocols} onChange={(v) => set('allowedProtocols', v)} allLabel={L('همه', 'All')} />
+            <SelectSection title={L('۲. Scheme دامنه', '2. Domain scheme')} hint={L('http = آدرس مستقیم IP:port · https = نام HTTPS. این گزینه با TLS/REALITY یکی نیست.', 'http = direct IP:port · https = the HTTPS name. Not the same as TLS/REALITY.')} options={cat.data.schemes} selected={f.allowedSchemes} onChange={(v) => set('allowedSchemes', v)} allLabel={L('همه', 'All')} />
+            <SelectSection title={L('۳. امنیت', '3. Security')} hint={L('None / TLS / REALITY — روش امنیتی اتصال، جدا از الگوریتم رمزنگاری پروتکل.', 'None / TLS / REALITY — the connection security, separate from the protocol cipher.')} options={cat.data.securities} selected={f.allowedSecurities} onChange={(v) => set('allowedSecurities', v)} allLabel={L('همه', 'All')} />
+            <SelectSection title={L('۴. Transport', '4. Transport')} hint={L('TCP(raw) / WebSocket / gRPC / XHTTP / HTTPUpgrade', 'TCP(raw) / WebSocket / gRPC / XHTTP / HTTPUpgrade')} options={cat.data.transports} selected={f.allowedTransports} onChange={(v) => set('allowedTransports', v)} allLabel={L('همه', 'All')} />
           </div>
-        </Field>
-        <Field label={L('یادداشت', 'Note')} className="sm:col-span-2"><Textarea rows={2} value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+        )}
+
+        {/* 6. configuration preview */}
+        <div className="rounded-xl border border-line bg-panel2/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-medium">{L('۶. پیش‌نمایش کانفیگ‌ها', '6. Configuration preview')}</div>
+            <div className={`rounded-lg px-3 py-1 text-sm font-bold ${preview?.count ? 'bg-accent/15 text-accent' : 'bg-bad/10 text-bad'}`}>
+              {pvBusy && !preview ? '…' : `${fa(preview?.count ?? 0)} ${L('کانفیگ', 'configs')}`}
+            </div>
+          </div>
+          {!preview ? <div className="mt-2 text-xs text-muted">{L('در حال محاسبه…', 'Calculating…')}</div> : (
+            <div className="mt-2 space-y-2 text-xs">
+              {preview.error && <div className="text-bad">{preview.error}</div>}
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(preview.byProtocol ?? {}).map(([k, n]) => <Badge key={k} tone="accent" className="ltr">{k} {fa(n as number)}</Badge>)}
+                {Object.entries(preview.byScheme ?? {}).map(([k, n]) => <Badge key={k} tone="blue" className="ltr">{k} {fa(n as number)}</Badge>)}
+                {Object.entries(preview.bySecurity ?? {}).map(([k, n]) => <Badge key={k} className="ltr">{k} {fa(n as number)}</Badge>)}
+                {Object.entries(preview.byTransport ?? {}).map(([k, n]) => <Badge key={k} tone="warn" className="ltr">{k} {fa(n as number)}</Badge>)}
+              </div>
+              {!!preview.combos?.length && (
+                <div className="max-h-28 overflow-auto rounded-lg bg-panel/60 p-2">
+                  {preview.combos.map((c: any, i: number) => (
+                    <div key={i} className="ltr flex justify-between border-b border-line/40 py-0.5 last:border-0">
+                      <span>{c.protocol} · {c.scheme} · {c.security} · {c.transport}</span>
+                      <span className="text-muted">{fa(c.configs)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {preview.duplicates > 0 && <div className="text-bad">{L(`${fa(preview.duplicates)} کانفیگ تکراری شناسایی شد`, `${preview.duplicates} duplicate links detected`)}</div>}
+              {[...reasons].map(([r, n]) => (
+                <div key={r} className="rounded-lg border border-warn/30 bg-warn/5 px-2 py-1 text-warn">{n > 1 ? `${fa(n)}× ` : ''}{r}</div>
+              ))}
+              {(preview.warnings ?? []).map((w: string) => <div key={w} className="text-muted">• {w}</div>)}
+              {preview.quota && preview.quota.limit >= 0 && (
+                <div className={preview.quota.fits ? 'text-muted' : 'text-bad'}>
+                  {L('سهمیهٔ کانفیگ شما', 'Your config quota')}: {fa(preview.quota.used)} / {fa(preview.quota.limit)} · {L('باقی‌مانده', 'remaining')} {fa(preview.quota.remaining)}
+                </div>
+              )}
+              {preview.count > 0 && !preview.duplicates && (
+                <div className="max-h-40 overflow-auto rounded-lg bg-panel/60 p-2">
+                  {preview.items.slice(0, 60).map((it: any, i: number) => (
+                    <div key={i} className="flex justify-between gap-2 border-b border-line/40 py-0.5 last:border-0">
+                      <span className="ltr min-w-0 flex-1 truncate">{it.remark}</span>
+                      <span className="ltr text-muted">{it.variant ?? it.transport}</span>
+                    </div>
+                  ))}
+                  {preview.count > 60 && <div className="pt-1 text-muted">… {fa(preview.count - 60)} {L('کانفیگ دیگر', 'more')}</div>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        {err && <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-xs text-bad">{err}</div>}
       </div>
-      {err && <div className="mt-3 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-xs text-bad">{err}</div>}
     </Modal>
   );
 }

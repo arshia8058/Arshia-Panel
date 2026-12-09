@@ -4,7 +4,7 @@ import { openRawDatabase, type DB, type OpenOptions } from './driver.js';
 
 export type { DB } from './driver.js';
 
-const MIGRATIONS: string[] = [
+const MIGRATIONS: Array<string | ((db: DB) => void)> = [
   // 1: initial schema (SQLite; types and constraints kept portable to PostgreSQL — see docs/ARCHITECTURE.md)
   `
   CREATE TABLE admins (
@@ -248,7 +248,24 @@ const MIGRATIONS: string[] = [
     enabled INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
-  `
+  `,
+  // 5 (v1.6.0): independent config selection per user (protocol / domain scheme / security / transport),
+  // the number of configs the selection really generates, the creating admin, and per-admin config quotas.
+  // Empty selection lists ('[]') mean "all", so existing users keep every config they have today.
+  // SQLite has no ADD COLUMN IF NOT EXISTS; a function keeps a re-run (rollback tests) from failing.
+  (db) => {
+    const cols = (table: string) => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
+    const add = (table: string, name: string, decl: string) => {
+      if (!cols(table).has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl}`);
+    };
+    add('users', 'allowed_schemes', "TEXT NOT NULL DEFAULT '[]'");
+    add('users', 'allowed_securities', "TEXT NOT NULL DEFAULT '[]'");
+    add('users', 'allowed_transports', "TEXT NOT NULL DEFAULT '[]'");
+    add('users', 'config_count', 'INTEGER NOT NULL DEFAULT 0');
+    add('users', 'created_by', 'INTEGER');
+    add('admins', 'config_limit', 'INTEGER NOT NULL DEFAULT -1');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_users_created_by ON users(created_by)');
+  }
 ];
 
 export async function openDatabase(file: string, opts: OpenOptions = {}): Promise<DB> {
@@ -267,7 +284,9 @@ export function migrate(db: DB): void {
   const current = db.pragma('user_version', { simple: true }) as number;
   for (let i = current; i < MIGRATIONS.length; i++) {
     db.transaction(() => {
-      db.exec(MIGRATIONS[i]);
+      const m = MIGRATIONS[i];
+      if (typeof m === 'string') db.exec(m);
+      else m(db);
       db.pragma(`user_version = ${i + 1}`);
     })();
   }

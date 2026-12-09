@@ -16,6 +16,10 @@ export interface Admin {
   createdAt: number;
   passwordChangedAt: number;
   lastLoginAt: number | null;
+  /** Max configs this admin may create (owner sets it). -1 = unlimited. */
+  configLimit: number;
+  /** Configs currently counted against the limit (sum of config_count of the users this admin created). */
+  configUsed: number;
 }
 
 export interface SessionInfo {
@@ -76,10 +80,10 @@ export class AuthService {
     }
   }
 
-  async createAdmin(username: string, password: string, role = 'owner'): Promise<Admin> {
+  async createAdmin(username: string, password: string, role = 'owner', configLimit = -1): Promise<Admin> {
     const now = Date.now();
     const hash = await hashPassword(password);
-    const info = this.db.prepare('INSERT INTO admins(username, password_hash, role, created_at, password_changed_at) VALUES (?, ?, ?, ?, ?)').run(username, hash, role, now, now);
+    const info = this.db.prepare('INSERT INTO admins(username, password_hash, role, created_at, password_changed_at, config_limit) VALUES (?, ?, ?, ?, ?, ?)').run(username, hash, role, now, now, configLimit);
     return this.getAdmin(Number(info.lastInsertRowid))!;
   }
 
@@ -96,7 +100,7 @@ export class AuthService {
   getAdmin(id: number): Admin | undefined {
     const r = this.db.prepare('SELECT * FROM admins WHERE id = ?').get(id) as any;
     return r
-      ? { id: r.id, username: r.username, role: r.role, totpEnabled: !!r.totp_enabled, disabled: !!r.disabled, createdAt: r.created_at, passwordChangedAt: r.password_changed_at, lastLoginAt: r.last_login_at }
+      ? { id: r.id, username: r.username, role: r.role, totpEnabled: !!r.totp_enabled, disabled: !!r.disabled, createdAt: r.created_at, passwordChangedAt: r.password_changed_at, lastLoginAt: r.last_login_at, configLimit: r.config_limit ?? -1, configUsed: this.configUsed(r.id) }
       : undefined;
   }
 
@@ -194,8 +198,15 @@ export class AuthService {
     this.db.prepare('UPDATE admins SET totp_secret_enc = ?, totp_enabled = ? WHERE id = ?').run(secretEnc, enabled ? 1 : 0, adminId);
   }
 
-  updateAdmin(adminId: number, patch: { role?: string; disabled?: boolean }) {
+  /** Configs counted against one admin's limit (deleting a user frees its count immediately). */
+  configUsed(adminId: number): number {
+    const r = this.db.prepare('SELECT COALESCE(SUM(config_count), 0) n FROM users WHERE created_by = ?').get(adminId) as { n: number };
+    return Number(r?.n ?? 0);
+  }
+
+  updateAdmin(adminId: number, patch: { role?: string; disabled?: boolean; configLimit?: number }) {
     if (patch.role !== undefined) this.db.prepare('UPDATE admins SET role = ? WHERE id = ?').run(patch.role, adminId);
+    if (patch.configLimit !== undefined) this.db.prepare('UPDATE admins SET config_limit = ? WHERE id = ?').run(patch.configLimit, adminId);
     if (patch.disabled !== undefined) {
       this.db.prepare('UPDATE admins SET disabled = ? WHERE id = ?').run(patch.disabled ? 1 : 0, adminId);
       if (patch.disabled) this.db.prepare('DELETE FROM sessions WHERE admin_id = ?').run(adminId);

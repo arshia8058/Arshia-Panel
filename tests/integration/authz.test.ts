@@ -21,7 +21,8 @@ describe('authorization matrix: every admin route × every role', () => {
     const owner = api(t.app, await login(t.app));
     clients.owner = owner;
     for (const role of ROLES.filter((r) => r !== 'owner')) {
-      expect((await owner('POST', '/api/admin/admins', { username: `${role}1`, password: `${role}-Pass-123`, role })).status).toBe(200);
+      const configLimit = role === 'operator' ? 100 : undefined;
+      expect((await owner('POST', '/api/admin/admins', { username: `${role}1`, password: `${role}-Pass-123`, role, ...(configLimit !== undefined ? { configLimit } : {}) })).status).toBe(200);
       clients[role] = api(t.app, await login(t.app, `${role}1`, `${role}-Pass-123`));
     }
   });

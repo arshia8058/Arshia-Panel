@@ -129,7 +129,8 @@ describe('v1.5.0 profile_settings migration and per-profile switch', () => {
       // simulate the v1.4.0 database (no profile_settings, previous user_version), then upgrade twice
       const db = (t.ctx as any).db;
       db.exec('DROP TABLE profile_settings');
-      db.pragma(`user_version = ${schemaVersion() - 1}`);
+      // v1.4.0 = schema 3; profile_settings is migration 4, per-user config selection is migration 5
+      db.pragma('user_version = 3');
       migrate(db);
       migrate(db);
       expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion());

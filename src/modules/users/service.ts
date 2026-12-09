@@ -31,6 +31,14 @@ export interface UserRow {
   resetPeriod: (typeof RESET_PERIODS)[number];
   lastResetAt: number | null;
   allowedProtocols: string[];
+  /** Independent selection dimensions (empty = all). */
+  allowedSchemes: string[];
+  allowedSecurities: string[];
+  allowedTransports: string[];
+  /** Number of configs this user's selection really generates (quota accounting). */
+  configCount: number;
+  /** Admin who created the user (operator config quota); null = owner/system. */
+  createdBy: number | null;
   deviceLimit: number;
   note: string;
   lastActivityAt: number | null;
@@ -43,9 +51,14 @@ export interface UserInput {
   durationDays: number;
   startOnFirstUse: boolean;
   allowedProtocols: string[];
+  allowedSchemes?: string[];
+  allowedSecurities?: string[];
+  allowedTransports?: string[];
   deviceLimit: number;
   note: string;
   resetPeriod: (typeof RESET_PERIODS)[number];
+  createdBy?: number | null;
+  configCount?: number;
 }
 
 function genCreds(): CredentialSet {
@@ -109,6 +122,11 @@ export class UserService {
       resetPeriod: r.reset_period,
       lastResetAt: r.last_reset_at,
       allowedProtocols: JSON.parse(r.allowed_protocols || '[]'),
+      allowedSchemes: JSON.parse(r.allowed_schemes || '[]'),
+      allowedSecurities: JSON.parse(r.allowed_securities || '[]'),
+      allowedTransports: JSON.parse(r.allowed_transports || '[]'),
+      configCount: r.config_count ?? 0,
+      createdBy: r.created_by ?? null,
       deviceLimit: r.device_limit,
       note: r.note,
       lastActivityAt: r.last_activity_at
@@ -177,10 +195,12 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
-          allowed_protocols, device_limit, note, sub_token_hash, sub_token_enc) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, note, sub_token_hash, sub_token_enc)
+         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(genCreds())), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
-        JSON.stringify(i.allowedProtocols), i.deviceLimit, i.note, sha256(token), this.box.encrypt(token));
+        JSON.stringify(i.allowedProtocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
+        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.note, sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
     this.changed();
@@ -194,10 +214,12 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, activated_at, quota_bytes, used_up, used_down, lifetime_used, reset_period, last_reset_at,
-          allowed_protocols, device_limit, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, device_limit, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(i.creds)), i.status === 'suspended' ? 'suspended' : 'active', i.createdAt || now, now, i.expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0,
-        i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols), i.deviceLimit, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
+        i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols),
+        JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []), i.configCount ?? 0,
+        i.deviceLimit, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(i.subToken), now);
     return id;
@@ -218,6 +240,10 @@ export class UserService {
     if (patch.durationDays !== undefined) set('duration_days', patch.durationDays);
     if (patch.startOnFirstUse !== undefined) set('start_on_first_use', patch.startOnFirstUse ? 1 : 0);
     if (patch.allowedProtocols !== undefined) set('allowed_protocols', JSON.stringify(patch.allowedProtocols));
+    if (patch.allowedSchemes !== undefined) set('allowed_schemes', JSON.stringify(patch.allowedSchemes));
+    if (patch.allowedSecurities !== undefined) set('allowed_securities', JSON.stringify(patch.allowedSecurities));
+    if (patch.allowedTransports !== undefined) set('allowed_transports', JSON.stringify(patch.allowedTransports));
+    if (patch.configCount !== undefined) set('config_count', patch.configCount);
     if (patch.deviceLimit !== undefined) set('device_limit', patch.deviceLimit);
     if (patch.note !== undefined) set('note', patch.note);
     if (patch.resetPeriod !== undefined) set('reset_period', patch.resetPeriod);

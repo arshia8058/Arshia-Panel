@@ -3,7 +3,7 @@ import { useApi } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
 import { Badge, Button, Card, Field, Input, Loading, Modal, PageHeader, Select, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
-import { ago, ms } from '../lib/format';
+import { ago, fa, ms } from '../lib/format';
 import { StatusLabel } from '../lib/common';
 import type { Can } from '../App';
 
@@ -53,6 +53,7 @@ export function ProtocolsPage({ can }: { can: Can }) {
         {d.xray.error && <div className="mt-2 text-xs text-bad">{d.xray.error}</div>}
         {!!d.xray.output.length && <pre className="ltr mt-2 max-h-40 overflow-auto rounded-lg bg-panel2 p-2 text-[11px]">{d.xray.output.join('\n')}</pre>}
       </Card>
+      <ConfigHealth manage={manage} />
       <Card title={L('ورودی‌ها (Inbounds)', 'Inbounds')} action={manage && <Button size="sm" icon="plus" onClick={() => setAdd(true)}>{L('ورودی جدید', 'Add inbound')}</Button>} bodyClass="p-0">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -139,6 +140,64 @@ function ProfilesCard() {
           </tbody>
         </table>
       </div>
+    </Card>
+  );
+}
+
+function ConfigHealth({ manage }: { manage: boolean }) {
+  const h = useApi<any>('/api/admin/config-health', { interval: 30_000 });
+  const [busy, setBusy] = useState<string | null>(null);
+  const toast = useToast();
+  const tone = (s: string) => (s === 'working' ? 'ok' : s === 'not_tested' ? 'default' : s === 'timeout' ? 'warn' : 'bad');
+  const label: Record<string, [string, string]> = {
+    working: ['سالم', 'Working'],
+    timeout: ['Timeout', 'Timeout'],
+    unavailable: ['در دسترس نیست', 'Unavailable'],
+    invalid_configuration: ['کانفیگ نامعتبر', 'Invalid configuration'],
+    authentication_failed: ['خطای احراز هویت', 'Authentication failed'],
+    server_error: ['خطای سرور', 'Server error'],
+    not_tested: ['آزمایش‌نشده', 'Not tested']
+  };
+  const test = async (tag?: string) => {
+    setBusy(tag ?? 'all');
+    try {
+      await post('/api/admin/config-health/test', tag ? { tag } : {});
+      toast(L('آزمون واقعی انجام شد', 'Real test finished'));
+      h.reload();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setBusy(null);
+    }
+  };
+  const items: any[] = h.data?.items ?? [];
+  return (
+    <Card
+      title={L('سلامت تک‌تک کانفیگ‌ها', 'Per-config health')}
+      action={manage && <Button size="sm" icon="play" loading={busy === 'all'} onClick={() => test()}>{L('آزمون همه', 'Test all')}</Button>}
+    >
+      <p className="mb-2 text-xs text-muted">{L('هر ردیف یک کانفیگ واقعی است. وضعیت از آخرین آزمون واقعی (کلاینت Xray + ترافیک واقعی) می‌آید؛ «کانفیگ نامعتبر» یعنی لینک تولیدشده با ورودی هسته نمی‌خواند. کانفیگ‌های https در آزمون لبهٔ HTTPS سنجیده می‌شوند.', 'Every row is a real config. The status comes from the last real test (a real Xray client passing real traffic); “invalid configuration” means the generated link does not match the core inbound. https configs are covered by the HTTPS-edge test.')}</p>
+      <div className="mb-2 flex flex-wrap gap-1.5 text-xs">
+        {Object.entries(h.data?.summary ?? {}).map(([st, n]) => <Badge key={st} tone={tone(st) as any}>{label[st] ? L(label[st][0], label[st][1]) : st}: {fa(n as number)}</Badge>)}
+      </div>
+      {!h.data ? <Loading /> : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-xs text-muted"><tr className="border-b border-line"><th className="p-2 text-start">{L('کانفیگ', 'Config')}</th><th className="p-2 text-start">{L('امنیت', 'Security')}</th><th className="p-2 text-start">{L('وضعیت', 'Status')}</th><th className="p-2 text-start">{L('آخرین آزمون', 'Last test')}</th><th className="p-2" /></tr></thead>
+            <tbody>
+              {items.map((r) => (
+                <tr key={r.tag + r.variant} className="border-b border-line/60 last:border-0">
+                  <td className="p-2"><span className="ltr font-medium">{r.protocol === 'shadowsocks' ? 'SS' : r.protocol.toUpperCase()}-{r.variant}</span><div className="ltr text-[11px] text-muted">{r.transport}</div></td>
+                  <td className="ltr p-2 text-xs">{r.security}</td>
+                  <td className="p-2"><Badge tone={tone(r.status) as any}>{label[r.status] ? L(label[r.status][0], label[r.status][1]) : r.status}</Badge>{r.error && <div className="mt-0.5 max-w-[220px] truncate text-[11px] text-bad" title={r.error}>{r.error}</div>}</td>
+                  <td className="p-2 text-xs text-muted">{r.testedAt ? <>{ago(r.testedAt)}{r.ms != null ? ` · ${ms(r.ms)}` : ''}</> : '—'}</td>
+                  <td className="p-2 text-end">{manage && <Button size="sm" variant="ghost" icon="play" loading={busy === r.tag} onClick={() => test(r.tag)} />}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Card>
   );
 }

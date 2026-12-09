@@ -3,7 +3,7 @@ import { useApi } from '../lib/hooks';
 import { del, post, put, withBase } from '../lib/api';
 import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
-import { ago, bytes, dateTime } from '../lib/format';
+import { ago, bytes, dateTime, fa } from '../lib/format';
 import { UpdatePanel } from './UpdatePanel';
 import type { Can } from '../App';
 
@@ -107,15 +107,24 @@ function Admins() {
   if (!data) return <Loading />;
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); reload(); } catch (e) { toast((e as Error).message, 'bad'); } };
   return (
-    <Card title={L('مدیران و نقش‌ها', 'Admins & roles')} action={<Button size="sm" icon="plus" onClick={() => setAdd({ username: '', password: '', role: 'operator' })}>{L('مدیر جدید', 'New admin')}</Button>}>
-      <p className="mb-2 text-xs text-muted">{L('owner: همه‌چیز · admin: همه‌چیز جز مدیریت مدیران · operator: کاربران، اشتراک‌ها و کانفیگ‌ها · viewer: فقط مشاهده', 'owner: everything · admin: all but admin management · operator: users, subscriptions, configs · viewer: read-only')}</p>
+    <Card title={L('مدیران و نقش‌ها', 'Admins & roles')}      action={<div className="flex gap-2"><Button size="sm" variant="ghost" icon="refresh" onClick={() => act(async () => { const r = await post<any>('/api/admin/config-recount'); toast(`${fa(r.configs)} ${L('کانفیگ بازشماری شد', 'configs recounted')}`); })}>{L('بازشماری سهمیه', 'Recount quotas')}</Button><Button size="sm" icon="plus" onClick={() => setAdd({ username: '', password: '', role: 'operator', configLimit: 10 })}>{L('مدیر جدید', 'New admin')}</Button></div>}>
+      <p className="mb-2 text-xs text-muted">{L('owner: همه‌چیز · admin: همه‌چیز جز مدیریت مدیران · operator: کاربران، اشتراک‌ها و کانفیگ‌ها · viewer: فقط مشاهده. سهمیهٔ کانفیگ را فقط owner تعیین می‌کند و اپراتور نمی‌تواند آن را تغییر دهد.', 'owner: everything · admin: all but admin management · operator: users, subscriptions, configs · viewer: read-only. The config quota is set by the owner only; an operator cannot change it.')}</p>
       {data.items.map((a: any) => (
         <div key={a.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 text-sm last:border-0">
           <span className="ltr font-medium">{a.username}</span>
           {a.totpEnabled && <Badge tone="ok">2FA</Badge>}
           {a.disabled && <Badge tone="bad">{L('غیرفعال', 'disabled')}</Badge>}
+          <Badge tone={a.role !== 'owner' && a.configLimit >= 0 && a.configUsed >= a.configLimit ? 'bad' : 'default'}>
+            {L('کانفیگ', 'configs')}: {a.role === 'owner' || a.configLimit < 0 ? L('نامحدود', 'unlimited') : `${fa(a.configUsed)} / ${fa(a.configLimit)}`}
+          </Badge>
+          {a.role !== 'owner' && a.configLimit > 0 && (
+            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-panel2"><div className={`h-full ${a.configUsed >= a.configLimit ? 'bg-bad' : 'bg-accent'}`} style={{ width: `${Math.min(100, (a.configUsed / a.configLimit) * 100)}%` }} /></div>
+          )}
           <span className="text-xs text-muted">{L('آخرین ورود', 'last login')}: {ago(a.lastLoginAt)}</span>
           <Select className="ms-auto w-32" value={a.role} onChange={(e) => act(() => put(`/api/admin/admins/${a.id}`, { role: e.target.value }))}>{data.roles.map((r: string) => <option key={r}>{r}</option>)}</Select>
+          {a.role !== 'owner' && (
+            <Button size="sm" variant="ghost" onClick={() => { const v = prompt(L('سقف کانفیگ (-1 = نامحدود)', 'Config limit (-1 = unlimited)'), String(a.configLimit)); if (v !== null && v !== '') act(() => put(`/api/admin/admins/${a.id}`, { configLimit: Number(v) })); }}>{L('سقف', 'Limit')}</Button>
+          )}
           <Button size="sm" variant="ghost" onClick={() => act(() => put(`/api/admin/admins/${a.id}`, { disabled: !a.disabled }))}>{a.disabled ? L('فعال', 'Enable') : L('غیرفعال', 'Disable')}</Button>
           <Button size="sm" variant="ghost" onClick={() => { const p = prompt(L('رمز جدید', 'New password')); if (p) act(() => put(`/api/admin/admins/${a.id}`, { password: p })); }}>{L('رمز جدید', 'Reset password')}</Button>
           <Button size="sm" variant="ghost" icon="trash" onClick={async () => { if (await confirm({ title: L('حذف مدیر', 'Delete admin'), message: a.username, danger: true })) act(() => del(`/api/admin/admins/${a.id}`)); }} />
@@ -127,6 +136,11 @@ function Admins() {
             <Field label={L('نام کاربری', 'Username')}><Input className="ltr" value={add.username} onChange={(e) => setAdd({ ...add, username: e.target.value })} /></Field>
             <Field label={L('رمز', 'Password')}><Input type="password" className="ltr" value={add.password} onChange={(e) => setAdd({ ...add, password: e.target.value })} /></Field>
             <Field label={L('نقش', 'Role')}><Select value={add.role} onChange={(e) => setAdd({ ...add, role: e.target.value })}>{data.roles.map((r: string) => <option key={r}>{r}</option>)}</Select></Field>
+            {add.role !== 'owner' && add.role !== 'viewer' && (
+              <Field label={L('سقف کانفیگ', 'Config limit')} hint={L('-1 = نامحدود (فقط با انتخاب صریح شما). مصرف بر اساس کانفیگ‌های واقعی است، نه تعداد کاربران.', '-1 = unlimited (only by your explicit choice). Usage counts real configs, not users.')}>
+                <NumberInput value={add.configLimit} onChange={(v) => setAdd({ ...add, configLimit: v ?? 0 })} min={-1} />
+              </Field>
+            )}
           </div>
         </Modal>
       )}

@@ -20,6 +20,8 @@ export interface MtprotoDeps {
   deviceLimit(userId: number): number;
   log(level: 'info' | 'warn' | 'error', msg: string): void;
   testResult(): { ok: boolean; at: number; error?: string | null } | null;
+  /** Opens the TCP leg to a Telegram DC (test seam: the sandbox may block real DCs). */
+  connectDc?(host: string, port: number, timeoutMs: number): net.Socket;
   /** Server name shown in the remark (with its country flag when known). */
   serverLabel?(ep: { serverId: number | null; name: string }): string;
   /** Ad tag from @MTProxybot (32 hex). Empty = off: direct-to-DC, no middle proxy. */
@@ -247,7 +249,8 @@ export class MtprotoAdapter implements ProtocolAdapter {
   private direct(conn: Conn, hs: ParsedHandshake, head: Buffer, dcId: number, dcAddr: string, prePlain: Buffer[]) {
     const sock = conn.client;
     const userId = conn.userId;
-    const up = net.connect({ host: dcAddr, port: this.d.dcPort?.() ?? 443, timeout: this.d.connectTimeoutMs() });
+    const port = this.d.dcPort?.() ?? 443;
+    const up = this.d.connectDc ? this.d.connectDc(dcAddr, port, this.d.connectTimeoutMs()) : net.connect({ host: dcAddr, port, timeout: this.d.connectTimeoutMs() });
     conn.upstream = up;
     const dcHs = makeClientHandshake(hs.tag, hs.dc, null);
     const cDec: Ctr = hs.dec;
