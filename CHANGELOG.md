@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.3.2] - 2026-12-09
+Security-hardening release: owner-only data files, updates that cannot install unauthenticated bytes.
+- **The database was world-readable (`0644`).** `node:sqlite` creates `arshia-panel.db` (and `-wal`/`-shm`)
+  with the process umask, so on a shared host any local account could read the panel's tables — hashed
+  credentials, user names, settings, event log — while only the encrypted values inside were protected.
+  The process now starts with `umask 077`, and an already-existing database is re-chmodded to `0600` on open
+  (`hardenDataFiles`), so upgraded installs are fixed without touching files by hand.
+- **Auto-update installed release bytes without an authenticated digest.** `downloadAsset` verified the
+  `sha256:` digest only *when GitHub provided one*; a release asset without `digest` was installed as-is, so
+  anyone able to serve that URL could have run code on the panel host. The check now fails closed
+  (`digest_missing`) and points the admin at the manual ZIP upload path, which keeps version checks and
+  automatic rollback.
+- Tests: `tests/unit/hardening.test.ts` — fresh and pre-existing databases end up `0600`, `node:sqlite`
+  `-wal`/`-shm` too, and `downloadAsset` rejects a missing digest, a mismatching digest, and accepts a
+  matching one.
+
 ## [1.3.1] - 2026-12-09
 Bug-fix release: wrong "Direct" address behind an HTTPS edge, wrong server country, host instead of container resources.
 - **"Direct" configs pointed at the HTTPS edge on port 80 (critical).** An admin visit through the HTTPS name (e.g. a hosting

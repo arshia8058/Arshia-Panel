@@ -7,6 +7,11 @@
  */
 import { runRollbackCli, runSupervisor, shouldSupervise } from './update/supervisor.js';
 
+// Everything this process creates (database, WAL, secret key, downloaded binaries, backups,
+// logs) lives in the data folder and belongs to the account running the panel. Owner-only
+// umask means a second, unprivileged account on the same box can never read them.
+process.umask(0o077);
+
 if (process.argv.includes('--reset-password')) {
   import('./cli.js').then((m) => m.resetPasswordCli(process.argv)).then((c) => process.exit(c));
 } else if (process.argv.includes('--rollback')) {

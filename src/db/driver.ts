@@ -583,7 +583,22 @@ export function resolveDriver(pref?: string): DriverName {
   return loadNodeSqlite() ? 'node' : 'sqljs';
 }
 
+/** Opens the database for this process. On-disk files are owner-only: they hold hashed
+ *  credentials, user keys and the panel settings, never another local account's business. */
+export function hardenDataFiles(file: string) {
+  if (!file || file === ':memory:') return;
+  for (const f of [file, `${file}-wal`, `${file}-shm`, `${file}.lock`]) {
+    try {
+      fs.chmodSync(f, 0o600);
+    } catch {
+      /* file not created yet, or a platform without chmod */
+    }
+  }
+}
+
 export async function openRawDatabase(file: string, opts: OpenOptions = {}): Promise<DB> {
   const driver = resolveDriver(opts.driver === 'auto' ? undefined : opts.driver);
-  return driver === 'node' ? openNode(file) : openSqlJsDb(file, opts);
+  const db = driver === 'node' ? openNode(file) : await openSqlJsDb(file, opts);
+  hardenDataFiles(file);
+  return db;
 }
