@@ -238,9 +238,11 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     {
       protocol: 'freedom',
       tag: 'direct',
-      // resolves the destination once, at the server, instead of twice (A + AAAA): one less DNS round-trip per
-      // new connection, and no reliance on the client's resolver geography
-      settings: { domainStrategy: 'UseIP', ...(allowLoopback ? { finalRules: [{ action: 'allow', ip: [...LOOPBACK_CIDRS] }] } : {}) },
+      // Keep Xray's default domain strategy (AsIs): Go's dialer resolves the name and falls back between address
+      // families (Happy Eyeballs). Do NOT set UseIP here: with a strategy, freedom dials ONE randomly chosen address
+      // (ips[dice.Roll(len(ips))]) and never falls back, so a dual-stack name whose IPv6 route is dead fails on every
+      // attempt that picks ::1 — 5 retries still fail 1 time in 32 (measured: ~3 % of connections in CI).
+      settings: { ...(allowLoopback ? { finalRules: [{ action: 'allow', ip: [...LOOPBACK_CIDRS] }] } : {}) },
       streamSettings: { sockopt: outSockopt }
     },
     { protocol: 'blackhole', tag: 'block' }

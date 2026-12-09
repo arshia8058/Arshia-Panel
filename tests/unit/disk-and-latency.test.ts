@@ -106,7 +106,9 @@ describe('xray config: connection tuning', () => {
     const ib = cfg.inbounds.find((i: any) => i.tag === 'vless-ws');
     expect(ib.streamSettings.sockopt).toMatchObject({ tcpFastOpen: true, tcpKeepAliveInterval: 30 });
     const direct = cfg.outbounds.find((o: any) => o.tag === 'direct');
-    expect(direct.settings.domainStrategy).toBe('UseIP'); // one DNS resolution, at the server
+    // AsIs (no strategy): Go's dialer falls back between address families. A strategy such as UseIP makes Xray dial
+    // one random IP with no fallback, so a dual-stack name fails whenever the unreachable family is picked.
+    expect(direct.settings.domainStrategy).toBeUndefined();
     expect(direct.streamSettings.sockopt.tcpFastOpen).toBe(true);
   });
 });

@@ -41,7 +41,8 @@ Disk semantics fixed, the panel's real latency bottleneck removed, and connectio
 - **Connection tuning in the generated core config** (all asserted by tests): `downlinkOnly: 0` / `uplinkOnly: 0` (the last
   bytes of a request/response were held up to 5 s by the default — the perceived lag on small requests), `handshake: 4`,
   `connIdle: 300`, inbound `sockopt` with `tcpFastOpen` + `tcpKeepAliveIdle/Interval` (NAT state survives idle gaps),
-  outbound `freedom` with `domainStrategy: "UseIP"` (one DNS resolution at the server instead of A+AAAA at the client).
+  outbound `freedom` keeps the default `AsIs` strategy (`UseIP` was tried and reverted: it dials one random IP with no
+  fallback, so a dual-stack name whose IPv6 route is dead failed on ~3 % of connections).
 - Tests: 231 passing (6 new). NOT verifiable on this VM: live throughput/latency of the tuned configs — running a proxy
   here is prohibited, so the tuning is proven at the config level and must be measured end-to-end on the operator's host
   (`node scripts/real-connectivity.mjs`).
