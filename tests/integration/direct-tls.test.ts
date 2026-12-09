@@ -14,7 +14,8 @@ import { pickSniRoute } from '../../src/services/gateway.js';
  */
 const cert = fs.readFileSync(path.join('tests/fixtures/tls-cert.pem'), 'utf8');
 const key = fs.readFileSync(path.join('tests/fixtures/tls-key.pem'), 'utf8');
-const otherKey = fs.readFileSync('/tmp/other-key.pem', 'utf8').toString();
+// A second key that does not match the fixture certificate (generated here: a test must not depend on /tmp).
+const otherKey = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 
 describe('profile registry', () => {
   it('offers vless raw+TLS but only when a certificate exists', () => {
