@@ -95,13 +95,19 @@ export function ProtocolsPage({ can }: { can: Can }) {
 }
 
 function AddInbound({ methods, onClose, onDone }: { methods: string[]; onClose: () => void; onDone: () => void }) {
+  // options come from the Connection Profile registry (/api/admin/profiles): only supported, version-active profiles;
+  // this form creates the WebSocket / HTTPUpgrade inbounds (gRPC / XHTTP / REALITY inbounds are seeded by the panel)
+  const reg = useApi<any>('/api/admin/profiles');
+  const usable: any[] = (reg.data?.profiles ?? []).filter((p: any) => p.security === 'none' && !p.mode && p.availability?.active && ['ws', 'httpupgrade'].includes(p.transport));
+  const protos: string[] = [...new Set<string>(usable.map((p: any) => p.protocol))];
+  const transportsFor = (proto: string): string[] => usable.filter((p: any) => p.protocol === proto).map((p: any) => p.transport as string);
   const [f, setF] = useState({ protocol: 'vless', transport: 'ws', path: `/${Math.random().toString(36).slice(2, 10)}`, method: 'aes-256-gcm' });
   const [err, setErr] = useState<string | null>(null);
   return (
     <Modal open onClose={onClose} title={L('ورودی جدید', 'New inbound')} footer={<Button variant="primary" onClick={async () => { try { await post('/api/admin/inbounds', { ...f, method: f.protocol === 'shadowsocks' ? f.method : undefined }); onDone(); } catch (e) { setErr((e as Error).message); } }}>{L('افزودن', 'Add')}</Button>}>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={L('پروتکل', 'Protocol')}><Select value={f.protocol} onChange={(e) => setF({ ...f, protocol: e.target.value, transport: e.target.value === 'shadowsocks' ? 'ws' : f.transport })}>{['vless', 'vmess', 'trojan', 'shadowsocks'].map((p) => <option key={p}>{p}</option>)}</Select></Field>
-        <Field label={L('انتقال', 'Transport')}><Select value={f.transport} disabled={f.protocol === 'shadowsocks'} onChange={(e) => setF({ ...f, transport: e.target.value })}><option value="ws">WebSocket</option><option value="httpupgrade">HTTPUpgrade</option></Select></Field>
+        <Field label={L('پروتکل', 'Protocol')}><Select value={f.protocol} onChange={(e) => { const t = transportsFor(e.target.value); setF({ ...f, protocol: e.target.value, transport: t.includes(f.transport) ? f.transport : t[0] ?? 'ws' }); }}>{protos.map((p) => <option key={p}>{p}</option>)}</Select></Field>
+        <Field label={L('انتقال', 'Transport')}><Select value={f.transport} disabled={transportsFor(f.protocol).length < 2} onChange={(e) => setF({ ...f, transport: e.target.value })}>{transportsFor(f.protocol).map((t) => <option key={t} value={t}>{t === 'ws' ? 'WebSocket' : 'HTTPUpgrade'}</option>)}</Select></Field>
         <Field label={L('مسیر', 'Path')}><Input className="ltr" value={f.path} onChange={(e) => setF({ ...f, path: e.target.value })} /></Field>
         {f.protocol === 'shadowsocks' && <Field label="Method"><Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{methods.map((m) => <option key={m}>{m}</option>)}</Select></Field>}
       </div>

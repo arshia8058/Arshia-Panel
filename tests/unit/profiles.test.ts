@@ -89,3 +89,27 @@ describe('profile lookup for generated configs', () => {
     expect(profileFor(r, { label: 'REALITY-Vision' }, {})?.id).toBe('vless-raw-reality');
   });
 });
+
+describe('/api/admin/profiles + inbound validation through the registry', () => {
+  it('serves the registry with availability, and the inbound API rejects invalid / host-unsupported combos', async () => {
+    const { makeApp, login, api } = await import('../helpers/app.js');
+    const t = await makeApp();
+    try {
+      const a = api(t.app, await login(t.app));
+      const r = await a('GET', '/api/admin/profiles');
+      expect(r.status).toBe(200);
+      expect(r.json.profiles.length).toBe(PROFILES.length);
+      expect(r.json.profiles.find((p: any) => p.id === 'vless-raw-none')).toMatchObject({ status: 'unsupported_on_host', availability: { active: false } });
+      for (const body of [
+        { protocol: 'vless', transport: 'ws', security: 'reality', path: '/rx1' },
+        { protocol: 'vmess', transport: 'raw', security: 'reality', path: '/rx2' },
+        { protocol: 'vless', transport: 'raw', path: '/rx3' },
+        { protocol: 'shadowsocks', transport: 'httpupgrade', path: '/rx4' }
+      ])
+        expect((await a('POST', '/api/admin/inbounds', body)).status, JSON.stringify(body)).toBe(400);
+      expect((await a('POST', '/api/admin/inbounds', { protocol: 'trojan', transport: 'httpupgrade', path: '/okhu1' })).json).toMatchObject({ ok: true });
+    } finally {
+      await t.close();
+    }
+  });
+});
