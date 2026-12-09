@@ -4,6 +4,7 @@ import type { LogService } from '../../services/logging.js';
 import type { ActivityService } from '../../services/activity.js';
 import type { PanelCore } from '../../services/core.js';
 import { redact } from '../../services/logging.js';
+import { jsonArray, jsonObject } from '../../utils/json.js';
 
 export interface BotConfig {
   enabled: boolean;
@@ -40,8 +41,8 @@ export class TelegramBot {
     return {
       enabled: !!r.enabled,
       botUsername: r.bot_username,
-      adminChatIds: JSON.parse(r.admin_chat_ids || '[]'),
-      alerts: { ...DEFAULT_ALERTS, ...JSON.parse(r.alerts || '{}') },
+      adminChatIds: jsonArray<number>(r.admin_chat_ids),
+      alerts: { ...DEFAULT_ALERTS, ...jsonObject<Partial<BotConfig['alerts']>>(r.alerts, {}) },
       lastError: r.last_error,
       lastOkAt: r.last_ok_at,
       hasToken: !!r.bot_token_enc

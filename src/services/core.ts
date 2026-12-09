@@ -23,6 +23,7 @@ import { availability } from '../profiles/registry.js';
 import { profileFor } from '../adapters/xray/service.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
+import { jsonArray, jsonObject, safeJson } from '../utils/json.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
 import type { Gateway } from './gateway.js';
 import { BENCH_LIMITS, DEFAULT_BENCH_TARGET, benchThroughSocks, qualityScore } from './benchmark.js';
@@ -205,7 +206,7 @@ export class PanelCore {
     // inbounds parked by a rollback to a pre-1.1.0 version come back on
     const parked = this.settings.getState('parkedInbounds');
     if (parked) {
-      for (const tag of JSON.parse(parked) as string[]) this.db.prepare('UPDATE inbounds SET enabled = 1 WHERE tag = ?').run(tag);
+      for (const tag of jsonArray<string>(parked)) this.db.prepare('UPDATE inbounds SET enabled = 1 WHERE tag = ?').run(tag);
       this.settings.setState('parkedInbounds', '');
     }
     if (!this.settings.getState('reality')) this.settings.setState('reality', this.box.encrypt(JSON.stringify(newRealityKeys())));
@@ -230,7 +231,15 @@ export class PanelCore {
   }
 
   probe(): { uuid: string; password: string; mtSecret: string } {
-    return JSON.parse(this.box.decrypt(this.settings.getState('probe')!));
+    try {
+      const p = JSON.parse(this.box.decrypt(this.settings.getState('probe')!));
+      if (p && typeof p.uuid === 'string' && typeof p.password === 'string' && typeof p.mtSecret === 'string') return p;
+    } catch {
+      /* corrupt probe state: fall through and regenerate it */
+    }
+    const fresh = { uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() };
+    this.settings.setState('probe', this.box.encrypt(JSON.stringify(fresh)));
+    return fresh;
   }
 
   /** Per-profile admin override (profile_settings table); a profile without a row is enabled. */
@@ -245,15 +254,36 @@ export class PanelCore {
   listInbounds(): InboundRow[] {
     const keys = this.realityKeys();
     const enabled = new Map((this.db.prepare('SELECT name, enabled FROM protocols').all() as Array<{ name: string; enabled: number }>).map((r) => [r.name, !!r.enabled]));
-    return (this.db.prepare('SELECT * FROM inbounds ORDER BY id').all() as any[]).map((r) => {
-      const settings: InboundSettings = JSON.parse(r.settings || '{}');
+    const out: InboundRow[] = [];
+    for (const r of this.db.prepare('SELECT * FROM inbounds ORDER BY id').all() as any[]) {
+      // a corrupt settings row is skipped (and remembered) instead of being served with guessed defaults:
+      // a guessed transport/security would produce a link that cannot connect
+      const raw = String(r.settings ?? '').trim();
+      let settings: InboundSettings | null = {};
+      if (raw) {
+        try {
+          const v = JSON.parse(raw);
+          settings = v && typeof v === 'object' && !Array.isArray(v) ? (v as InboundSettings) : null;
+        } catch {
+          settings = null;
+        }
+      }
+      if (!settings) {
+        this.corruptInbounds.add(r.tag);
+        continue;
+      }
+      this.corruptInbounds.delete(r.tag);
       if (settings.security === 'reality' && keys) Object.assign(settings, { realityPublicKey: keys.publicKey, realityShortId: keys.shortId });
-      return { id: r.id, tag: r.tag, protocol: r.protocol, transport: r.transport, path: r.path, enabled: !!r.enabled && (enabled.get(r.protocol) ?? true), settings };
-    });
+      out.push({ id: r.id, tag: r.tag, protocol: r.protocol, transport: r.transport, path: r.path, enabled: !!r.enabled && (enabled.get(r.protocol) ?? true), settings });
+    }
+    return out;
   }
 
+  /** Inbound tags whose stored settings JSON could not be parsed (excluded from config generation). */
+  readonly corruptInbounds = new Set<string>();
+
   rawInbounds() {
-    return (this.db.prepare('SELECT * FROM inbounds ORDER BY id').all() as any[]).map((r) => ({ ...r, enabled: !!r.enabled, settings: JSON.parse(r.settings || '{}') }));
+    return (this.db.prepare('SELECT * FROM inbounds ORDER BY id').all() as any[]).map((r) => ({ ...r, enabled: !!r.enabled, settings: jsonObject<InboundSettings>(r.settings, {}) }));
   }
 
   protocolEnabled(name: string): boolean {
@@ -264,7 +294,7 @@ export class PanelCore {
   testResults(name: string): Record<string, TestResult> {
     const r = this.db.prepare('SELECT settings FROM protocols WHERE name = ?').get(name) as { settings: string } | undefined;
     try {
-      return JSON.parse(r?.settings || '{}').tests || {};
+      return jsonObject<any>(r?.settings, {}).tests || {};
     } catch {
       return {};
     }
@@ -272,7 +302,7 @@ export class PanelCore {
 
   private saveTest(name: string, key: string, res: TestResult) {
     const r = this.db.prepare('SELECT settings FROM protocols WHERE name = ?').get(name) as { settings: string } | undefined;
-    const s = JSON.parse(r?.settings || '{}');
+    const s = jsonObject<any>(r?.settings, {});
     s.tests = { ...(s.tests || {}), [key]: res };
     this.db.prepare('UPDATE protocols SET settings = ?, last_test_at = ?, last_test_ok = ? WHERE name = ?').run(JSON.stringify(s), res.at, res.ok ? 1 : 0, name);
   }
@@ -448,7 +478,7 @@ export class PanelCore {
   private mapServer(r: any): ServerRow {
     return {
       id: r.id, name: r.name, kind: r.kind, address: r.address, port: r.port, tls: !!r.tls, sni: r.sni, hostHeader: r.host_header, fingerprint: r.fingerprint,
-      enabled: !!r.enabled, protocols: JSON.parse(r.protocols || '[]'), status: r.status, lastCheckAt: r.last_check_at, lastError: r.last_error, latencyMs: r.latency_ms, note: r.note, createdAt: r.created_at
+      enabled: !!r.enabled, protocols: jsonArray<string>(r.protocols), status: r.status, lastCheckAt: r.last_check_at, lastError: r.last_error, latencyMs: r.latency_ms, note: r.note, createdAt: r.created_at
     };
   }
 
@@ -561,7 +591,7 @@ export class PanelCore {
       if (!ib || !ib.enabled || !u.allowedProtocols.includes(ib.protocol)) continue;
       const srv = c.server_id ? this.getServer(c.server_id) : servers.find((s) => s.kind === 'auto') ?? null;
       const baseEp = srv ? this.endpointFor(srv) : null;
-      const ov = JSON.parse(c.overrides || '{}');
+      const ov = jsonObject<Record<string, any>>(c.overrides, {});
       if (!baseEp && !ov.address) continue;
       const ep: Endpoint = {
         ...(baseEp ?? { serverId: null, name: 'custom', address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: this.o.basePath }),

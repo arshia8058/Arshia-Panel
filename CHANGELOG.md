@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.7.3] - 2026-12-09
+Reliability audit: one corrupt row can no longer take down the panel.
+- **A corrupt JSON cell broke the whole feature, not just the row.** `listInbounds()`, `adapterUsers()`, the user list, the
+  bot config and custom-config overrides all called `JSON.parse` on database text without a guard: a truncated write after a
+  crash or a manual edit threw out of the subscription/config path for *every* user. New `src/utils/json.ts`
+  (`safeJson`/`jsonArray`/`jsonObject`) is used for every stored-JSON read (inbounds, user lists, servers, overrides, parked
+  inbounds, bot config); user protocol lists fall back to "all", never "none".
+- **Inbound settings are no longer guessed.** A corrupt `inbounds.settings` row used to fall back to `{}`, which produced a
+  link with the wrong transport/security (a config that cannot connect). Such an inbound is now skipped and recorded in
+  `core.corruptInbounds` instead of being served.
+- **One unreadable credential row stopped adapter sync for everyone.** `adapterUsers()` mapped `creds()` over all users, so a
+  single undecryptable `cred_enc` (wrong master key, corrupt row) threw and aborted the sync for the whole panel. Users are now
+  isolated: the broken one is skipped and recorded in `users.credentialErrors` (its own config list comes back empty, HTTP 200),
+  everyone else keeps working. A corrupt probe account is regenerated instead of throwing.
+- **Deleting a user left orphan rows.** `traffic_logs` has no foreign key and older databases may predate `foreign_keys=ON`, so
+  traffic history, custom configurations, clients and subscription tokens stayed behind forever (unbounded DB growth). `delete()`
+  now removes them in one transaction.
+- Tests: 208 passing (new `tests/integration/resilience.test.ts`: corrupt protocol list, corrupt inbound settings, unreadable
+  credentials, delete-with-no-orphans, plus unit tests for the JSON helpers).
+
 ## [1.7.2] - 2026-12-09
 Fix: building from source on a host whose build environment installs production dependencies only.
 - **Root cause of `Cannot find name 'Buffer' / 'process' / 'NodeJS'`:** the panel console's build had no TypeScript type

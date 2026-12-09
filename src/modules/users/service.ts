@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { DB } from '../../db/database.js';
 import type { SecretBox } from '../../security/crypto.js';
 import { randomToken, sha256 } from '../../security/crypto.js';
+import { jsonArray } from '../../utils/json.js';
 import type { AdapterUser, CredentialSet } from '../../adapters/types.js';
 import { newSecret } from '../../adapters/mtproto/obfs.js';
 
@@ -121,10 +122,12 @@ export class UserService {
       lifetimeUsed: r.lifetime_used,
       resetPeriod: r.reset_period,
       lastResetAt: r.last_reset_at,
-      allowedProtocols: JSON.parse(r.allowed_protocols || '[]'),
-      allowedSchemes: JSON.parse(r.allowed_schemes || '[]'),
-      allowedSecurities: JSON.parse(r.allowed_securities || '[]'),
-      allowedTransports: JSON.parse(r.allowed_transports || '[]'),
+      // corrupt JSON in one column must not make the whole user list unreadable
+      // corrupt/absent protocols mean "all" (the same default the create API uses), never "none"
+      allowedProtocols: jsonArray<string>(r.allowed_protocols, [...ALL_PROTOCOLS]),
+      allowedSchemes: jsonArray<string>(r.allowed_schemes),
+      allowedSecurities: jsonArray<string>(r.allowed_securities),
+      allowedTransports: jsonArray<string>(r.allowed_transports),
       configCount: r.config_count ?? 0,
       createdBy: r.created_by ?? null,
       deviceLimit: r.device_limit,
@@ -138,7 +141,19 @@ export class UserService {
     if (!r) throw new Error('user not found');
     const c = this.credCache.get(id);
     if (c && c.enc === r.cred_enc) return c.creds;
-    const creds = JSON.parse(this.box.decrypt(r.cred_enc)) as CredentialSet;
+    let creds: CredentialSet;
+    try {
+      creds = JSON.parse(this.box.decrypt(r.cred_enc)) as CredentialSet;
+    } catch {
+      // undecryptable/corrupt credentials: this user is skipped by the adapters (see adapterUsers),
+      // instead of throwing and stopping the sync of every other user
+      this.credentialErrors.set(id, 'cred_enc is not readable (wrong key, or the row was corrupted)');
+      throw new Error(`unreadable credentials for user #${id}`);
+    }
+    if (!creds || typeof creds.uuid !== 'string' || typeof creds.password !== 'string') {
+      this.credentialErrors.set(id, 'cred_enc does not contain a uuid/password pair');
+      throw new Error(`invalid credentials for user #${id}`);
+    }
     this.credCache.set(id, { enc: r.cred_enc, creds });
     return creds;
   }
@@ -253,9 +268,22 @@ export class UserService {
     return this.get(id)!;
   }
 
+  /**
+   * Deletes the user and everything that belongs to it. The FK cascades already cover
+   * subscriptions/clients/configurations, but traffic_logs has no FK and an old database may have been
+   * created before foreign_keys was enforced — so the rows are removed explicitly and atomically.
+   */
   delete(id: number): boolean {
-    const ok = this.db.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
+    let ok = false;
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
+      this.db.prepare('DELETE FROM configurations WHERE user_id = ?').run(id);
+      this.db.prepare('DELETE FROM clients WHERE user_id = ?').run(id);
+      this.db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(id);
+      ok = this.db.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
+    })();
     this.credCache.delete(id);
+    this.credentialErrors.delete(id);
     if (ok) this.changed();
     return ok;
   }
@@ -302,20 +330,30 @@ export class UserService {
     this.db.prepare('UPDATE subscriptions SET last_access_at = ?, last_user_agent = ?, access_count = access_count + 1 WHERE user_id = ? AND token_hash = ? AND revoked_at IS NULL').run(Date.now(), ua.slice(0, 200), id, tokenHash);
   }
 
+  /** Users whose stored credentials could not be read (id → reason); they are skipped, never fatal. */
+  readonly credentialErrors = new Map<number, string>();
+
   adapterUsers(): AdapterUser[] {
-    return this.all().map((u) => ({
-      id: u.id,
-      username: u.username,
-      creds: this.creds(u.id),
-      allowedProtocols: u.allowedProtocols,
-      canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold'
-    }));
+    const out: AdapterUser[] = [];
+    for (const u of this.all()) {
+      try {
+        out.push({ id: u.id, username: u.username, creds: this.creds(u.id), allowedProtocols: u.allowedProtocols, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' });
+        this.credentialErrors.delete(u.id);
+      } catch {
+        /* recorded in credentialErrors by creds(); one broken row must not stop the whole sync */
+      }
+    }
+    return out;
   }
 
   adapterUser(id: number): AdapterUser | null {
     const u = this.get(id);
     if (!u) return null;
-    return { id: u.id, username: u.username, creds: this.creds(u.id), allowedProtocols: u.allowedProtocols, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' };
+    try {
+      return { id: u.id, username: u.username, creds: this.creds(u.id), allowedProtocols: u.allowedProtocols, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' };
+    } catch {
+      return null;
+    }
   }
 
   /**
