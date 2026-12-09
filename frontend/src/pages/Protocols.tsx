@@ -86,6 +86,7 @@ export function ProtocolsPage({ can }: { can: Can }) {
         </div>
         {egressCheck && <div className={`mt-2 text-xs ${egressCheck.valid ? 'text-ok' : 'text-bad'}`}>{egressCheck.valid ? '✓ valid' : egressCheck.output} <span className="text-muted">— {egressCheck.note}</span></div>}
       </Card>
+      {manage && <ProfilesCard />}
       <Card title={L('پروتکل‌های حذف‌شده', 'Removed protocols')}>
         {d.dropped.map((x: any) => <div key={x.name} className="border-b border-line py-2 text-xs last:border-0"><b className="ltr uppercase">{x.name}</b> — <span className="text-muted">{x.reason}</span></div>)}
       </Card>
@@ -113,5 +114,31 @@ function AddInbound({ methods, onClose, onDone }: { methods: string[]; onClose: 
       </div>
       {err && <div className="mt-3 text-xs text-bad">{err}</div>}
     </Modal>
+  );
+}
+
+/** Connection Profiles (registry): every valid protocol × transport × security combination, its host / Xray-version
+ *  status with the reason, and the admin switch. Unsupported profiles are listed with their reason and cannot be enabled. */
+function ProfilesCard() {
+  const { data, reload } = useApi<any>('/api/admin/profiles');
+  const toast = useToast();
+  if (!data) return null;
+  return (
+    <Card title={L('پروفایل‌های اتصال', 'Connection profiles')}>
+      <div className="mb-2 text-xs text-muted ltr">Xray-core {data.xrayVersion ?? '—'}</div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <tbody>
+            {data.profiles.map((p: any) => (
+              <tr key={p.id} className="border-b border-line last:border-0">
+                <td className="p-2"><div className="ltr font-medium">{L(p.name.fa, p.name.en)}</div><div className="ltr text-[11px] text-muted">{p.id}</div></td>
+                <td className="p-2">{p.availability.active ? <span className="text-ok">{L('فعال‌پذیر', 'Available')}</span> : <span className="text-muted">{p.availability.reason}{p.availability.upgrade ? ` — ${p.availability.upgrade}` : ''}</span>}</td>
+                <td className="p-2">{p.status === 'supported' && <Toggle checked={p.adminEnabled} onChange={async (v) => { try { await put(`/api/admin/profiles/${p.id}`, { enabled: v }); reload(); } catch (e) { toast((e as Error).message, 'bad'); } }} />}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }

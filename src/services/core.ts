@@ -19,6 +19,8 @@ import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
 import { SysResources } from './sysres.js';
 import { GeoService, emojiFlag, type GeoCountry } from './geo.js';
+import { availability } from '../profiles/registry.js';
+import { profileFor } from '../adapters/xray/service.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
@@ -908,7 +910,11 @@ export class PanelCore {
     const inbounds = this.protocolEnabled('xray') ? this.listInbounds().filter((i) => i.enabled && (i.settings.security !== 'reality' || i.settings.realityPublicKey)) : [];
     const count = (edge: boolean) => {
       const m = new Map<string, number>();
-      for (const ib of inbounds) if (!edge || edgeCapable(ib, this.settings.network.xhttpOnEdge)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib, edge).length);
+      for (const ib of inbounds) if (!edge || edgeCapable(ib, this.settings.network.xhttpOnEdge)) m.set(ib.protocol, (m.get(ib.protocol) ?? 0) + clientVariants(ib, edge).filter((v) => {
+          const pr = profileFor(ib, v, { httpOnly: edge });
+          const ver = this.xray.binary?.version;
+          return !pr || ((!ver || availability(pr, ver).active) && this.profileEnabled(pr.id));
+        }).length);
       return m;
     };
     const perProtoDirect = count(false);
