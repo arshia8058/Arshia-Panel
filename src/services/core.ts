@@ -155,6 +155,7 @@ export class PanelCore {
       testResults: () => this.testResults('xray'),
       remark: (u, ib, ep, v) => this.remark(u.username, ib.protocol, v.label, this.serverLabel(ep)),
       reality: () => this.realityKeys(),
+      directTls: () => this.directTlsEnabled(),
       basePath: o.basePath
     });
     this.mtproto = new MtprotoAdapter({
@@ -228,6 +229,96 @@ export class PanelCore {
       return null;
     }
     return this.realityCache;
+  }
+
+  // ---------------------------------------------------------------- direct TLS (raw VLESS + TLS, panel's own certificate)
+
+  /** The certificate the panel terminates TLS with, decrypted from panel state; null when not configured. */
+  directTlsKeys(): { certPem: string; keyPem: string; sni: string; createdAt: number } | null {
+    const enc = this.settings.getState('directTls');
+    if (!enc) return null;
+    try {
+      const v = JSON.parse(this.box.decrypt(enc));
+      return v && typeof v.certPem === 'string' && typeof v.keyPem === 'string' && typeof v.sni === 'string' ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  directTlsEnabled(): boolean {
+    return this.directTlsKeys() != null;
+  }
+
+  /** Public view of the direct-TLS certificate: never includes the private key. */
+  directTlsInfo(): { enabled: boolean; sni?: string; createdAt?: number; notAfter?: string; certPath?: string } {
+    const k = this.directTlsKeys();
+    if (!k) return { enabled: false };
+    let notAfter: string | undefined;
+    try {
+      notAfter = new crypto.X509Certificate(k.certPem).validTo;
+    } catch {
+      /* reported by the API when saving; a stored cert that no longer parses still shows as configured */
+    }
+    return { enabled: true, sni: k.sni, createdAt: k.createdAt, notAfter, certPath: path.join(this.o.dataDir, 'tls', 'cert.pem') };
+  }
+
+  /**
+   * Stores a certificate + key and enables raw VLESS + TLS on the panel port.
+   * Validation is real (not a regex on the text): the certificate must parse, its key must belong to it, and the
+   * chosen SNI must be covered by the certificate — otherwise every client would fail the handshake.
+   */
+  saveDirectTls(input: { certPem: string; keyPem: string; sni: string }): { ok: true; info: ReturnType<PanelCore['directTlsInfo']> } {
+    const certPem = input.certPem.trim();
+    const keyPem = input.keyPem.trim();
+    const sni = hostOnly(input.sni);
+    if (!certPem.includes('BEGIN CERTIFICATE')) throw new Error('certificate must be PEM (BEGIN CERTIFICATE)');
+    if (!keyPem.includes('PRIVATE KEY')) throw new Error('key must be PEM (PRIVATE KEY)');
+    if (!sni || net.isIP(sni)) throw new Error('SNI must be a host name the certificate is issued for (not an IP)');
+    let cert: crypto.X509Certificate;
+    let key: crypto.KeyObject;
+    try {
+      cert = new crypto.X509Certificate(certPem);
+    } catch {
+      throw new Error('certificate does not parse as X.509');
+    }
+    try {
+      key = crypto.createPrivateKey(keyPem);
+    } catch {
+      throw new Error('private key does not parse (encrypted keys are not supported; upload an unencrypted PEM)');
+    }
+    if (!cert.checkPrivateKey(key)) throw new Error('the private key does not match the certificate');
+    if (!cert.checkHost(sni)) throw new Error(`the certificate is not valid for "${sni}" (check its CN/SAN)`);
+    if (new Date(cert.validTo).getTime() < Date.now()) throw new Error(`the certificate expired on ${cert.validTo}`);
+    const dir = path.join(this.o.dataDir, 'tls');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const certFile = path.join(dir, 'cert.pem');
+    const keyFile = path.join(dir, 'key.pem');
+    fs.writeFileSync(certFile, certPem, { mode: 0o600 });
+    fs.writeFileSync(keyFile, keyPem, { mode: 0o600 });
+    const state = { certPem, keyPem, sni, createdAt: Date.now() };
+    this.settings.setState('directTls', this.box.encrypt(JSON.stringify(state)));
+    // one inbound row, created on demand (never seeded): VLESS raw + TLS, served on the direct endpoint only
+    const now = Date.now();
+    const row = this.db.prepare('SELECT id FROM inbounds WHERE tag = ?').get('vless-tls-raw') as { id: number } | undefined;
+    const settingsJson = JSON.stringify({ security: 'tls', tlsSni: sni, certFile, keyFile });
+    if (row) this.db.prepare('UPDATE inbounds SET enabled = 1, settings = ?, path = ? WHERE id = ?').run(settingsJson, '', row.id);
+    else this.db.prepare("INSERT INTO inbounds(tag, protocol, transport, path, enabled, settings, created_at) VALUES ('vless-tls-raw', 'vless', 'raw', '', 1, ?, ?)").run(settingsJson, now);
+    void this.syncAdapters();
+    return { ok: true, info: this.directTlsInfo() };
+  }
+
+  /** Turns the feature off and removes the certificate and its inbound row. */
+  clearDirectTls(): void {
+    this.settings.setState('directTls', '');
+    this.db.prepare("DELETE FROM inbounds WHERE tag = 'vless-tls-raw'").run();
+    for (const f of ['cert.pem', 'key.pem']) {
+      try {
+        fs.rmSync(path.join(this.o.dataDir, 'tls', f), { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    void this.syncAdapters();
   }
 
   probe(): { uuid: string; password: string; mtSecret: string } {

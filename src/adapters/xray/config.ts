@@ -21,10 +21,16 @@ export interface InboundRow {
 
 export interface InboundSettings {
   method?: string;
-  /** 'reality' = REALITY TLS terminated by Xray (raw TLS on the panel port, routed by SNI). */
-  security?: 'none' | 'reality';
+  /** 'reality' = REALITY TLS terminated by Xray; 'tls' = a real certificate terminated by Xray (raw TCP only).
+   *  Both receive the raw ClientHello on the panel port and are routed by SNI. */
+  security?: 'none' | 'reality' | 'tls';
   /** REALITY: server name clients put in the ClientHello (also the gateway's routing key). */
   sni?: string;
+  /** tls: the certificate's name — the SNI clients must send (also the gateway's routing key). */
+  tlsSni?: string;
+  /** tls: PEM files written by the panel into <data>/tls (never inside the inbound row itself). */
+  certFile?: string;
+  keyFile?: string;
   /** REALITY: real TLS site whose handshake is borrowed (host:port). */
   target?: string;
   /** XHTTP: client modes offered in subscriptions (the server accepts every mode). */
@@ -95,8 +101,8 @@ export interface XrayParams {
   sni: string;
   fingerprint: string;
   remark: string;
-  /** 'reality' when the link uses REALITY (then tls is false and pbk/sid are set). */
-  security?: 'reality';
+  /** 'reality' when the link uses REALITY (then tls is false and pbk/sid are set); 'tls' for a real certificate. */
+  security?: 'reality' | 'tls';
   pbk?: string;
   sid?: string;
   flow?: string;
@@ -134,7 +140,9 @@ export function parseEmail(email: string): { userId: number | null; tag: string;
 function clientFor(ib: InboundRow, email: string, uuid: string, password: string): Record<string, unknown> {
   switch (ib.protocol) {
     case 'vless':
-      return ib.transport === 'raw' && ib.settings.security === 'reality' ? { id: uuid, email, level: 0, flow: 'xtls-rprx-vision' } : { id: uuid, email, level: 0 };
+      // Vision flow: raw VLESS with REALITY or with a real certificate (both are raw TLS on the panel port)
+      const vision = ib.transport === 'raw' && ib.protocol === 'vless' && (ib.settings.security === 'reality' || ib.settings.security === 'tls');
+      return vision ? { id: uuid, email, level: 0, flow: 'xtls-rprx-vision' } : { id: uuid, email, level: 0 };
     case 'vmess':
       return { id: uuid, email, level: 0 };
     case 'trojan':
@@ -187,13 +195,24 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     const settings: Record<string, unknown> =
       ib.protocol === 'vless' ? { clients, decryption: 'none' } : ib.protocol === 'shadowsocks' ? { clients, network: 'tcp' } : { clients };
     const reality = ib.settings.security === 'reality';
+    const directTls = ib.settings.security === 'tls';
     if (reality && !i.reality) continue;
+    // TLS terminated by Xray itself: it needs the certificate files the panel wrote to <data>/tls
+    if (directTls && (!ib.settings.certFile || !ib.settings.keyFile)) continue;
     const path = ib.transport === 'xhttp' && !reality ? (i.basePath || '') + ib.path : ib.path;
     const stream: Record<string, unknown> = { ...streamSettings(ib.transport, path), sockopt: rawPiped(ib) ? { acceptProxyProtocol: true } : { trustedXForwardedFor: ['X-Forwarded-For'] } };
     if (reality) {
       const target = ib.settings.target || DEFAULT_REALITY.target;
       stream.security = 'reality';
       stream.realitySettings = { target, serverNames: [ib.settings.sni || target.split(':')[0]], privateKey: i.reality!.privateKey, shortIds: [i.reality!.shortId] };
+    } else if (directTls) {
+      stream.security = 'tls';
+      stream.tlsSettings = {
+        certificates: [{ certificateFile: ib.settings.certFile, keyFile: ib.settings.keyFile }],
+        serverName: ib.settings.tlsSni || undefined,
+        alpn: ['h2', 'http/1.1'],
+        minVersion: '1.2'
+      };
     }
     inbounds.push({ tag: ib.tag, listen: '127.0.0.1', port: ib.internalPort, protocol: ib.protocol, settings, streamSettings: stream });
   }
@@ -253,6 +272,11 @@ export function paramsFor(user: AdapterUser, ib: InboundRow, ep: Endpoint, remar
     // REALITY replaces TLS: the panel port must receive the raw ClientHello, so an HTTPS front (ep.tls) does not apply.
     Object.assign(base, { tls: false, host: '', security: 'reality', sni: ib.settings.sni || (ib.settings.target || DEFAULT_REALITY.target).split(':')[0], pbk: ib.settings.realityPublicKey, sid: ib.settings.realityShortId, fingerprint: ep.fingerprint || 'chrome' });
     if (ib.transport === 'raw') base.flow = 'xtls-rprx-vision';
+  } else if (ib.settings.security === 'tls') {
+    // a real certificate terminated by Xray: real TLS on the panel port, so the link carries TLS + the certificate's name
+    Object.assign(base, { tls: true, security: 'tls', host: '', sni: ib.settings.tlsSni || ep.address, fingerprint: ep.fingerprint || 'chrome' });
+    if (base.path) base.path = ib.path;
+    if (ib.transport === 'raw' && ib.protocol === 'vless') base.flow = 'xtls-rprx-vision';
   }
   return base;
 }
@@ -365,6 +389,7 @@ export function parseShareLink(link: string): XrayParams {
   if (transport === 'grpc') out.mode = q.get('mode') === 'multi' ? 'multi' : 'gun';
   if (transport === 'xhttp') out.mode = q.get('mode') || 'auto';
   if (reality) Object.assign(out, { security: 'reality', pbk: q.get('pbk') || '', sid: q.get('sid') || '' });
+  else if (out.tls) out.security = 'tls';
   if (transport === 'raw' && !reality && security !== 'tls') throw new Error('plain TCP without TLS/REALITY is not offered by this panel');
   return out;
 }

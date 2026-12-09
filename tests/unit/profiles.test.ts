@@ -20,12 +20,16 @@ describe('Connection Profile registry', () => {
     expect(findProfile('vless', 'httpupgrade', 'reality')).toBeUndefined();
   });
   it('host limits are listed as unsupported_on_host with a reason, not hidden', () => {
-    for (const id of ['vless-raw-none', 'vless-raw-tls', 'vless-grpc-gun-tls', 'vless-grpc-gun-reality', 'shadowsocks-grpc-gun-none', 'vless-xhttp-stream-up-tls']) {
+    for (const id of ['vless-raw-none', 'vless-grpc-gun-tls', 'vless-grpc-gun-reality', 'shadowsocks-grpc-gun-none', 'vless-xhttp-stream-up-tls']) {
       const p = getProfile(id);
       expect(p, id).toBeDefined();
       expect(p!.status).toBe('unsupported_on_host');
       expect(p!.reason).toBeTruthy();
     }
+    // raw + TLS became a supported profile (v1.8.0): offered once the panel holds a certificate, gated at runtime
+    const tls = getProfile('vless-raw-tls');
+    expect(tls!.status).toBe('supported');
+    expect(tls!.requiresDirectTls).toBe(true);
   });
   it('validateCombo: REALITY only for VLESS over raw/XHTTP/gRPC; TLS not over raw/gRPC on this host', () => {
     expect(validateCombo({ protocol: 'vless', transport: 'raw', security: 'reality' })).toEqual({ ok: true });

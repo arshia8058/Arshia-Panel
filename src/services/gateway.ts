@@ -36,6 +36,16 @@ export function clientHelloSni(b: Buffer): string | null {
 
 export const WS_CHECK_PATH = '/.well-known/arshia-ws-check';
 
+/**
+ * SNI routing for a TLS ClientHello on the panel port. An exact match wins; an unknown name is handed to a
+ * REALITY route (it borrows a real site's handshake) and never to a raw-TLS route, whose certificate would not
+ * match the name the client asked for. Exported for tests.
+ */
+export function pickSniRoute<T extends { sni?: string; realityFallback?: boolean }>(routes: T[], sni: string | null | undefined): T | undefined {
+  const name = (sni || '').toLowerCase();
+  return routes.find((r) => (r.sni || '').toLowerCase() === name) ?? routes.find((r) => r.realityFallback);
+}
+
 export interface GatewayDeps {
   httpServer: http.Server;
   basePath: string;
@@ -211,16 +221,22 @@ export class Gateway {
     const onData = (d: Buffer) => {
       buf = buf.length ? Buffer.concat([buf, d]) : d;
       if (buf.length < 5) return;
-      // TLS ClientHello → REALITY (wait for the whole record: post-quantum key shares make it > 1 segment)
+      // TLS ClientHello → the inbound that owns this SNI (wait for the whole record: post-quantum key shares
+      // make it larger than one segment). REALITY and raw TLS both live here: an exact SNI match wins; an unknown
+      // SNI goes to a REALITY route (it borrows a real site's handshake) and is never handed to the raw-TLS
+      // inbound, whose certificate would not match the name the client asked for.
       if (buf[0] === 0x16 && buf[1] === 0x03) {
         const need = 5 + buf.readUInt16BE(3);
         if (buf.length < need && buf.length < 16 * 1024) return;
         const routes = [...this.d.routes().values()].filter((r) => r.sni);
         if (routes.length) {
-          finish();
           const sni = clientHelloSni(buf);
-          const r = routes.find((x) => x.sni!.toLowerCase() === sni) ?? routes[0];
-          return this.pipe(sock, buf, r);
+          const r = pickSniRoute(routes, sni);
+          if (r) {
+            finish();
+            return this.pipe(sock, buf, r);
+          }
+          // no inbound owns this SNI and no REALITY route can absorb it: drop it instead of leaking a mismatch
         }
       }
       const http = looksLikeHttp(buf);

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApi } from '../lib/hooks';
 import { del, post, put, withBase } from '../lib/api';
-import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Toggle, useConfirm, useToast } from '../components/ui';
+import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, bytes, dateTime, fa } from '../lib/format';
 import { UpdatePanel } from './UpdatePanel';
@@ -58,6 +58,61 @@ function SectionForm({ section, fields, can, onSaved }: { section: string; field
   );
 }
 
+/**
+ * Raw VLESS + TLS: the panel terminates TLS itself with this certificate (no HTTPS edge needed). The key is
+ * written to <data>/tls with 0600 and never returned by the API; the SNI must be covered by the certificate.
+ */
+function DirectTlsCard({ canManage }: { canManage: boolean }) {
+  const { data, reload } = useApi<any>('/api/admin/system/direct-tls');
+  const [form, setForm] = useState({ sni: '', certPem: '', keyPem: '' });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const toast = useToast();
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try {
+      await post('/api/admin/system/direct-tls', form);
+      toast(L('گواهی ذخیره شد؛ VLESS TCP-TLS فعال است', 'Certificate saved; VLESS TCP-TLS is enabled'));
+      setForm({ sni: '', certPem: '', keyPem: '' });
+      reload();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  const clear = async () => {
+    setBusy(true); setErr(null);
+    try { await del('/api/admin/system/direct-tls'); toast(L('حذف شد', 'Removed')); reload(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <Card
+      title={L('VLESS خام + TLS (گواهی خود پنل)', 'Raw VLESS + TLS (panel certificate)')}
+      className="lg:col-span-2"
+      action={data?.enabled ? <Badge tone="ok">{L('فعال', 'enabled')}</Badge> : <Badge>{L('غیرفعال', 'disabled')}</Badge>}
+    >
+      <p className="mb-3 text-xs text-muted">
+        {L('Xray خودش TLS را روی همان پورت پنل پایان می‌دهد و کانفیگ با SNI مسیریابی می‌شود؛ نیازی به لبهٔ HTTPS نیست. گواهی باید برای همین نام معتبر باشد (Let’s Encrypt یا گواهی خودامضا). با گواهی خودامضا کلاینت باید «allow insecure» یا پین اثر انگشت را روشن کند.',
+           'Xray terminates TLS itself on the panel port and the ClientHello is routed by SNI — no HTTPS edge involved. The certificate must be valid for this name (Let’s Encrypt or self-signed). With a self-signed certificate the client must allow insecure / pin the fingerprint.')}
+      </p>
+      {data?.enabled && (
+        <div className="mb-3 space-y-1 text-xs">
+          <div className="ltr">SNI: <code>{data.sni}</code></div>
+          <div className="ltr text-muted">{L('انقضا', 'expires')}: {data.notAfter ?? '—'}</div>
+        </div>
+      )}
+      {canManage && (
+        <div className="space-y-2">
+          <Field label="SNI"><Input className="ltr" placeholder="panel.example.com" value={form.sni} onChange={(e) => setForm({ ...form, sni: e.target.value })} /></Field>
+          <Field label={L('گواهی (PEM)', 'Certificate (PEM)')}><Textarea rows={3} className="ltr" placeholder="-----BEGIN CERTIFICATE-----" value={form.certPem} onChange={(e) => setForm({ ...form, certPem: e.target.value })} /></Field>
+          <Field label={L('کلید خصوصی (PEM، بدون رمز)', 'Private key (PEM, unencrypted)')}><Textarea rows={3} className="ltr" placeholder="-----BEGIN PRIVATE KEY-----" value={form.keyPem} onChange={(e) => setForm({ ...form, keyPem: e.target.value })} /></Field>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" loading={busy} disabled={!form.sni.trim() || !form.certPem.trim() || !form.keyPem.trim()} onClick={save}>{data?.enabled ? L('جایگزینی گواهی', 'Replace certificate') : L('فعال‌سازی', 'Enable')}</Button>
+            {data?.enabled && <Button variant="danger" loading={busy} onClick={clear}>{L('حذف و غیرفعال‌سازی', 'Remove & disable')}</Button>}
+          </div>
+          {err && <div className="text-xs text-bad">{err}</div>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function Security() {
   const me = useApi<any>('/api/auth/me');
   const sessions = useApi<any>('/api/auth/sessions');
@@ -87,6 +142,7 @@ function Security() {
           </div>
         ) : <Button onClick={async () => setTfa(await post('/api/auth/2fa/setup'))}>{L('راه‌اندازی 2FA', 'Set up 2FA')}</Button>}
       </Card>
+      <DirectTlsCard canManage={me.data?.role === 'owner'} />
       <Card title={L('نشست‌های فعال', 'Active sessions')} className="lg:col-span-2" action={<Button size="sm" onClick={() => run(() => post('/api/auth/sessions/revoke-others'), L('بسته شد', 'Revoked'))}>{L('بستن بقیه', 'Revoke others')}</Button>}>
         {sessions.data?.items.map((s: any) => (
           <div key={s.id} className="ltr flex flex-wrap items-center gap-2 border-b border-line py-2 text-xs last:border-0">

@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.8.0] - 2026-12-09
+Raw VLESS + TLS: the panel terminates TLS itself with a real certificate (no HTTPS edge in the path).
+- **New profile `vless-raw-tls` ("TCP-TLS").** Xray serves a `raw` (TCP) VLESS inbound with `streamSettings.security: "tls"`,
+  `tlsSettings.certificates` pointing at the panel's own PEM files, ALPN h2/http/1.1, and the XTLS Vision flow on both the
+  inbound user and the client link (`flow=xtls-rprx-vision`). Client links carry `security=tls&sni=<name>&fp=…`.
+- **Same single port, routed by SNI.** The gateway already pipes a TLS ClientHello to a loopback inbound; REALITY and raw TLS now
+  coexist: an exact SNI match wins, an unknown name goes to a REALITY route (which borrows a real site's handshake) and is
+  **never** handed to the raw-TLS inbound — a wrong certificate would fail in the client's face. Pure rule
+  `pickSniRoute()` is unit-tested.
+- **Certificate lifecycle** (`GET/POST/DELETE /api/admin/system/direct-tls`, owner only; Settings → Security card). Validation is
+  real, not a regex: the certificate must parse as X.509, its private key must belong to it (`checkPrivateKey`), the SNI must be
+  covered by the certificate (`checkHost`) and the certificate must not be expired — otherwise the save is refused with the
+  reason. The key is stored encrypted in panel state and written to `<data>/tls/key.pem` with mode 0600; **the API never returns
+  key material** (asserted by a test that greps the response bodies). Saving creates the `vless-tls-raw` inbound; clearing
+  removes the inbound, the files and the state.
+- **Gating:** the profile is listed as supported but inactive until a certificate exists
+  (`requiresDirectTls` + `availability(profile, version, { directTls })`), so no user is ever handed a link that cannot complete
+  a handshake. `validateCombo` still rejects plain raw TCP (no TLS) and raw TLS for non-VLESS protocols.
+- Tests: 216 passing (8 new: registry gate, generated server config incl. the skipped-without-files case, link round-trip,
+  SNI routing rules, API lifecycle, 0600 file modes, no-key-leak). NOT verified here: a live handshake — this VM may not run a
+  proxy; the TLS terminator is Xray-core itself and the config/link are asserted as data.
+
 ## [1.7.3] - 2026-12-09
 Reliability audit: one corrupt row can no longer take down the panel.
 - **A corrupt JSON cell broke the whole feature, not just the row.** `listInbounds()`, `adapterUsers()`, the user list, the

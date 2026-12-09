@@ -526,7 +526,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     /** Connection Profile registry with host support and Xray version gating (shared source of truth for the UI). */
     s.get('/api/admin/profiles', { preHandler: perm('protocols.manage') }, async () => {
       const version = core.xray.binary?.version ?? null;
-      return { xrayVersion: version, profiles: PROFILES.map((p) => ({ ...p, adminEnabled: core.profileEnabled(p.id), availability: availability(p, version) })) };
+      return { xrayVersion: version, profiles: PROFILES.map((p) => ({ ...p, adminEnabled: core.profileEnabled(p.id), availability: availability(p, version, { directTls: core.directTlsEnabled() }) })) };
     });
     /** Turn one supported profile off/on for every subscription (does not touch inbounds or other profiles). */
     s.put('/api/admin/profiles/:id', { preHandler: perm('protocols.manage') }, async (req) => {
@@ -535,6 +535,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!p) throw new HttpError(404, 'unknown profile');
       const b = parseBody(z.object({ enabled: z.boolean() }), req.body);
       if (b.enabled && p.status !== 'supported') throw new HttpError(400, p.reason || 'profile is not supported on this host');
+      if (b.enabled && p.requiresDirectTls && !core.directTlsEnabled()) throw new HttpError(400, 'raw TCP + TLS needs a certificate first (Settings → Security → Direct TLS)');
       core.setProfileEnabled(id, b.enabled);
       activity.log('admin', actor(req), 'profiles.toggle', id, b, req.ip);
       return { ok: true };
@@ -544,6 +545,32 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const { key } = parseBody(z.object({ key: z.string().max(80) }), req.body);
       if (key === 'all') return { results: await core.runAllTests(actor(req)) };
       return { result: await core.runTest(key, actor(req)) };
+    });
+
+    // ------------------------------------------------ direct TLS (raw VLESS + TLS with the panel's own certificate)
+    s.get('/api/admin/system/direct-tls', { preHandler: perm('dashboard.read') }, async () => core.directTlsInfo());
+    s.post('/api/admin/system/direct-tls', { preHandler: perm('system.manage') }, async (req) => {
+      const b = parseBody(
+        z.object({
+          certPem: z.string().min(50).max(64 * 1024),
+          keyPem: z.string().min(50).max(64 * 1024),
+          sni: z.string().trim().min(3).max(253)
+        }),
+        req.body
+      );
+      try {
+        const r = core.saveDirectTls(b);
+        // never log the key or the certificate body: only the name it is issued for
+        activity.log('admin', actor(req), 'system.direct_tls_set', b.sni, { sni: b.sni }, req.ip);
+        return r.info;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.delete('/api/admin/system/direct-tls', { preHandler: perm('system.manage') }, async (req) => {
+      core.clearDirectTls();
+      activity.log('admin', actor(req), 'system.direct_tls_clear', null, null, req.ip);
+      return { ok: true, ...core.directTlsInfo() };
     });
 
     // PART 6 — per-config health (every generated config, last real test, explicit status)

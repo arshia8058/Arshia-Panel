@@ -67,6 +67,8 @@ export interface ConnectionProfile {
   reason?: string;
   /** Minimum Xray-core version. */
   minXray: string;
+  /** True when this profile needs the panel's own certificate (Settings → Security → Direct TLS). */
+  requiresDirectTls?: boolean;
   /** Default enabled flag for new installs (existing installs keep their inbound rows). */
   enabledByDefault: boolean;
 }
@@ -89,7 +91,10 @@ export function validateCombo(c: { protocol: string; transport: string; security
   }
   // Host limits (single TCP port, no UDP, HTTPS edge that terminates TLS). Valid elsewhere, unsupported here.
   if (p === 'shadowsocks' && t !== 'ws') return { ok: false, host: true, reason: 'Shadowsocks is served over WebSocket only on the shared panel port' };
-  if (t === 'raw' && s !== 'reality') return { ok: false, host: true, reason: 'plain/TLS raw TCP needs its own port or certificate; this host has one TCP port and no certificate (use REALITY)' };
+  // raw TCP: only VLESS, and only behind a real security layer — REALITY, or TLS with a certificate the panel holds
+  // (Settings → Security → Direct TLS). Plain raw TCP is never offered: it is trivially fingerprinted.
+  if (t === 'raw' && s === 'tls' && p !== 'vless') return { ok: false, host: true, reason: 'TLS raw TCP is offered for VLESS only' };
+  if (t === 'raw' && s === 'none') return { ok: false, host: true, reason: 'plain raw TCP is trivially fingerprinted; use REALITY or raw TLS' };
   if (s === 'reality' && t === 'grpc') return { ok: false, host: true, reason: 'REALITY gRPC is not served by this panel (XHTTP stream-up replaces it upstream); use REALITY XHTTP' };
   if (s === 'tls' && t === 'grpc') return { ok: false, host: true, reason: 'the HTTPS edge speaks HTTP/1.1 to the panel; gRPC needs HTTP/2 to the origin' };
   if (s === 'tls' && t === 'xhttp' && mode && mode !== 'packet-up') return { ok: false, host: true, reason: 'only XHTTP packet-up passes the HTTPS edge (CDNs do not stream request bodies)' };
@@ -101,7 +106,7 @@ const modeShort: Record<string, string> = { 'packet-up': 'packet', 'stream-up': 
 export function labelFor(t: Transport, s: Security, mode?: string): string {
   if (t === 'grpc') return mode === 'multi' ? 'gRPC-multi' : 'gRPC';
   if (t === 'xhttp') return `${s === 'reality' ? 'REALITY-' : ''}XHTTP-${modeShort[mode!]}`;
-  if (t === 'raw') return s === 'reality' ? 'REALITY-Vision' : 'TCP';
+  if (t === 'raw') return s === 'reality' ? 'REALITY-Vision' : s === 'tls' ? 'TCP-TLS' : 'TCP';
   if (t === 'ws') return mode === 'ed' ? 'WS-0RTT' : 'WS';
   return 'HU';
 }
@@ -139,6 +144,7 @@ function build(): ConnectionProfile[] {
             status: v.ok ? 'supported' : 'unsupported_on_host',
             ...(v.ok ? {} : { reason: v.reason }),
             minXray: minFor(t, s, mode),
+            ...(t === 'raw' && s === 'tls' ? { requiresDirectTls: true } : {}),
             enabledByDefault: v.ok
           });
         }
@@ -168,8 +174,10 @@ export interface ProfileAvailability {
   upgrade?: string;
 }
 /** Version gate: is this profile usable with the installed Xray-core (null = unknown/not installed)? */
-export function availability(profile: ConnectionProfile, xrayVersion: string | null): ProfileAvailability {
+export function availability(profile: ConnectionProfile, xrayVersion: string | null, opts: { directTls?: boolean } = {}): ProfileAvailability {
   if (profile.status !== 'supported') return { active: false, reason: profile.reason };
+  if (profile.requiresDirectTls && !opts.directTls)
+    return { active: false, reason: 'raw TCP + TLS needs a certificate the panel terminates itself: add it in Settings → Security → Direct TLS' };
   if (!xrayVersion) return { active: false, reason: 'Xray-core version unknown (not installed or not running)' };
   if (cmpVersion(xrayVersion, profile.minXray) < 0)
     return { active: false, reason: `needs Xray-core ≥ v${profile.minXray} (installed v${xrayVersion})`, upgrade: 'Settings → Xray core: update to the latest release (the panel downloads and verifies it)' };

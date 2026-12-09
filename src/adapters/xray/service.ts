@@ -26,6 +26,8 @@ export interface XrayDeps {
   basePath: string;
   /** Admin per-profile switch (profile_settings); absent = enabled. */
   profileEnabled?(id: string): boolean;
+  /** Direct TLS: the panel holds a certificate for raw VLESS+TLS (Settings → Security). */
+  directTls?(): boolean;
 }
 
 /** How the single-port gateway reaches one inbound. */
@@ -37,6 +39,9 @@ export interface GatewayRoute {
    *  pipe = whole TCP connection with a PROXY v1 header (XHTTP by path prefix, REALITY by TLS SNI). */
   kind: 'upgrade' | 'grpc' | 'pipe';
   sni?: string;
+  /** REALITY route: an unmatched SNI may be handed to it (it borrows a real site's handshake). A raw-TLS route
+   *  (the panel's own certificate) must never be a fallback — the client would fail certificate verification. */
+  realityFallback?: boolean;
 }
 
 export class XrayAdapter implements ProtocolAdapter {
@@ -102,7 +107,14 @@ export class XrayAdapter implements ProtocolAdapter {
       if (ib.settings.security === 'reality') {
         if (!this.d.reality()) continue;
         const sni = ib.settings.sni || (ib.settings.target || '').split(':')[0];
-        m.set(`sni:${sni.toLowerCase()}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni });
+        // realityFallback: an unknown SNI is handed to REALITY (which borrows the real site's handshake)
+        m.set(`sni:${sni.toLowerCase()}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni, realityFallback: true });
+      } else if (ib.settings.security === 'tls' && ib.transport === 'raw') {
+        // the panel's own certificate, terminated by Xray: routed by the exact SNI only (never a fallback: a wrong
+        // certificate would fail the handshake in the client's face)
+        const sni = (ib.settings.tlsSni || '').toLowerCase();
+        if (!sni) continue;
+        m.set(`sni:${sni}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni });
       } else if (ib.transport === 'grpc') m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: 'grpc' });
       else m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: rawPiped(ib) ? 'pipe' : 'upgrade' });
     }
@@ -121,7 +133,7 @@ export class XrayAdapter implements ProtocolAdapter {
         for (const v of clientVariants(ib, !!ep.httpOnly)) {
           const profile = profileFor(ib, v, ep);
           // version gate: a profile the installed core cannot serve is not offered (reason via /api/admin/profiles)
-          if (profile && this.binary && !availability(profile, this.binary.version).active) continue;
+          if (profile && this.binary && !availability(profile, this.binary.version, { directTls: this.d.directTls?.() ?? false }).active) continue;
           if (profile && this.d.profileEnabled && !this.d.profileEnabled(profile.id)) continue;
           const e = entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep);
           if (profile) e.profileId = profile.id;
