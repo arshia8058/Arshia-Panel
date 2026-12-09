@@ -169,7 +169,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.get('/api/admin/users/:id/configs', { preHandler: perm('users.read') }, async (req) => {
       const id = idParam(req);
       if (!users.get(id)) throw new HttpError(404, 'user not found');
-      return { items: core.configsFor(id).map((e) => ({ protocol: e.protocol, transport: e.transport, variant: e.variant ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
+      return { items: core.configsFor(id).map((e) => ({ protocol: e.protocol, transport: e.transport, variant: e.variant ?? null, profileId: e.profileId ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
     });
 
     s.get('/api/admin/users/:id/traffic', { preHandler: perm('users.read') }, async (req) => {

@@ -271,6 +271,22 @@ for (const link of xrayLinks) {
 }
 record(`subscription carries ≥ 12 Xray configs, all passing real traffic`, xrayLinks.length >= 12 && variants.every((v) => v.ok), `${variants.filter((v) => v.ok).length}/${xrayLinks.length}`);
 
+// Connection Profiles: every registry profile this subscription offers must have passed a real Xray handshake above;
+// a subscription config without a registry profile, or a profile that is not supported+active, is a failure.
+{
+  const reg = await api('GET', '/api/admin/profiles');
+  const byId = new Map(reg.profiles.map((p) => [p.id, p]));
+  const cfgs = (await api('GET', `/api/admin/users/${user.id}/configs`)).items.filter((c) => c.protocol !== 'mtproto');
+  // match on the link without its #remark (vmess: without "ps"), since remarks may be tailored per subscription
+  const key = (l) => (l.startsWith('vmess://') ? (({ ps, ...o }) => JSON.stringify(o))(JSON.parse(Buffer.from(l.slice(8), 'base64').toString())) : l.split('#')[0]);
+  const subKeys = new Map(xrayLinks.map((l, i) => [key(l), !!variants[i]?.ok]));
+  const seen = new Map();
+  for (const c of cfgs) if (subKeys.has(key(c.link))) seen.set(c.profileId, (seen.get(c.profileId) ?? true) && subKeys.get(key(c.link)));
+  const bad = [...seen].filter(([id, ok]) => !ok || !byId.get(id)?.availability?.active).map(([id]) => String(id));
+  const untested = reg.profiles.filter((p) => p.availability.active && !seen.has(p.id)).map((p) => p.id);
+  record(`every offered Connection Profile passed a real Xray handshake (${seen.size} profiles)`, seen.size > 0 && !bad.length, bad.length ? `failing/unregistered: ${bad.join(', ')}` : `not offered on this endpoint/settings: ${untested.length}`);
+}
+
 const tg = links.find((l) => l.startsWith('tg://'));
 if (tg) {
   const q = new URL(tg.replace('tg://proxy', 'http://x/proxy')).searchParams;
