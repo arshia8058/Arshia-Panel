@@ -42,3 +42,16 @@ Branch: `feat/connection-profiles`. Main stays at v1.4.0 until every increment b
 - gRPC over the HTTPS edge: edge speaks HTTP/1.1 to the origin → unsupported_on_host.
 - Raw TCP without REALITY: needs its own port or a certificate → unsupported_on_host.
 - QUIC/Hysteria2/TUIC are not Xray stream transports in this panel and need UDP → not in the registry dimensions (documented here, host has no UDP).
+
+## Status at release (v1.5.0)
+
+All increments above are in v1.5.0 except these, left deliberately for a later release:
+- Traffic statistics stay per inbound (Xray counts per user email `u<id>.<tag>`; variants of one inbound share it), so
+  there is no per-profile traffic figure. The user's config list shows each config's profile id (tooltip).
+- User edit/renew still grant access by protocol (allowed protocols); renewing never changes links. No per-user profile
+  selection.
+- The add-inbound form creates WS/HTTPUpgrade inbounds only (as in v1.4.0); gRPC/XHTTP/REALITY inbounds are seeded.
+
+Verified in CI on the branch (run 48266419666): unit/integration (node:sqlite and sql.js), real connectivity in the
+container (every offered profile + XHTTP stream-one via the modes setting), HTTPS edge, upgrade v1.3.1/v1.4.0 → 1.5.0 →
+rollback (10/10, 21 links identical, tailored v2rayNG subscription byte-identical).

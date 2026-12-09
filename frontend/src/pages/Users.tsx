@@ -252,7 +252,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
               <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl border border-line/70 bg-panel2/40 p-2.5">
                 <Badge tone="accent" className="uppercase">{c.protocol === 'shadowsocks' ? 'SS' : c.protocol}</Badge>
                 {c.variant && <Badge tone="blue">{c.variant}</Badge>}
-                <span className="ltr min-w-0 flex-1 truncate text-xs" title={c.remark}>{c.remark}</span>
+                <span className="ltr min-w-0 flex-1 truncate text-xs" title={c.profileId ? `${c.remark}\n${L('پروفایل', 'Profile')}: ${c.profileId}` : c.remark}>{c.remark}</span>
                 <CopyButton text={c.link} />
                 <QrButton text={c.link} title={c.remark} />
                 {c.extra?.tme && <CopyButton text={c.extra.tme} label="t.me" />}
