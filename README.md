@@ -61,6 +61,7 @@
 | تعداد پورت لازم | یک پورت TCP برای همه‌چیز |
 | منبع برچسب وضعیت پروتکل | تست اتصال واقعی، نه اعلام دستی |
 | پروکسی تلگرام داخلی | بله (MTProto با secret نوع `dd` برای هر کاربر) |
+| کانال اسپانسر تلگرام (ad tag) | بله، اختیاری (v1.4.0) — راهنما: [`docs/MTPROTO-AD-TAG.md`](docs/MTPROTO-AD-TAG.md) |
 | چند مدیر با نقش، 2FA، لاگ ممیزی | بله |
 | به‌روزرسانی درون‌پنلی با rollback خودکار | بله (فقط در نسخهٔ انتشار/باندل) |
 
@@ -141,7 +142,7 @@
 | VMess | WS، WS-0RTT، HTTPUpgrade، gRPC | ✅ Fully Operational | |
 | Trojan | WS، WS-0RTT، HTTPUpgrade، gRPC | ✅ Fully Operational | |
 | Shadowsocks | WebSocket (قاب‌بندی v2ray-plugin) | 🟡 Partially Supported | با کلاینت Xray تست شده؛ کلاینت باید پلاگین SIP003 v2ray-plugin داشته باشد؛ از اشتراک اپ‌های مبتنی بر Xray-core حذف می‌شود |
-| Telegram MTProto | TCP خام، secret نوع `dd` | 🟡 Partially Supported | خود پروکسی کار می‌کند (تست واقعی resPQ با تلگرام)، اما **Fake-TLS (`ee`) و ad tag پیاده‌سازی نشده‌اند** |
+| Telegram MTProto | TCP خام، secret نوع `dd` | 🟡 Partially Supported | خود پروکسی کار می‌کند (تست واقعی resPQ با تلگرام). از v1.4.0 **کانال اسپانسر (ad tag) از طریق میدل‌پروکسی تلگرام** پشتیبانی می‌شود (فقط با میدل‌پروکسی جعلی محلی تست شده). **Fake-TLS (`ee`) پیاده نشده** |
 | HTTP/2 | به‌عنوان ترنسپورت (gRPC، XHTTP h2) | ✅ Fully Operational | پروتکل پروکسی مستقلی نیست |
 | Shadowsocks خام (شامل SS-2022) | — | ❌ Unsupported | بایت‌های تصادفی اول اتصال روی یک پورت از MTProto قابل تفکیک نیستند |
 | VLESS خام + TLS با گواهی خود | — | ❌ Unsupported | TLS روی این پورت در اختیار مسیریابی SNI برای REALITY است |

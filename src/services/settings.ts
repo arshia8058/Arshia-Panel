@@ -58,7 +58,8 @@ export const mtprotoSettingsSchema = z.object({
     '4': '149.154.167.91',
     '5': '91.108.56.100'
   }),
-  /** Ad-tag from @MTProxybot is NOT supported (requires middle proxies); kept explicit for honesty. */
+  /** Sponsored-channel ad tag from @MTProxybot (32 hex). Empty = off (direct to DCs, no middle proxy). */
+  adTag: z.string().trim().toLowerCase().regex(/^([0-9a-f]{32})?$/, 'ad tag must be 32 hex characters (from @MTProxybot) or empty').default(''),
   connectTimeoutMs: z.number().int().min(1000).max(60000).default(10000)
 });
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.4.0] - 2026-12-09
+Telegram sponsored channel (MTProxy ad tag).
+- **New setting `mtproto.adTag`** (Telegram Proxy page → "Sponsored channel"): 32 hex chars from @MTProxybot (`/newproxy`),
+  validated server-side (zod) and in the UI. **Empty = off: the direct-to-DC path is unchanged.**
+- **Middle proxy (ME) client** in pure Node (`src/adapters/mtproto/middle.ts`), same wire format as official MTProxy / mtg v1:
+  `getProxySecret` + `getProxyConfig` fetched from core.telegram.org, cached in `<data>/mtproto/`, refreshed daily, cache used
+  when the fetch fails; ME picked by (signed) DC id from proxy-multi.conf (media DCs, then |dc|, then `default`);
+  RPC_NONCE → AES-256-CBC keys (md5/sha1 over nonces, addresses, proxy secret) → RPC_HANDSHAKE; CRC32 frames with seq numbers
+  (-2, -1, 0…) and 0x04 padding; each client message sent as RPC_PROXY_REQ (flags HAS_AD_TAG|MAGIC|EXTMODE2 + transport flags,
+  extra block with the 0xdb1e26ae proxy-tag field); RPC_PROXY_ANS / RPC_SIMPLE_ACK / RPC_CLOSE_EXT / RPC_PING handled.
+- **Fallback:** if no ME exists for the DC, it is unreachable or its handshake fails, the connection goes direct to the DC
+  (logged, rate-limited to once a minute). `dd` secrets, the shared single port and Xray routing are unaffected.
+- **Status:** `GET /api/admin/mtproto` → `middleProxy` (state off / no_config / connected / fallback_direct / idle, active/total
+  ME sessions, fallbacks, last config fetch, last error), shown on the Telegram Proxy page (Persian + English).
+- Docs: `docs/MTPROTO-AD-TAG.md` (registering with @MTProxybot; the egress IP must match the registered host).
+- Tests: local fake middle proxy (server side of the handshake, CRC/seq checks, decrypts RPC_PROXY_REQ and asserts the ad tag,
+  end-to-end relay with a real obfuscated2 client), fallback to direct when the ME is down, cached config, tag validation,
+  empty tag = no ME. Not verified against real Telegram middle proxies.
+
 ## [1.3.2] - 2026-12-09
 Security-hardening release: owner-only data files, updates that cannot install unauthenticated bytes.
 - **The database was world-readable (`0644`).** `node:sqlite` creates `arshia-panel.db` (and `-wal`/`-shm`)

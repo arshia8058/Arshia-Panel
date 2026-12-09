@@ -1,7 +1,8 @@
 import net from 'node:net';
 import crypto from 'node:crypto';
 import type { AdapterUser, Capability, ConfigEntry, Endpoint, Health, ProtocolAdapter, StatusLabel } from '../types.js';
-import { openClientHandshake, makeClientHandshake, type Ctr } from './obfs.js';
+import { openClientHandshake, makeClientHandshake, TAG_ABRIDGED, TAG_INTERMEDIATE, type Ctr, type ParsedHandshake } from './obfs.js';
+import { MiddleProxyConfig, meConnect, proxyReq, ClientFramer, AD_TAG_RE, RPC_PROXY_ANS, RPC_SIMPLE_ACK, RPC_CLOSE_EXT, RPC_CLOSE_CONN, RPC_PING, RPC_PONG, isPrivate4, type MeSession } from './middle.js';
 import { tcpProbe } from '../../utils/net.js';
 
 interface Conn {
@@ -21,12 +22,23 @@ export interface MtprotoDeps {
   testResult(): { ok: boolean; at: number; error?: string | null } | null;
   /** Server name shown in the remark (with its country flag when known). */
   serverLabel?(ep: { serverId: number | null; name: string }): string;
+  /** Ad tag from @MTProxybot (32 hex). Empty = off: direct-to-DC, no middle proxy. */
+  adTag?(): string;
+  /** Directory for the cached proxy secret / proxy-multi.conf. */
+  meDir?: string;
+  /** Override Telegram's getProxySecret / getProxyConfig URLs (tests). */
+  meUrls?: { secret: string; config: string };
+  /** Public IPv4 Telegram sees for our egress traffic (used in the ME key derivation and RPC_PROXY_REQ). */
+  publicIp?(): string | null;
+  /** Telegram DC port (default 443; tests only). */
+  dcPort?(): number;
 }
 
 /**
  * Userland Telegram MTProto proxy (obfuscated2 transport, "dd" secure secrets), written in Node.
  * It shares the panel's TCP port: the gateway hands every non-HTTP connection to `handle()`.
- * Connections go straight to Telegram's DCs (no middle proxy, so promoted-channel ad tags are not supported).
+ * Without an ad tag, connections go straight to Telegram's DCs. With an ad tag (sponsored channel) they go through
+ * Telegram's middle proxies (see middle.ts) and fall back to the direct DC when the middle proxy is unreachable.
  */
 export class MtprotoAdapter implements ProtocolAdapter {
   readonly id = 'mtproto';
@@ -41,8 +53,51 @@ export class MtprotoAdapter implements ProtocolAdapter {
   lastError: string | null = null;
   totalConnections = 0;
   rejected = 0;
+  readonly me: MiddleProxyConfig | null;
+  meActive = 0;
+  meTotal = 0;
+  meFallbacks = 0;
+  meLastOkAt: number | null = null;
+  meLastError: string | null = null;
+  private meLogAt = 0;
 
-  constructor(private readonly d: MtprotoDeps) {}
+  constructor(private readonly d: MtprotoDeps) {
+    this.me = d.meDir ? new MiddleProxyConfig(d.meDir, d.meUrls) : null;
+  }
+
+  /** Valid configured ad tag, or null (off). */
+  adTag(): Buffer | null {
+    const t = (this.d.adTag?.() ?? '').trim();
+    return AD_TAG_RE.test(t) ? Buffer.from(t, 'hex') : null;
+  }
+
+  middleProxyStatus() {
+    const on = !!this.adTag();
+    return {
+      enabled: on,
+      configReady: !!this.me?.ready,
+      configFetchedAt: this.me?.fetchedAt ?? null,
+      configError: this.me?.lastError ?? null,
+      proxies: this.me ? [...this.me.proxies.values()].reduce((a, l) => a + l.length, 0) : 0,
+      active: this.meActive,
+      total: this.meTotal,
+      fallbacks: this.meFallbacks,
+      lastOkAt: this.meLastOkAt,
+      lastError: this.meLastError,
+      state: !on ? 'off' : !this.me?.ready ? 'no_config' : this.meLastOkAt && (!this.meLastError || this.meLastOkAt >= this.meErrAt) ? 'connected' : this.meLastError ? 'fallback_direct' : 'idle'
+    };
+  }
+  private meErrAt = 0;
+
+  private meFail(msg: string) {
+    this.meLastError = msg;
+    this.meErrAt = Date.now();
+    this.meFallbacks++;
+    if (Date.now() - this.meLogAt > 60_000) {
+      this.meLogAt = Date.now();
+      this.d.log('warn', `[mtproto] middle proxy unavailable, falling back to direct DC: ${msg}`);
+    }
+  }
 
   async detectCapability(): Promise<Capability> {
     const dc = this.d.dcs()['2'] || Object.values(this.d.dcs())[0];
@@ -68,9 +123,11 @@ export class MtprotoAdapter implements ProtocolAdapter {
 
   async start() {
     this.detectCapability().catch(() => undefined);
+    if (this.adTag()) this.me?.ensure();
   }
 
   async stop() {
+    this.me?.stop();
     for (const c of this.conns) this.close(c);
   }
 
@@ -83,6 +140,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
       allowed.add(u.id);
     }
     this.secrets = list;
+    if (this.adTag()) this.me?.ensure();
     for (const c of this.conns) if (!allowed.has(c.userId)) this.close(c);
   }
 
@@ -180,7 +238,16 @@ export class MtprotoAdapter implements ProtocolAdapter {
     this.totalConnections++;
     const conn: Conn = { userId, ip, client: sock, upstream: null };
     this.conns.add(conn);
-    const up = net.connect({ host: dcAddr, port: 443, timeout: this.d.connectTimeoutMs() });
+    const tag = this.adTag();
+    if (tag && this.me?.ready) return this.viaMiddle(conn, hs, head, dcId, dcAddr, tag);
+    this.direct(conn, hs, head, dcId, dcAddr, []);
+  }
+
+  /** Direct-to-DC relay (the only path when no ad tag is set). `prePlain`: client bytes already decrypted (fallback). */
+  private direct(conn: Conn, hs: ParsedHandshake, head: Buffer, dcId: number, dcAddr: string, prePlain: Buffer[]) {
+    const sock = conn.client;
+    const userId = conn.userId;
+    const up = net.connect({ host: dcAddr, port: this.d.dcPort?.() ?? 443, timeout: this.d.connectTimeoutMs() });
     conn.upstream = up;
     const dcHs = makeClientHandshake(hs.tag, hs.dc, null);
     const cDec: Ctr = hs.dec;
@@ -188,6 +255,10 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const pending: Buffer[] = [];
     if (head.length > 64) pending.push(head.subarray(64));
     let connected = false;
+    if (prePlain.length) {
+      pending.splice(0);
+      for (const p of prePlain) pending.push(dcHs.enc.update(p));
+    }
     const fromClient = (d: Buffer) => {
       const plain = cDec.update(d);
       this.count(userId, d.length, 0);
@@ -196,7 +267,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
       else pending.push(out);
     };
     // bytes already received after the header were decrypted lazily
-    if (pending.length) {
+    if (!prePlain.length && pending.length) {
       const extra = pending.splice(0);
       for (const b of extra) fromClient(b);
     }
@@ -226,5 +297,108 @@ export class MtprotoAdapter implements ProtocolAdapter {
     sock.on('error', end);
     sock.on('close', end);
     sock.resume();
+  }
+
+  /** Relay through a Telegram middle proxy with the ad tag; falls back to direct DC if the ME cannot be reached. */
+  private viaMiddle(conn: Conn, hs: ParsedHandshake, head: Buffer, dcId: number, dcAddr: string, tag: Buffer) {
+    const sock = conn.client;
+    const userId = conn.userId;
+    const transport = hs.tag === TAG_ABRIDGED ? 'abridged' : hs.tag === TAG_INTERMEDIATE ? 'intermediate' : 'padded';
+    const framer = new ClientFramer(transport);
+    const plainBuf: Buffer[] = [];
+    let session: MeSession | null = null;
+    let done = false;
+    const connId = crypto.randomBytes(8);
+    const clientAddr = { ip: conn.ip, port: sock.remotePort || 0 };
+    const ourIp = this.d.publicIp?.() ?? null;
+    const localIp = (sock.localAddress || '').replace(/^::ffff:/, '');
+    const ours = { ip: ourIp && (isPrivate4(localIp) || localIp.startsWith('127.')) ? ourIp : localIp, port: sock.localPort || 0 };
+    const send = (p: Buffer) => {
+      for (const m of framer.push(p)) session!.sock.write(session!.writer.frame(proxyReq({ transport, quickAck: m.quickAck, connId, client: clientAddr, ours, adTag: tag, msg: m.msg })));
+    };
+    const onClient = (d: Buffer) => {
+      const plain = hs.dec.update(d);
+      this.count(userId, d.length, 0);
+      if (!session) return void plainBuf.push(plain);
+      try {
+        send(plain);
+      } catch {
+        this.close(conn);
+      }
+    };
+    if (head.length > 64) onClient(head.subarray(64));
+    sock.on('data', onClient);
+    const end = () => {
+      if (done) return;
+      done = true;
+      this.close(conn);
+    };
+    sock.on('error', end);
+    sock.on('close', end);
+    sock.resume();
+    const addr = this.me!.pick(hs.dc);
+    if (!addr) {
+      sock.removeListener('data', onClient);
+      sock.removeListener('error', end);
+      sock.removeListener('close', end);
+      this.meFail(`no middle proxy for DC ${hs.dc}`);
+      return this.direct(conn, hs, Buffer.alloc(0), dcId, dcAddr, plainBuf.splice(0));
+    }
+    meConnect(addr, this.me!.secret!, this.d.connectTimeoutMs(), ourIp).then(
+      (s) => {
+        if (done || !this.conns.has(conn)) return void s.sock.destroy();
+        session = s;
+        conn.upstream = s.sock;
+        this.meActive++;
+        this.meTotal++;
+        this.meLastOkAt = Date.now();
+        let counted = true;
+        const release = () => {
+          if (counted) this.meActive--;
+          counted = false;
+          end();
+        };
+        s.sock.on('data', (d: Buffer) => {
+          try {
+            for (const p of s.reader.push(d)) {
+              const t = p.readUInt32LE(0);
+              if (t === RPC_PROXY_ANS) {
+                const out = hs.enc.update(framer.wrap(p.subarray(16)));
+                this.count(userId, 0, out.length);
+                sock.write(out);
+              } else if (t === RPC_SIMPLE_ACK) {
+                sock.write(hs.enc.update(framer.ack(p.subarray(12, 16))));
+              } else if (t === RPC_CLOSE_EXT || t === RPC_CLOSE_CONN) {
+                return release();
+              } else if (t === RPC_PING) {
+                const pong = Buffer.alloc(12);
+                pong.writeUInt32LE(RPC_PONG, 0);
+                p.copy(pong, 4, 4, 12);
+                s.sock.write(s.writer.frame(pong));
+              }
+            }
+          } catch (e) {
+            this.lastError = `middle proxy: ${(e as Error).message}`;
+            release();
+          }
+        });
+        s.sock.on('error', release);
+        s.sock.on('close', release);
+        sock.on('close', release);
+        try {
+          for (const p of plainBuf.splice(0)) send(p);
+        } catch {
+          release();
+        }
+      },
+      (e: Error) => {
+        if (done || !this.conns.has(conn)) return;
+        this.meFail(`${addr.host}:${addr.port}: ${e.message}`);
+        sock.removeListener('data', onClient);
+        sock.removeListener('error', end);
+        sock.removeListener('close', end);
+        this.direct(conn, hs, Buffer.alloc(0), dcId, dcAddr, plainBuf.splice(0));
+      }
+    );
   }
 }

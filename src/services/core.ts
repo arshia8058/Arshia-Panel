@@ -10,7 +10,7 @@ import { randomToken } from '../security/crypto.js';
 import type { SettingsService } from './settings.js';
 import type { LogService } from './logging.js';
 import type { ActivityService, NotificationService } from './activity.js';
-import { linkEndpoint, type PublicUrlService } from './publicurl.js';
+import { linkEndpoint, isPublicIp, type PublicUrlService } from './publicurl.js';
 import { UserService, type UserRow } from '../modules/users/service.js';
 import { XrayAdapter } from '../adapters/xray/service.js';
 import { MtprotoAdapter } from '../adapters/mtproto/service.js';
@@ -154,7 +154,17 @@ export class PanelCore {
       deviceLimit: (id) => this.users.get(id)?.deviceLimit ?? 0,
       log,
       testResult: () => this.testResults('mtproto')['mtproto'] ?? null,
-      serverLabel: (ep) => this.serverLabel(ep)
+      serverLabel: (ep) => this.serverLabel(ep),
+      adTag: () => settings.mtproto.adTag ?? '',
+      meDir: path.join(o.dataDir, 'mtproto'),
+      publicIp: () => {
+        try {
+          const h = new URL(this.publicUrl.value?.origin ?? '').hostname;
+          return isPublicIp(h) && net.isIPv4(h) ? h : null;
+        } catch {
+          return null;
+        }
+      }
     });
     this.users.onChange(() => void this.syncAdapters());
   }

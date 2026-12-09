@@ -458,6 +458,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         totalConnections: core.mtproto.totalConnections,
         rejected: core.mtproto.rejected,
         lastError: core.mtproto.lastError,
+        middleProxy: core.mtproto.middleProxyStatus(),
         test: core.testResults('mtproto').mtproto ?? null,
         endpoints: core.endpoints('mtproto').filter((e) => !e.endpoint.tls).map((e) => ({ name: e.server.name, address: e.endpoint.address, port: e.endpoint.port })),
         users: users.all().filter((u) => u.allowedProtocols.includes('mtproto')).map((u) => ({ id: u.id, username: u.username, effectiveStatus: u.effectiveStatus, active: active.get(u.id)?.conns ?? 0, ips: active.get(u.id)?.ips.size ?? 0 }))
