@@ -996,6 +996,29 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
 
     // ------------------------------------------------------------ system health
+    // ------------------------------------------------ real container resources + socket table
+    s.get('/api/admin/system/resources', { preHandler: perm('dashboard.read') }, async () => {
+      const mem = process.memoryUsage();
+      return {
+        ...ctx.sysinfo.resources(ctx.config.dataDir),
+        panel: { rss: mem.rss, heapUsed: mem.heapUsed, external: mem.external, uptimeSec: Math.round(process.uptime()) }
+      };
+    });
+    let portsCache: { at: number; value: unknown } | null = null;
+    s.get('/api/admin/ports', { preHandler: perm('dashboard.read') }, async () => {
+      if (portsCache && Date.now() - portsCache.at < 5000) return portsCache.value;
+      const direct = ctx.core.directName() || (() => {
+        try {
+          return new URL(ctx.publicUrl.value?.origin ?? '').hostname || null;
+        } catch {
+          return null;
+        }
+      })();
+      const value = await ctx.ports.report(direct || null);
+      portsCache = { at: Date.now(), value };
+      return value;
+    });
+
     s.get('/api/admin/system', { preHandler: perm('dashboard.read') }, async () => ({
       version: ctx.config.version,
       node: process.version,

@@ -1,42 +1,31 @@
 # Changelog
 
-## [1.5.0] - 2026-12-09
-Connection Profiles architecture.
-- **Registry** `src/profiles/registry.ts`: Protocol × Transport × Security (+ client mode) as separate dimensions; every
-  valid combination is a profile with a stable id (e.g. `vless-xhttp-stream-one-reality`), fa+en name, required params,
-  support status and minimum Xray-core version (cited from the official release notes). Invalid combinations are never
-  listed; host-impossible ones are listed as `unsupported_on_host` with the reason.
-- **One validation** (`validateCombo`) used by the inbound API; the UI reads `GET /api/admin/profiles`.
-- **Version gating**: profiles the installed Xray-core cannot serve are not generated; the reason and upgrade path are shown.
-- **Per-profile switch**: `PUT /api/admin/profiles/:id` + "Connection profiles" card on the Protocols page. New table
-  `profile_settings` (additive, idempotent migration; empty = previous behaviour, so upgraded installs offer exactly the
-  same links; older builds ignore it, so rollback is safe).
-- Generated configs carry `profileId` (`/api/admin/users/:id/configs`); config counts honour disabled/gated profiles;
-  client variant labels come from the registry. Per-app subscription contents are unchanged.
-- Tests: registry/validation/version-gating unit tests, migration/idempotency test, real-connectivity requires a real Xray
-  handshake for every offered profile (incl. XHTTP modes that are only selectable), new CI job upgrading the published
-  v1.3.1 and v1.4.0 ZIPs to this build and rolling back with subscription links compared.
-- Docs: `docs/PROFILES-PLAN.md`.
+## [1.7.0] - 2026-12-09
+Container-aware monitoring: the dashboard now shows the resources this container really has, and the real socket table.
+- **`GET /api/admin/system/resources`** — measured from this process's cgroup, `/proc` and `statfs`, never from `free`/`top`/`df`:
+  RAM total/used/free/% with the cgroup limit **and** `limitStatus` (set / unlimited / not readable), reclaimable cache
+  (`inactive_file`), working set, swap, host RAM only as a labelled reference; CPU effective cores, instant %, per-core %,
+  `cpu.max` quota + period, `cpu.weight`/`cpu.shares`, cpuset list, model and MHz; disk of the **container mount** with
+  filesystem/device/mount, a bounded size breakdown of the data dir (data/db/bin/backups/tmp/web/xray, cached 5 min) and an
+  honest `quotaStatus` — a container disk allocation is only `set` when the panel environment declares one
+  (`SERVER_DISK`/`ARSHIA_DISK_QUOTA_BYTES`), never inferred from the host disk.
+- **Container report** — runtime (docker / lxc / pterodactyl / kubernetes / podman / systemd-nspawn / plain `host`), OS, kernel,
+  arch, hostname, host and panel uptime, PID-1 start time (≈ container start), visible processes, `pids.current`/`pids.max`,
+  open files vs `Max open files`, uid/root, panel-declared RAM/CPU allocation, and a limits table where every row carries its
+  cgroup source file. Unreadable values are `null` and render as «نامحدود» / «قابل تشخیص نیست».
+- **`GET /api/admin/ports`** — reads `/proc/net/{tcp,tcp6,udp,udp6}` directly (works without `ss`), lists TCP `LISTEN` and bound
+  UDP sockets with address, wildcard flag, owning pid/process (from `/proc/<pid>/fd`) and well-known service. Reachability is
+  honest: loopback → `uncheckable`; UDP → `uncheckable` (cannot be measured from inside); TCP on a public address →
+  `unverified` unless a real external checker answers (`ARSHIA_PORT_CHECK_URL` with `{host}`/`{port}`/`{proto}`). A self-dial is
+  labelled a hairpin, **never** "open to the internet". Cached 5 s; at most 8 external checks per report.
+- **Dashboard UI** — RAM / CPU / storage cards with meters, per-core chips, container & limits card, and a "Network & server
+  ports" card with TCP/UDP tables, status badges and the reason for each status. Auto-refresh: resources 10 s, ports 30 s
+  (no extra load: disk sizes 5 min, sockets 5 s).
+- Tests: 202 passing (10 new unit tests over cgroup v2/v1 fixtures, allocation helpers, IPv4/IPv6 socket parsing and status
+  classification; 4 integration tests asserting measured values and that nothing is claimed confirmed without a checker).
+  Verified against this host's kernel truth (MemTotal 8,351,281,152 B = 8,155,548 kB, nproc 4, `ss` listeners 22/41185/5901).
 
-## [1.4.0] - 2026-12-09
-Telegram sponsored channel (MTProxy ad tag).
-- **New setting `mtproto.adTag`** (Telegram Proxy page → "Sponsored channel"): 32 hex chars from @MTProxybot (`/newproxy`),
-  validated server-side (zod) and in the UI. **Empty = off: the direct-to-DC path is unchanged.**
-- **Middle proxy (ME) client** in pure Node (`src/adapters/mtproto/middle.ts`), same wire format as official MTProxy / mtg v1:
-  `getProxySecret` + `getProxyConfig` fetched from core.telegram.org, cached in `<data>/mtproto/`, refreshed daily, cache used
-  when the fetch fails; ME picked by (signed) DC id from proxy-multi.conf (media DCs, then |dc|, then `default`);
-  RPC_NONCE → AES-256-CBC keys (md5/sha1 over nonces, addresses, proxy secret) → RPC_HANDSHAKE; CRC32 frames with seq numbers
-  (-2, -1, 0…) and 0x04 padding; each client message sent as RPC_PROXY_REQ (flags HAS_AD_TAG|MAGIC|EXTMODE2 + transport flags,
-  extra block with the 0xdb1e26ae proxy-tag field); RPC_PROXY_ANS / RPC_SIMPLE_ACK / RPC_CLOSE_EXT / RPC_PING handled.
-- **Fallback:** if no ME exists for the DC, it is unreachable or its handshake fails, the connection goes direct to the DC
-  (logged, rate-limited to once a minute). `dd` secrets, the shared single port and Xray routing are unaffected.
-- **Status:** `GET /api/admin/mtproto` → `middleProxy` (state off / no_config / connected / fallback_direct / idle, active/total
-  ME sessions, fallbacks, last config fetch, last error), shown on the Telegram Proxy page (Persian + English).
-- Docs: `docs/MTPROTO-AD-TAG.md` (registering with @MTProxybot; the egress IP must match the registered host).
-- Tests: local fake middle proxy (server side of the handshake, CRC/seq checks, decrypts RPC_PROXY_REQ and asserts the ad tag,
-  end-to-end relay with a real obfuscated2 client), fallback to direct when the ME is down, cached config, tag validation,
-  empty tag = no ME. Not verified against real Telegram middle proxies.
-## [1.4.0] - 2026-12-09
+## [1.6.0] - 2026-12-09
 Advanced user creation (independent protocol / domain-scheme / security / transport), operator config quotas, and per-config health.
 - **Four independent selection sections (schema 5).** A user now stores `allowed_protocols`, `allowed_schemes` (`http`/`https`),
   `allowed_securities` (`none`/`tls`/`reality`) and `allowed_transports` (`raw`/`ws`/`httpupgrade`/`grpc`/`xhttp`); an empty list
@@ -73,6 +62,42 @@ Advanced user creation (independent protocol / domain-scheme / security / transp
 - Tests: 188 passing on the merged tree (new `selection.test.ts` 16, `mtproto-proxy.test.ts` 1). Migration 5 is idempotent
   (ADD COLUMN guarded by `PRAGMA table_info`), so a rollback/re-run cannot fail on an existing column.
 
+## [1.5.0] - 2026-12-09
+Connection Profiles architecture.
+- **Registry** `src/profiles/registry.ts`: Protocol × Transport × Security (+ client mode) as separate dimensions; every
+  valid combination is a profile with a stable id (e.g. `vless-xhttp-stream-one-reality`), fa+en name, required params,
+  support status and minimum Xray-core version (cited from the official release notes). Invalid combinations are never
+  listed; host-impossible ones are listed as `unsupported_on_host` with the reason.
+- **One validation** (`validateCombo`) used by the inbound API; the UI reads `GET /api/admin/profiles`.
+- **Version gating**: profiles the installed Xray-core cannot serve are not generated; the reason and upgrade path are shown.
+- **Per-profile switch**: `PUT /api/admin/profiles/:id` + "Connection profiles" card on the Protocols page. New table
+  `profile_settings` (additive, idempotent migration; empty = previous behaviour, so upgraded installs offer exactly the
+  same links; older builds ignore it, so rollback is safe).
+- Generated configs carry `profileId` (`/api/admin/users/:id/configs`); config counts honour disabled/gated profiles;
+  client variant labels come from the registry. Per-app subscription contents are unchanged.
+- Tests: registry/validation/version-gating unit tests, migration/idempotency test, real-connectivity requires a real Xray
+  handshake for every offered profile (incl. XHTTP modes that are only selectable), new CI job upgrading the published
+  v1.3.1 and v1.4.0 ZIPs to this build and rolling back with subscription links compared.
+- Docs: `docs/PROFILES-PLAN.md`.
+
+## [1.4.0] - 2026-12-09
+Telegram sponsored channel (MTProxy ad tag).
+- **New setting `mtproto.adTag`** (Telegram Proxy page → "Sponsored channel"): 32 hex chars from @MTProxybot (`/newproxy`),
+  validated server-side (zod) and in the UI. **Empty = off: the direct-to-DC path is unchanged.**
+- **Middle proxy (ME) client** in pure Node (`src/adapters/mtproto/middle.ts`), same wire format as official MTProxy / mtg v1:
+  `getProxySecret` + `getProxyConfig` fetched from core.telegram.org, cached in `<data>/mtproto/`, refreshed daily, cache used
+  when the fetch fails; ME picked by (signed) DC id from proxy-multi.conf (media DCs, then |dc|, then `default`);
+  RPC_NONCE → AES-256-CBC keys (md5/sha1 over nonces, addresses, proxy secret) → RPC_HANDSHAKE; CRC32 frames with seq numbers
+  (-2, -1, 0…) and 0x04 padding; each client message sent as RPC_PROXY_REQ (flags HAS_AD_TAG|MAGIC|EXTMODE2 + transport flags,
+  extra block with the 0xdb1e26ae proxy-tag field); RPC_PROXY_ANS / RPC_SIMPLE_ACK / RPC_CLOSE_EXT / RPC_PING handled.
+- **Fallback:** if no ME exists for the DC, it is unreachable or its handshake fails, the connection goes direct to the DC
+  (logged, rate-limited to once a minute). `dd` secrets, the shared single port and Xray routing are unaffected.
+- **Status:** `GET /api/admin/mtproto` → `middleProxy` (state off / no_config / connected / fallback_direct / idle, active/total
+  ME sessions, fallbacks, last config fetch, last error), shown on the Telegram Proxy page (Persian + English).
+- Docs: `docs/MTPROTO-AD-TAG.md` (registering with @MTProxybot; the egress IP must match the registered host).
+- Tests: local fake middle proxy (server side of the handshake, CRC/seq checks, decrypts RPC_PROXY_REQ and asserts the ad tag,
+  end-to-end relay with a real obfuscated2 client), fallback to direct when the ME is down, cached config, tag validation,
+  empty tag = no ME. Not verified against real Telegram middle proxies.
 ## [1.3.2] - 2026-12-09
 Security-hardening release: owner-only data files, updates that cannot install unauthenticated bytes.
 - **The database was world-readable (`0644`).** `node:sqlite` creates `arshia-panel.db` (and `-wal`/`-shm`)

@@ -4,6 +4,7 @@ import { Card, ErrorBanner, Flag, Loading, PageHeader, StatCard, Badge } from '.
 import { L } from '../lib/i18n';
 import { bytes, ago, duration, fa } from '../lib/format';
 import { StatusLabel } from '../lib/common';
+import { PortsPanel, ResourcesPanel } from './Resources';
 
 // recharts (~370 KB) is loaded only after the numbers are on screen
 const DashboardCharts = lazy(() => import('./DashboardCharts'));
@@ -31,6 +32,8 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         <StatCard label={L('کل مصرف', 'Lifetime traffic')} value={bytes(d.lifetimeTraffic)} />
       </div>
       {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} location={d.location} />}
+      <ResourcesPanel />
+      <PortsPanel />
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title={L('وضعیت پروتکل‌ها', 'Protocol status')} className="lg:col-span-2" action={<button className="text-xs text-accent" onClick={() => navigate('protocols')}>{L('جزئیات', 'Details')}</button>}>
           <div className="divide-y divide-line">

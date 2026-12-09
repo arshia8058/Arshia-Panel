@@ -15,6 +15,9 @@ import { ActivityService, NotificationService } from './services/activity.js';
 import { PanelCore } from './services/core.js';
 import { TelegramBot } from './modules/telegram/bot.js';
 import { SnapshotService, applyPendingRestore } from './services/backup.js';
+import { SystemInfo } from './services/systeminfo.js';
+import { PortsService } from './services/ports.js';
+import { tcpProbe } from './utils/net.js';
 
 export interface AppContext {
   config: AppConfig;
@@ -26,6 +29,8 @@ export interface AppContext {
   activity: ActivityService;
   notifications: NotificationService;
   core: PanelCore;
+  sysinfo: SystemInfo;
+  ports: PortsService;
   bot: TelegramBot;
   snapshots: SnapshotService;
   ipLimiter: SlidingWindowLimiter;
@@ -58,12 +63,18 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
     save: (o) => settings.setState('publicOrigin', o)
   });
   const core = new PanelCore(db, box, settings, logs, activity, notifications, publicUrl, { dataDir: config.dataDir, basePath: config.basePath });
+  // container-aware resources (cgroup v1/v2) and the real socket table of this network namespace
+  const sysinfo = new SystemInfo(process.env.ARSHIA_SYS_ROOT || '/');
+  const ports = new PortsService(process.env.ARSHIA_SYS_ROOT || '/', {
+    checkerUrl: process.env.ARSHIA_PORT_CHECK_URL || undefined,
+    selfDial: async (host, port) => (await tcpProbe(host, port, 1500)).ok
+  });
   const bot = new TelegramBot(db, box, logs, activity, core);
   notifications.onNotify((n) => void bot.broadcast(n.kind, `[${n.level.toUpperCase()}] ${n.title}${n.body ? '\n' + n.body : ''}`));
   const snapshots = new SnapshotService(db, config.dataDir, dbFile);
   const updates = new UpdateService({ version: config.version, appDir: config.appDir, dataDir: config.dataDir, dbFile, enabled: config.selfUpdate, db, box, logs, settings } as any);
   const ctx: AppContext = {
-    config, db, box, settings, logs, auth, activity, notifications, core, bot, snapshots,
+    config, db, box, settings, logs, auth, activity, notifications, core, bot, snapshots, sysinfo, ports,
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
     loginGuard: new LoginGuard(5, 60_000, 60 * 60_000),
