@@ -153,3 +153,31 @@ jobs:
         with:
           name: https-edge-report
           path: real-*.json
+
+  upgrade:
+    name: Upgrade v1.3.1 / v1.4.0 release ZIPs → this build → rollback (data and subscription links preserved)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build release ZIP
+        run: npm run package
+      - name: Xray binary (official release, checksum-verified)
+        run: |
+          set -e
+          V=26.11.9
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v$V/Xray-linux-64.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip" | sha256sum -c
+          unzip -q xray.zip xray -d client && chmod +x client/xray
+      - name: Upgrade + rollback with real release ZIPs
+        run: XRAY_BIN=$PWD/client/xray node scripts/upgrade-test.mjs --new "$(ls -t release/Arshia-Panel-v*.zip | head -1)" --from v1.3.1 --from v1.4.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-report
+          path: upgrade-test.json
