@@ -86,6 +86,7 @@ export function ResourcesPanel() {
             <KV k={L('کل دیسک میزبان (مرجع)', 'host disk (reference)')} v={d.hostTotal != null ? bytes(d.hostTotal) : '—'} />
           </div>
           <div className="mt-2 max-h-40 overflow-auto">
+            {d.breakdown.length === 0 && <div className="py-2 text-[11px] text-muted">{d.breakdownScanning ? L('در حال اندازه‌گیری…', 'measuring…') : L('اندازه‌ای ثبت نشده', 'nothing measured yet')}</div>}
             {d.breakdown.map((b: any) => (
               <div key={b.label} className="flex justify-between border-b border-line/40 py-1 text-xs last:border-0">
                 <span className="ltr text-muted">{b.label}</span>
@@ -93,7 +94,7 @@ export function ResourcesPanel() {
               </div>
             ))}
           </div>
-          {d.breakdownAt && <div className="mt-1 text-[10px] text-muted">{L('اندازه‌گیری', 'measured')}: {ago(d.breakdownAt)}</div>}
+          {d.breakdownAt && <div className="mt-1 text-[10px] text-muted">{L('اندازه‌گیری', 'measured')}: {ago(d.breakdownAt)}{d.breakdownScanning ? ` · ${L('در حال به‌روزرسانی', 'refreshing')}` : ''}</div>}
         </Card>
       </div>
 

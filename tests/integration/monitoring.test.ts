@@ -13,6 +13,7 @@ afterAll(async () => t.close());
 
 describe('container resources endpoint', () => {
   it('reports memory/cpu/disk with a scope and no invented limits', async () => {
+    await t.ctx.sysinfo.refreshBreakdown(t.ctx.config.dataDir, Date.now(), true);
     const r = await call('GET', '/api/admin/system/resources');
     expect(r.status).toBe(200);
     const m = r.json.memory;

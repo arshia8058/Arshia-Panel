@@ -998,6 +998,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     // ------------------------------------------------------------ system health
     // ------------------------------------------------ real container resources + socket table
     s.get('/api/admin/system/resources', { preHandler: perm('dashboard.read') }, async () => {
+      // first request on a fresh process: give the size scan 300 ms, then answer with what we have
+      // (the scan keeps running in the background; the UI shows "measuring…" until it lands)
+      await Promise.race([ctx.sysinfo.refreshBreakdown(ctx.config.dataDir).catch(() => undefined), new Promise((r) => setTimeout(r, 300))]);
       const mem = process.memoryUsage();
       return {
         ...ctx.sysinfo.resources(ctx.config.dataDir),

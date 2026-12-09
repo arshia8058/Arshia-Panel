@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.1] - 2026-12-09
+Debug pass over the container monitoring (measured, not guessed).
+- **First load blocked the event loop for ~900 ms.** The data-dir size walk was synchronous (175k files here). It now runs in
+  the background with `setImmediate` yields, a 400k-entry cap and a 5-minute cache; the endpoint waits at most 300 ms on a
+  cold start and then serves the last measurement with `breakdownScanning: true` (the UI shows «در حال اندازه‌گیری…»).
+  Measured: cold `/api/admin/system/resources` 909 ms → **9 ms**; the scan completes in the background (~1.5 s here).
+- **CPU was sampled twice per request.** `resources()` computed the CPU %, then `container()` sampled again a millisecond
+  later, overwriting it with a 0 %/noise value. `cpu()` and `memory()` now reuse a 500 ms snapshot; a regression test asserts
+  the second call returns the same object instead of re-sampling.
+- **`pids.max` leaked a trailing newline** into the limits table (`"9551\n"`); trimmed.
+- Port owner resolution is cached (5 s) and bounded; measured `/api/admin/ports` cold **11 ms**, warm **1 ms**.
+- Verification against this host's kernel truth: `MemTotal 8,155,548 kB` = reported 8,351,281,152 B; `nproc` 4 = reported
+  effective cores 4; `ss` listeners 22 / 5901 / 41185 = reported TCP table (loopback ones marked `uncheckable`).
+- Tests: 203 passing (new regression test for the double CPU sample; the async breakdown is exercised by an explicit
+  `refreshBreakdown()` in the disk and integration tests).
+
 ## [1.7.0] - 2026-12-09
 Container-aware monitoring: the dashboard now shows the resources this container really has, and the real socket table.
 - **`GET /api/admin/system/resources`** — measured from this process's cgroup, `/proc` and `statfs`, never from `free`/`top`/`df`:

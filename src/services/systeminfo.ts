@@ -69,6 +69,8 @@ export interface DiskReport {
   /** Sizes inside the data dir, measured with a bounded walk (cached). */
   breakdown: { label: string; path: string; bytes: number; files: number }[];
   breakdownAt: number | null;
+  /** True while a fresh size scan is running in the background. */
+  breakdownScanning: boolean;
 }
 
 export interface ContainerReport {
@@ -260,9 +262,63 @@ export function dirSize(dir: string, maxEntries = 200_000): { bytes: number; fil
   return { bytes, files, capped };
 }
 
+/**
+ * Async, yielding directory walk: a multi-hundred-thousand-file data dir must not block the panel's
+ * event loop for a second. Returns partial numbers (`capped`) instead of pretending it finished.
+ */
+export async function walkSize(dir: string, maxEntries = 400_000, depthMax = 12): Promise<{ bytes: number; files: number; capped: boolean }> {
+  let bytes = 0;
+  let files = 0;
+  let entries = 0;
+  let capped = false;
+  let ticks = 1500;
+  const stack: Array<[string, number]> = [[dir, 0]];
+  try {
+    const st = fs.statSync(dir);
+    if (st.isFile()) return { bytes: st.size, files: 1, capped: false };
+  } catch {
+    return { bytes: 0, files: 0, capped: false };
+  }
+  while (stack.length) {
+    const [d, depth] = stack.pop()!;
+    if (depth > depthMax) continue;
+    let list: fs.Dirent[];
+    try {
+      list = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of list) {
+      if (++entries > maxEntries) {
+        capped = true;
+        stack.length = 0;
+        break;
+      }
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) stack.push([p, depth + 1]);
+      else if (e.isFile()) {
+        try {
+          bytes += fs.statSync(p).size;
+          files++;
+        } catch {
+          /* vanished */
+        }
+      }
+      if (--ticks <= 0) {
+        ticks = 1500;
+        await new Promise((r) => setImmediate(r));
+      }
+    }
+  }
+  return { bytes, files, capped };
+}
+
 export class SystemInfo {
   readonly sys: SysResources;
   private prevStat: string | null = null;
+  /** Same-request reuse: resources() asks for memory/cpu and container() asks again. */
+  private lastMem: { at: number; v: MemoryReport } | null = null;
+  private lastCpu: { at: number; v: CpuReport } | null = null;
   private prevCore: { at: number; text: string } | null = null;
   private cpuPct: number | null = null;
   private perCore: Array<number | null> = [];
@@ -285,6 +341,7 @@ export class SystemInfo {
 
   // ---------------------------------------------------------------- memory
   memory(): MemoryReport {
+    if (this.lastMem && Date.now() - this.lastMem.at < 500) return this.lastMem.v;
     const m = this.sys.memory();
     const cg = m.cgroup;
     let cache: number | null = null;
@@ -302,7 +359,7 @@ export class SystemInfo {
     }
     const limitStatus: MemoryReport['limitStatus'] = m.limit != null ? 'set' : cg ? 'unlimited' : 'unknown';
     const workingSet = m.used;
-    return {
+    const out: MemoryReport = {
       scope: m.scope,
       cgroupVersion: cg,
       total: m.total,
@@ -318,10 +375,14 @@ export class SystemInfo {
       hostTotal: m.hostTotal,
       hostFree: m.hostFree
     };
+    this.lastMem = { at: Date.now(), v: out };
+    return out;
   }
 
   // ---------------------------------------------------------------- cpu
   cpu(now = Date.now()): CpuReport {
+    // never sample twice within a request: a 1 ms delta is noise, not a CPU percentage
+    if (this.lastCpu && now >= this.lastCpu.at && now - this.lastCpu.at < 500) return this.lastCpu.v;
     const c = this.sys.cpu();
     const d = this.cgDirFor(['cpu', 'cpuacct']);
     let quotaUs: number | null = null;
@@ -349,7 +410,7 @@ export class SystemInfo {
     this.prevStat = stat;
     if (this.prevCore && stat && now > this.prevCore.at) this.perCore = perCoreUsage(this.prevCore.text, stat);
     if (stat) this.prevCore = { at: now, text: stat };
-    return {
+    const out: CpuReport = {
       ...c,
       cgroupVersion: c.cgroup,
       quotaUs,
@@ -362,6 +423,8 @@ export class SystemInfo {
       load: os.loadavg(),
       perCore: this.perCore.length ? this.perCore : Array.from({ length: Math.min(64, Math.max(1, Math.ceil(c.effective))) }, () => null)
     };
+    this.lastCpu = { at: now, v: out };
+    return out;
   }
 
   // ---------------------------------------------------------------- disk
@@ -380,11 +443,10 @@ export class SystemInfo {
     // a container disk quota is not a cgroup value: it is whatever the panel environment declares
     const allocated = diskQuotaFromEnv(process.env);
     const quotaStatus: DiskReport['quotaStatus'] = allocated.bytes != null ? 'set' : 'unknown';
-    const prevBreakdown = this.diskCache?.value.breakdown ?? [];
-    const at = this.diskCache?.at ?? 0;
-    const parts = this.breakdownCache && now - this.breakdownCache.at < this.breakdownTtlMs ? null : undefined;
-    void parts;
-    const breakdown = prevBreakdown.length && now - at < this.breakdownTtlMs ? prevBreakdown : this.breakdown(dataDir, now);
+    // sizes are measured in the background (a big data dir must never block the event loop);
+    // the response always carries the last measured values and whether a fresh scan is running
+    this.ensureBreakdown(dataDir, now);
+    const breakdown = this.breakdownCache?.items ?? [];
     const value: DiskReport = {
       path: dataDir,
       total,
@@ -399,32 +461,53 @@ export class SystemInfo {
       allocatedSource: allocated.source,
       hostTotal,
       breakdown,
-      breakdownAt: this.breakdownCache?.at ?? null
+      breakdownAt: this.breakdownCache?.at ?? null,
+      breakdownScanning: this.breakdownScanning
     };
     this.diskCache = { at: now, value };
     return value;
   }
 
   private breakdownCache: { at: number; items: DiskReport['breakdown'] } | null = null;
-  private breakdown(dataDir: string, now: number): DiskReport['breakdown'] {
-    const targets: Array<[string, string]> = [
-      ['db', path.join(dataDir, 'arshia-panel.db')],
-      ['bin', path.join(dataDir, 'bin')],
-      ['backups', path.join(dataDir, 'backups')],
-      ['tmp', path.join(dataDir, 'tmp')],
-      ['web', path.join(dataDir, 'web')],
-      ['xray', path.join(dataDir, 'xray')]
-    ];
-    const items: DiskReport['breakdown'] = [];
-    for (const [label, p] of targets) {
-      if (!fs.existsSync(p)) continue;
-      const s = dirSize(p);
-      items.push({ label, path: p, bytes: s.bytes, files: s.files });
-    }
-    const total = dirSize(dataDir);
-    items.unshift({ label: 'data', path: dataDir, bytes: total.bytes, files: total.files });
-    this.breakdownCache = { at: now, items };
-    return items;
+  private breakdownScanning = false;
+  private breakdownPromise: Promise<void> | null = null;
+
+  private ensureBreakdown(dataDir: string, now: number): void {
+    if (this.breakdownScanning) return;
+    if (this.breakdownCache && now - this.breakdownCache.at < this.breakdownTtlMs) return;
+    void this.refreshBreakdown(dataDir, now).catch(() => undefined);
+  }
+
+  /** Measures the data dir and its parts; awaits the walk (tests and explicit refreshes). */
+  refreshBreakdown(dataDir: string, now = Date.now(), force = false): Promise<void> {
+    if (this.breakdownPromise) return this.breakdownPromise;
+    if (!force && this.breakdownCache && now - this.breakdownCache.at < this.breakdownTtlMs) return Promise.resolve();
+    this.breakdownScanning = true;
+    this.breakdownPromise = (async () => {
+      try {
+        const targets: Array<[string, string]> = [
+          ['db', path.join(dataDir, 'arshia-panel.db')],
+          ['bin', path.join(dataDir, 'bin')],
+          ['backups', path.join(dataDir, 'backups')],
+          ['tmp', path.join(dataDir, 'tmp')],
+          ['web', path.join(dataDir, 'web')],
+          ['xray', path.join(dataDir, 'xray')]
+        ];
+        const items: DiskReport['breakdown'] = [];
+        for (const [label, p] of targets) {
+          if (!fs.existsSync(p)) continue;
+          const s = await walkSize(p);
+          items.push({ label, path: p, bytes: s.bytes, files: s.files });
+        }
+        const total = await walkSize(dataDir);
+        items.unshift({ label: 'data', path: dataDir, bytes: total.bytes, files: total.files });
+        this.breakdownCache = { at: now, items };
+      } finally {
+        this.breakdownScanning = false;
+        this.breakdownPromise = null;
+      }
+    })();
+    return this.breakdownPromise;
   }
 
   // ---------------------------------------------------------------- container
@@ -524,7 +607,9 @@ export class SystemInfo {
   }
 
   resources(dataDir: string, now = Date.now()): ResourcesReport {
-    return { at: now, memory: this.memory(), cpu: this.cpu(now), disk: this.disk(dataDir, now), container: this.container() };
+    const memory = this.memory();
+    const cpu = this.cpu(now);
+    return { at: now, memory, cpu, disk: this.disk(dataDir, now), container: this.container() };
   }
 
   /** Directory of one controller hierarchy for this process (v2: the unified dir; v1: per-controller mount). */

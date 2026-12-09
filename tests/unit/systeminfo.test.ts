@@ -93,20 +93,40 @@ describe('container resources (cgroup)', () => {
     expect(c).toMatchObject({ effective: 2, quotaUs: 200000, periodUs: 100000, weight: 512 });
   });
 
-  it('disk: the container mount (not the host) with a size breakdown of the data dir', () => {
+  it('disk: the container mount (not the host) with a size breakdown of the data dir', async () => {
     const root = tree({ 'proc/mounts': '/dev/vda1 / ext4 rw 0 0\n' });
     const data = path.join(root, 'data');
     fs.mkdirSync(path.join(data, 'bin'), { recursive: true });
     fs.writeFileSync(path.join(data, 'arshia-panel.db'), Buffer.alloc(1000));
     fs.writeFileSync(path.join(data, 'bin', 'xray'), Buffer.alloc(5000));
     const si = new SystemInfo(root, host, { breakdownTtlMs: 60_000 });
-    const d = si.disk(data, 1000);
+    const first = si.disk(data, 1000);
+    // sizes are measured in the background; the first response can be empty but says it is scanning
+    expect(typeof first.breakdownScanning).toBe('boolean');
+    await si.refreshBreakdown(data, 1000, true);
+    const d = si.disk(data, 10_000);
     expect(d.path).toBe(data);
     expect(d.total).toBeGreaterThan(0);
+    expect(d.breakdownScanning).toBe(false);
     const dataRow = d.breakdown.find((b) => b.label === 'data')!;
     expect(dataRow.bytes).toBeGreaterThanOrEqual(6000);
     expect(d.breakdown.find((b) => b.label === 'bin')!.bytes).toBe(5000);
     expect(d.fstype).toBe('ext4');
+  });
+
+  it('a second cpu() within the same request does not re-sample (a 1 ms delta is noise)', () => {
+    const root = tree({
+      'proc/self/cgroup': '0::/\n',
+      'sys/fs/cgroup/cgroup.controllers': 'cpu memory',
+      'sys/fs/cgroup/cpu.max': '200000 100000',
+      'sys/fs/cgroup/cpu.stat': 'usage_usec 1000000\n',
+      'sys/fs/cgroup/memory.max': 'max'
+    });
+    const si = new SystemInfo(root, host);
+    const first = si.cpu(1000);
+    const second = si.cpu(1100);
+    expect(second).toBe(first); // cached, not re-sampled → the dashboard cannot show a 0 % spike
+    expect(second.pct).toBe(first.pct);
   });
 
   it('allocations come from the panel environment, never from the host disk size', () => {
