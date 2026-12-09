@@ -335,7 +335,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           names.push(u.username);
           if (b.action === 'suspend') db.prepare("UPDATE users SET status = 'suspended', updated_at = ? WHERE id = ?").run(Date.now(), id);
           else if (b.action === 'reactivate') db.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(Date.now(), id);
-          else if (b.action === 'delete') db.prepare('DELETE FROM users WHERE id = ?').run(id);
+          else if (b.action === 'delete') {
+            // traffic_logs has no foreign key: remove its rows explicitly, like the single-user delete does
+            db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
+            db.prepare('DELETE FROM users WHERE id = ?').run(id);
+          }
           else if (b.action === 'renew') {
             if (!b.days) throw new HttpError(400, 'days required');
             const base = u.expireAt && u.expireAt > Date.now() ? u.expireAt : Date.now();
@@ -454,7 +458,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const { enabled } = parseBody(z.object({ enabled: z.boolean() }), req.body);
       db.prepare('UPDATE protocols SET enabled = ? WHERE name = ?').run(enabled ? 1 : 0, name);
       if (name === 'xray') {
-        if (enabled) void core.xray.start();
+        if (enabled) await core.xray.start().catch((e) => ctx.logs.event('error', 'protocol', `xray start failed: ${(e as Error).message}`));
         else await core.xray.stop();
       } else await core.syncAdapters();
       if (name === 'mtproto') await core.mtproto.sync(users.adapterUsers());
@@ -838,7 +842,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.get('/api/admin/settings', { preHandler: perm('dashboard.read') }, async () => ctx.settings.get());
     s.put('/api/admin/settings/:section', { preHandler: perm('settings.write') }, async (req) => {
       const section = (req.params as any).section as keyof typeof schemas;
-      if (!schemas[section]) throw new HttpError(404, 'unknown section');
+      // own properties only: "__proto__" / "constructor" must not resolve to inherited object members
+      if (!Object.hasOwn(schemas, section)) throw new HttpError(404, 'unknown section');
       const b = parseBody(patchOf(schemas[section] as any), req.body) as Record<string, unknown>;
       const prev = ctx.settings.get()[section] as Record<string, unknown>;
       let next;

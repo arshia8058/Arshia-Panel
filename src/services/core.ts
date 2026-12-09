@@ -447,7 +447,9 @@ export class PanelCore {
     for (const sv of this.listServers()) this.serverCountry(sv); // warm the GeoIP cache (non-blocking)
     if (this.protocolEnabled('xray')) {
       this.xray.sync(this.users.adapterUsers()).catch(() => undefined);
-      this.xray.start().then(() => this.runAllTests('system').catch(() => undefined));
+      this.xray.start()
+        .then(() => this.runAllTests('system').catch(() => undefined))
+        .catch((e) => this.logs.event('error', 'protocol', `xray start failed: ${(e as Error).message}`));
     }
     const every = (ms: number, fn: () => Promise<unknown> | unknown) => {
       const t = setInterval(() => {
@@ -484,9 +486,11 @@ export class PanelCore {
         await this.mtproto.sync(list);
         await this.xray.sync(list);
       } while (this.syncAgain);
-    })().finally(() => {
-      this.syncing = null;
-    });
+    })()
+      .catch((e) => this.logs.event('warn', 'protocol', `adapter sync failed: ${(e as Error).message}`))
+      .finally(() => {
+        this.syncing = null;
+      });
     return this.syncing;
   }
 
@@ -942,7 +946,16 @@ export class PanelCore {
   /** Per-client-variant results of the last real test (key `${inboundTag}|${variant}`). */
   private variantResults = new Map<string, TestResult & { detail?: string }>();
 
+  /** One real test, retried once: the first test right after a restart can race the freshly spawned clients. */
   private async testVariant(ib: InboundRow, v: Variant, ep: Endpoint): Promise<TestResult & { detail?: string }> {
+    const first = await this.testVariantOnce(ib, v, ep);
+    if (first.ok) return first;
+    await new Promise((r) => setTimeout(r, 750));
+    const second = await this.testVariantOnce(ib, v, ep);
+    return second.ok ? second : { ...second, error: `${second.error} (after 2 attempts)` };
+  }
+
+  private async testVariantOnce(ib: InboundRow, v: Variant, ep: Endpoint): Promise<TestResult & { detail?: string }> {
     const at = Date.now();
     const tag = ib.tag;
     const target = new URL(process.env.CONNTEST_URL || 'http://www.gstatic.com/generate_204');
@@ -1295,7 +1308,13 @@ export class PanelCore {
       const k = `${pr.protocol}|${pr.scheme}|${pr.security}|${pr.transport}`;
       perCombo.set(k, (perCombo.get(k) ?? 0) + 1);
     }
-    const custom = new Map((this.db.prepare('SELECT c.user_id u, COUNT(*) n FROM configurations c JOIN inbounds i ON i.id = c.inbound_id WHERE c.enabled = 1 AND i.enabled = 1 GROUP BY c.user_id').all() as Array<{ u: number; n: number }>).map((r) => [r.u, r.n]));
+    // custom configs count only when their inbound's protocol is allowed for that user (same rule as buildEntries)
+    const custom = new Map<number, Array<{ p: string; n: number }>>();
+    for (const r of this.db.prepare('SELECT c.user_id u, i.protocol p, COUNT(*) n FROM configurations c JOIN inbounds i ON i.id = c.inbound_id WHERE c.enabled = 1 AND i.enabled = 1 GROUP BY c.user_id, i.protocol').all() as Array<{ u: number; p: string; n: number }>) {
+      const arr = custom.get(r.u) ?? [];
+      arr.push({ p: r.p, n: r.n });
+      custom.set(r.u, arr);
+    }
     let n = 0;
     for (const u of users) {
       if (u.effectiveStatus !== 'active' && u.effectiveStatus !== 'on_hold') continue;
@@ -1305,19 +1324,23 @@ export class PanelCore {
         return sel.protocols.includes(p) && sel.schemes.includes(s as Scheme) && sel.securities.includes(sec as Security) && sel.transports.includes(tr as Transport);
       };
       for (const [k, c] of perCombo) if (allow(k)) n += c;
-      n += custom.get(u.id) ?? 0;
+      for (const c of custom.get(u.id) ?? []) if (u.allowedProtocols.includes(c.p)) n += c.n;
     }
     return n;
   }
 
   dashboard() {
-    const counts = this.users.counts();
+    const all = this.users.all();
+    const counts = { total: 0, active: 0, on_hold: 0, suspended: 0, expired: 0, limited: 0 };
+    for (const u of all) {
+      counts.total++;
+      counts[u.effectiveStatus]++;
+    }
     const since = Date.now() - 30 * 86_400_000;
     const traffic = this.db.prepare('SELECT COALESCE(SUM(up),0) up, COALESCE(SUM(down),0) down FROM traffic_logs WHERE bucket >= ?').get(since) as { up: number; down: number };
     const total = this.db.prepare('SELECT COALESCE(SUM(lifetime_used),0) t FROM users').get() as { t: number };
     const byProto = this.db.prepare('SELECT protocol, SUM(up+down) bytes FROM traffic_logs WHERE bucket >= ? GROUP BY protocol ORDER BY bytes DESC').all(since);
     const dist = new Map<string, number>();
-    const all = this.users.all();
     for (const u of all) for (const p of u.allowedProtocols) dist.set(p, (dist.get(p) ?? 0) + 1);
     const configs = this.configCount(all);
     return {
