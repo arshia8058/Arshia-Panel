@@ -78,3 +78,14 @@ describe('Xray version gating', () => {
     expect(availability(getProfile('vless-raw-none')!, '26.11.9')).toMatchObject({ active: false });
   });
 });
+
+describe('profile lookup for generated configs', () => {
+  it('maps inbound × variant × endpoint to the profile id', async () => {
+    const { profileFor } = await import('../../src/adapters/xray/service.js');
+    const ws = { protocol: 'vless' as const, transport: 'ws' as const, settings: {} };
+    expect(profileFor(ws, { mode: 'ed', label: 'WS-0RTT' }, {})?.id).toBe('vless-ws-ed-none');
+    expect(profileFor(ws, { label: 'WS' }, { httpOnly: true })?.id).toBe('vless-ws-tls');
+    const r = { protocol: 'vless' as const, transport: 'raw' as const, settings: { security: 'reality' as const } };
+    expect(profileFor(r, { label: 'REALITY-Vision' }, {})?.id).toBe('vless-raw-reality');
+  });
+});

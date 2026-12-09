@@ -69,6 +69,8 @@ export interface ConfigEntry {
   /** Short label of the client variant (WS, HU, gRPC-multi, XHTTP-packet, REALITY-Vision …). */
   variant?: string;
   inboundTag: string;
+  /** Connection Profile id (src/profiles/registry.ts), when the entry maps to one. */
+  profileId?: string;
   remark: string;
   link: string;
   endpoint: Endpoint;

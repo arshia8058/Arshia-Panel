@@ -4,6 +4,7 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { AdapterUser, Capability, ConfigEntry, Endpoint, Health, ProtocolAdapter, StatusLabel } from '../types.js';
 import { ensureXray, xrayAsset, type XrayBinary } from './binary.js';
+import { availability, findProfile } from '../../profiles/registry.js';
 import { buildServerConfig, clientVariants, edgeCapable, entryFromParams, outboundFromParams, paramsFor, parseShareLink, rawPiped, type InboundRow, type RealityKeys, type Variant, type XrayParams } from './config.js';
 import { freePort, tcpProbe } from '../../utils/net.js';
 
@@ -115,7 +116,14 @@ export class XrayAdapter implements ProtocolAdapter {
         if (!ib.enabled || !user.allowedProtocols.includes(ib.protocol)) continue;
         if (ib.settings.security === 'reality' && !ib.settings.realityPublicKey) continue;
         if (ep.httpOnly && !edgeCapable(ib, ep.edgeXhttp)) continue;
-        for (const v of clientVariants(ib, !!ep.httpOnly)) out.push(entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep));
+        for (const v of clientVariants(ib, !!ep.httpOnly)) {
+          const profile = profileFor(ib, v, ep);
+          // version gate: a profile the installed core cannot serve is not offered (reason via /api/admin/profiles)
+          if (profile && this.binary && !availability(profile, this.binary.version).active) continue;
+          const e = entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep);
+          if (profile) e.profileId = profile.id;
+          out.push(e);
+        }
       }
     }
     return out;
@@ -420,4 +428,9 @@ function splitClients(cfg: any): { structure: string; clients: Map<string, Map<s
     ib.settings.clients = [];
   }
   return { structure: crypto.createHash('sha256').update(JSON.stringify(copy)).digest('hex'), clients };
+}
+
+export function profileFor(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>, v: Variant, ep: Pick<Endpoint, 'httpOnly'>) {
+  const sec = ib.settings.security === 'reality' ? 'reality' : ep.httpOnly ? 'tls' : 'none';
+  return findProfile(ib.protocol, ib.transport, sec, v.mode);
 }
