@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.9.1] - 2026-12-09
+Bug fixes found in a review of the panel: a failing probe no longer marks a config dead, bulk delete cleans up its traffic rows, and the Xray sync runs once per change.
+- **A failed health probe is retried before the config is marked dead.** `testVariant` retries a failed probe once, so a
+  single timeout no longer turns a working config into a failed one. Errors inside the probe are caught and reported as a
+  failed result instead of escaping the request.
+- **Bulk delete removes the traffic rows too.** Deleting users in bulk now also deletes their `traffic_logs` rows, so no
+  orphan rows stay behind. Lookups on the request body use `Object.hasOwn`, so a key such as `constructor` cannot be read
+  from the prototype.
+- **Xray start failures are reported, not thrown.** A failed start is caught and returned as an error result, so the
+  request answers with a message instead of a 500.
+- **One Xray sync per change.** Config writes share a single debounced sync, and `stop()` releases the pending timer, so a
+  burst of edits no longer starts several syncs and a shutdown leaves no timer behind.
+- **Traffic batches read only the users they touch.** `addTraffic` loads just the users in the batch, not the whole table.
+- **`/api/` responses are not cached.** Every `/api/` response now carries `cache-control: no-store`, so a browser or proxy
+  cannot serve a stale panel payload.
+- **System info shows `pids.max`.** The process limit is read from the cgroup file that exists on both cgroup v1 and v2.
+- **Pagination buttons had a stray control character** (U+0002) in their label; removed.
+- Tests: 233 passing (2 new, covering the shared Xray sync). The direct-TLS integration test now uses its own EC key
+  instead of a file in `/tmp`.
+
 ## [1.9.0] - 2026-12-09
 Disk semantics fixed, the panel's real latency bottleneck removed, and connection tuning written into the core config.
 - **Disk: the figure now says what it is.** `statfs` on the data dir (no `df`/`free` shell-outs) with `bavail` (actually
