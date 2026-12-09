@@ -113,3 +113,39 @@ describe('/api/admin/profiles + inbound validation through the registry', () => 
     }
   });
 });
+
+describe('v1.5.0 profile_settings migration and per-profile switch', () => {
+  it('upgrade from a v1.4.0 schema is idempotent and keeps every config link; a disabled profile drops only its links', async () => {
+    const { makeApp, login, api } = await import('../helpers/app.js');
+    const { migrate, schemaVersion } = await import('../../src/db/database.js');
+    const t = await makeApp();
+    try {
+      const a = api(t.app, await login(t.app));
+      const u = (await a('POST', '/api/admin/users', { username: 'profmig', quotaGb: 1, days: 30 })).json;
+      const links = async () => ((await a('GET', `/api/admin/users/${u.id}/configs`)).json.items as any[]).filter((c) => c.protocol !== 'mtproto');
+      const before = await links();
+      expect(before.length).toBeGreaterThan(0);
+      expect(before.every((c) => typeof c.profileId === 'string')).toBe(true);
+      // simulate the v1.4.0 database (no profile_settings, previous user_version), then upgrade twice
+      const db = (t.ctx as any).db;
+      db.exec('DROP TABLE profile_settings');
+      db.pragma(`user_version = ${schemaVersion() - 1}`);
+      migrate(db);
+      migrate(db);
+      expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion());
+      expect((await links()).map((c) => c.link)).toEqual(before.map((c) => c.link));
+      // switch one profile off: exactly its links disappear; back on: identical set again
+      const target = before.find((c) => c.profileId === 'vless-ws-none') ?? before[0];
+      expect((await a('PUT', `/api/admin/profiles/${target.profileId}`, { enabled: false })).json).toMatchObject({ ok: true });
+      const off = await links();
+      expect(off.map((c) => c.link)).toEqual(before.filter((c) => c.profileId !== target.profileId).map((c) => c.link));
+      await a('PUT', `/api/admin/profiles/${target.profileId}`, { enabled: true });
+      expect((await links()).map((c) => c.link)).toEqual(before.map((c) => c.link));
+      // an unsupported-on-host profile cannot be switched on; unknown ids are 404
+      expect((await a('PUT', '/api/admin/profiles/vless-raw-none', { enabled: true })).status).toBe(400);
+      expect((await a('PUT', '/api/admin/profiles/nope', { enabled: true })).status).toBe(404);
+    } finally {
+      await t.close();
+    }
+  });
+});

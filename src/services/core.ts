@@ -137,6 +137,7 @@ export class PanelCore {
     this.xray = new XrayAdapter({
       dataDir: o.dataDir,
       listInbounds: () => this.listInbounds(),
+      profileEnabled: (id) => this.profileEnabled(id),
       probe: () => this.probe(),
       egressLink: () => settings.network.egressLink,
       log,
@@ -221,6 +222,15 @@ export class PanelCore {
 
   probe(): { uuid: string; password: string; mtSecret: string } {
     return JSON.parse(this.box.decrypt(this.settings.getState('probe')!));
+  }
+
+  /** Per-profile admin override (profile_settings table); a profile without a row is enabled. */
+  profileEnabled(id: string): boolean {
+    const r = this.db.prepare('SELECT enabled FROM profile_settings WHERE profile_id = ?').get(id) as { enabled: number } | undefined;
+    return r ? !!r.enabled : true;
+  }
+  setProfileEnabled(id: string, enabled: boolean): void {
+    this.db.prepare('INSERT INTO profile_settings(profile_id, enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at').run(id, enabled ? 1 : 0, Date.now());
   }
 
   listInbounds(): InboundRow[] {

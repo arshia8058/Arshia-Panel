@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADMIN, api, login, makeApp } from '../helpers/app.js';
 import { totp } from '../../src/security/totp.js';
-import { migrate } from '../../src/db/database.js';
+import { migrate, schemaVersion } from '../../src/db/database.js';
 
 let t: Awaited<ReturnType<typeof makeApp>>;
 let call: ReturnType<typeof api>;
@@ -277,7 +277,7 @@ describe('direct IP:port only (no Cloudflare tunnel)', () => {
     const cfg = db.prepare("INSERT INTO configurations(user_id, name, inbound_id, server_id, overrides, enabled, created_at, updated_at) VALUES (?, 'via-tunnel', ?, ?, '{}', 1, ?, ?)").run(u.id, ibId, sid, now, now);
     db.pragma('user_version = 1');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(3);
+    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion());
     expect((db.prepare("SELECT COUNT(*) c FROM servers WHERE kind = 'tunnel'").get() as any).c).toBe(0);
     const row = db.prepare('SELECT server_id FROM configurations WHERE id = ?').get(Number(cfg.lastInsertRowid)) as any;
     expect(row.server_id).toBeNull();

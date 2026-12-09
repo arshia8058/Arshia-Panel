@@ -15,7 +15,7 @@ import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from 
 import { generalSettingsSchema, mtprotoSettingsSchema, networkSettingsSchema } from '../services/settings.js';
 import { ROLES } from '../security/rbac.js';
 import { applyUsersImport, exportUsers, previewUsersImport } from '../services/backup.js';
-import { availability, PROFILES, validateCombo } from '../profiles/registry.js';
+import { availability, getProfile, PROFILES, validateCombo } from '../profiles/registry.js';
 import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XHTTP_MODES, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
 import { singboxOutbound } from '../adapters/singbox/format.js';
 import { schemaVersion } from '../db/database.js';
@@ -420,7 +420,18 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     /** Connection Profile registry with host support and Xray version gating (shared source of truth for the UI). */
     s.get('/api/admin/profiles', { preHandler: perm('protocols.manage') }, async () => {
       const version = core.xray.binary?.version ?? null;
-      return { xrayVersion: version, profiles: PROFILES.map((p) => ({ ...p, availability: availability(p, version) })) };
+      return { xrayVersion: version, profiles: PROFILES.map((p) => ({ ...p, adminEnabled: core.profileEnabled(p.id), availability: availability(p, version) })) };
+    });
+    /** Turn one supported profile off/on for every subscription (does not touch inbounds or other profiles). */
+    s.put('/api/admin/profiles/:id', { preHandler: perm('protocols.manage') }, async (req) => {
+      const id = String((req.params as any).id);
+      const p = getProfile(id);
+      if (!p) throw new HttpError(404, 'unknown profile');
+      const b = parseBody(z.object({ enabled: z.boolean() }), req.body);
+      if (b.enabled && p.status !== 'supported') throw new HttpError(400, p.reason || 'profile is not supported on this host');
+      core.setProfileEnabled(id, b.enabled);
+      activity.log('admin', actor(req), 'profiles.toggle', id, b, req.ip);
+      return { ok: true };
     });
 
     s.post('/api/admin/protocols/test', { preHandler: perm('protocols.manage') }, async (req) => {

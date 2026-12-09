@@ -238,6 +238,16 @@ const MIGRATIONS: string[] = [
     score INTEGER, error TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_benchmarks_key ON benchmarks(server_id, inbound_tag, variant, ts);
+  `,
+  // v1.5.0 Connection Profiles: per-profile admin override (src/profiles/registry.ts ids). Additive and idempotent:
+  // an empty table = every registry default applies, so an upgraded install offers exactly the configs it did before.
+  // Older builds ignore the table, so rolling back loses nothing.
+  `
+  CREATE TABLE IF NOT EXISTS profile_settings (
+    profile_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
   `
 ];
 

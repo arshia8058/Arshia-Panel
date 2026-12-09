@@ -24,6 +24,8 @@ export interface XrayDeps {
   /** REALITY key pair (decrypted). */
   reality(): RealityKeys | null;
   basePath: string;
+  /** Admin per-profile switch (profile_settings); absent = enabled. */
+  profileEnabled?(id: string): boolean;
 }
 
 /** How the single-port gateway reaches one inbound. */
@@ -120,6 +122,7 @@ export class XrayAdapter implements ProtocolAdapter {
           const profile = profileFor(ib, v, ep);
           // version gate: a profile the installed core cannot serve is not offered (reason via /api/admin/profiles)
           if (profile && this.binary && !availability(profile, this.binary.version).active) continue;
+          if (profile && this.d.profileEnabled && !this.d.profileEnabled(profile.id)) continue;
           const e = entryFromParams(paramsFor(user, ib, ep, this.d.remark(user, ib, ep, v), v), ib.tag, ep);
           if (profile) e.profileId = profile.id;
           out.push(e);
