@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.8.1] - 2026-12-09
+The Domain-scheme picker now appears only when there is a real choice, and the backend decides it.
+- **Automatic decision.** `GET /api/admin/config-catalog` reports `schemeMode`: `direct-only` when the panel has no
+  HTTPS name, `https-only` when only the HTTPS name exists, `both` otherwise. The user form renders the scheme section
+  **only for `both`** (sections renumber themselves); otherwise the value is fixed to the one scheme that really exists
+  and the admin is never asked to pick an unusable one. No "has a dot" heuristic is involved: the value comes from the
+  endpoints the panel actually generates.
+- **Backend, not just UI.** Create/update run the selection through `previewSelection`, which drops any scheme that
+  produces **zero real entries** and refuses the request outright when nothing is left (`HTTPS is not configured on this
+  panel …`). Requests that ask for http+https on an IP-only panel are accepted but only http links are ever generated —
+  and the stored selection stays a filter, so the same user gains https links the moment an HTTPS name is added.
+  A custom configuration with its own https endpoint (CDN/external server) still counts as a real https config.
+- **Forwarded headers are trusted only from a trusted proxy.** `peerIsTrustedProxy(peer, TRUST_PROXY)` (default
+  `loopback`) decides whether `X-Forwarded-Host/Proto`, `Forwarded`, `CF-*` etc. may be believed; when the peer is not
+  trusted they are stripped before the panel can learn an HTTPS name or the Direct address from them.
+- Tests: 225 passing (9 new: schemeMode direct-only/both, per-entry narrowing, https-only rejection on create and update,
+  no https link ever served on an IP-only panel, trusted-proxy matrix, spoofed-header rejection, learning from a trusted
+  loopback proxy).
+
 ## [1.8.0] - 2026-12-09
 Raw VLESS + TLS: the panel terminates TLS itself with a real certificate (no HTTPS edge in the path).
 - **New profile `vless-raw-tls` ("TCP-TLS").** Xray serves a `raw` (TCP) VLESS inbound with `streamSettings.security: "tls"`,

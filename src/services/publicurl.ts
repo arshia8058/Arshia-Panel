@@ -392,7 +392,59 @@ export function originFromRequest(headers: Record<string, string | string[] | un
 
 /** Headers a reverse proxy / CDN edge adds. The single-port gateway hands admin HTTP connections to the panel
  *  untouched, so on a direct IP:port visit none of these are present. */
-const PROXY_HEADERS = ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded', 'via', 'x-real-ip', 'cf-ray', 'cf-connecting-ip', 'cdn-loop', 'cf-visitor', 'true-client-ip'];
+export const PROXY_HEADERS = ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded', 'via', 'x-real-ip', 'cf-ray', 'cf-connecting-ip', 'cdn-loop', 'cf-visitor', 'true-client-ip'];
+
+/** Headers a proxy/CDN adds, removed when the peer is not a trusted proxy. */
+export function stripProxyHeaders<T extends Record<string, unknown>>(headers: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(headers)) if (!PROXY_HEADERS.includes(k.toLowerCase())) out[k] = v;
+  return out as T;
+}
+
+const v4 = (ip: string): number[] | null => {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return null;
+  const p = m.slice(1).map(Number);
+  return p.every((n) => n <= 255) ? p : null;
+};
+
+const inV4Cidr = (ip: string, cidr: string): boolean => {
+  const [net, bitsRaw] = cidr.split('/');
+  const a = v4(ip);
+  const b = v4(net);
+  if (!a || !b) return false;
+  const bits = Number(bitsRaw);
+  if (!(bits >= 0 && bits <= 32)) return false;
+  const na = ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;
+  const nb = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return (na & mask) === (nb & mask);
+};
+
+/**
+ * Is the peer that opened this request a proxy we are willing to believe? Forwarded headers are only honoured
+ * when it is — otherwise anyone could claim an HTTPS name or a host of their choosing and the panel would learn it.
+ * `trustProxy` is Fastify's setting (default 'loopback'): false, true, a hop count, or a list of IPs/CIDRs/keywords.
+ */
+export function peerIsTrustedProxy(peer: string | undefined, trustProxy: boolean | number | string): boolean {
+  if (trustProxy === false) return false;
+  if (trustProxy === true) return true;
+  const ip = (peer || '').replace(/^::ffff:/i, '');
+  if (!ip) return false;
+  const loopback = ip === '::1' || ip.startsWith('127.');
+  const linklocal = ip.startsWith('169.254.') || /^fe[89ab]/i.test(ip);
+  const uniquelocal = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || /^f[cd]/i.test(ip) || !v4(ip);
+  // a hop count cannot be evaluated per connection here: only accept it from a local/private peer
+  if (typeof trustProxy === 'number') return loopback || linklocal || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) || ip === '::1';
+  for (const raw of String(trustProxy).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
+    if (raw === 'loopback' && loopback) return true;
+    if (raw === 'linklocal' && linklocal) return true;
+    if ((raw === 'uniquelocal' || raw === 'private') && uniquelocal) return true;
+    if (raw === ip) return true;
+    if (raw.includes('/') && inV4Cidr(ip, raw)) return true;
+  }
+  return false;
+}
 
 export function viaProxy(headers: Record<string, string | string[] | undefined>): boolean {
   return PROXY_HEADERS.some((h) => headers[h] !== undefined && headers[h] !== '');

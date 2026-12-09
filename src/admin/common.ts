@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import type { SessionInfo } from '../services/auth.js';
-import { directOriginFromRequest, originFromRequest } from '../services/publicurl.js';
+import { directOriginFromRequest, originFromRequest, peerIsTrustedProxy, stripProxyHeaders } from '../services/publicurl.js';
 
 export const SESSION_COOKIE = 'ar_session';
 export const CSRF_HEADER = 'x-arshia-csrf';
@@ -105,7 +105,11 @@ export function requireSession(ctx: AppContext) {
     try {
       const so = firstHeader(req.headers['sec-fetch-site']).toLowerCase() === 'same-origin';
       const bo = firstHeader(req.headers.origin);
-      const origin = so && /^https:\/\/[a-z0-9.-]+$/i.test(bo) ? bo.toLowerCase() : originFromRequest(req.headers, req.protocol);
+      // forwarded headers are only believed from a proxy we trust; otherwise they are dropped before anything
+      // (the HTTPS name, the Direct address) is learned from them
+      const trusted = peerIsTrustedProxy(req.socket.remoteAddress, ctx.config.trustProxy);
+      const headers = trusted ? req.headers : (stripProxyHeaders(req.headers) as typeof req.headers);
+      const origin = so && /^https:\/\/[a-z0-9.-]+$/i.test(bo) ? bo.toLowerCase() : originFromRequest(headers, req.protocol);
       if (origin?.startsWith('https://') && !/:\d+$/.test(origin)) {
         // opened through an HTTPS name (e.g. the Altare edge): that name serves the panel, subscriptions and WS/XHTTP configs
         if (!ctx.core.httpsName() || ctx.core.httpsName()!.source === 'learned' || ctx.core.httpsName()!.source === 'ALTARE_URL') {
@@ -114,7 +118,7 @@ export function requireSession(ctx: AppContext) {
       } else if (
         ctx.publicUrl.learn(
           // only a direct visit (no proxy / edge headers, on the panel's real port) can tell the Direct server's address
-          directOriginFromRequest(req.headers, req.protocol, {
+          directOriginFromRequest(headers, req.protocol, {
             listenPort: ctx.core.publicPort || null,
             linkPort: Number(process.env.LINK_PORT) || ctx.core.settings.network.linkPort || null,
             httpsName: ctx.core.httpsName()?.name ?? null

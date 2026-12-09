@@ -185,8 +185,22 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/users', { preHandler: perm('users.write') }, async (req) => {
       const b = parseBody(userBody, req.body);
       if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
-      const sel = normalizeSelection({ protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
-      const configCount = core.selectionCount(sel, { username: b.username });
+      const requested = normalizeSelection({ protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
+      // backend-side validation of the address scheme: https is only kept when an HTTPS name really exists,
+      // whatever the client sent (hiding the option in the UI is not enough)
+      const pv = core.previewSelection(requested, { username: b.username });
+      if (!pv.effectiveSchemes.length) {
+        const a = core.schemeAvailability();
+        throw new HttpError(
+          400,
+          a.https
+            ? 'فقط https انتخاب شده اما آدرس مستقیم در دسترس نیست / only https was selected but the direct address is not available'
+            : 'HTTPS روی این پنل پیکربندی نشده است (Settings → Network)؛ از آدرس مستقیم استفاده کنید / HTTPS is not configured on this panel (Settings → Network); use the direct address'
+        );
+      }
+      // the selection is stored as requested (a filter, not a promise): when an HTTPS name is added later the
+      // existing user gains the https links without an edit, and today only the links that really exist are served
+      const configCount = pv.count;
       if (configCount === 0) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند — انتخاب‌ها را اصلاح کنید / this selection produces no valid config');
       const adminId = req.session!.admin.id;
       // check + insert in one synchronous block: concurrent requests cannot both pass the same remaining slot
@@ -223,7 +237,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           securities: b.allowedSecurities ?? cur.allowedSecurities,
           transports: b.allowedTransports ?? cur.allowedTransports
         };
-        const next = core.selectionCount(normalizeSelection(merged), { username: b.username ?? cur.username, userId: id });
+        const pv = core.previewSelection(normalizeSelection(merged), { username: b.username ?? cur.username, userId: id });
+        if (!pv.effectiveSchemes.length) throw new HttpError(400, 'HTTPS روی این پنل پیکربندی نشده است / HTTPS is not configured on this panel');
+        const next = pv.count;
         if (next === 0) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند / this selection produces no valid config');
         // the creator's quota absorbs only the difference; deleting/freeing configs returns capacity
         if (cur.createdBy != null) assertQuota(cur.createdBy, next - cur.configCount);

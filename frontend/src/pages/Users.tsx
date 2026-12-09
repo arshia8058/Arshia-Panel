@@ -199,6 +199,16 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
     }));
   }, [cat.data]);
 
+  // the scheme section is a real choice only when the panel has both a direct address and an HTTPS name;
+  // otherwise it is decided by the backend and the admin is not asked (and cannot pick an unusable one)
+  const schemeMode = cat.data?.schemeMode ?? 'both';
+  useEffect(() => {
+    if (!cat.data) return;
+    const forced = schemeMode === 'direct-only' ? ['http'] : schemeMode === 'https-only' ? ['https'] : null;
+    if (!forced) return;
+    setF((x) => (x.allowedSchemes.length === 1 && x.allowedSchemes[0] === forced[0] ? x : { ...x, allowedSchemes: forced }));
+  }, [schemeMode, cat.data]);
+
   const selectionKey = JSON.stringify([f.allowedProtocols, f.allowedSchemes, f.allowedSecurities, f.allowedTransports]);
   useEffect(() => {
     let alive = true;
@@ -288,16 +298,18 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
         {!cat.data ? <Loading /> : (
           <div className="grid gap-3 lg:grid-cols-2">
             <SelectSection title={L('۱. پروتکل', '1. Protocol')} hint={L('هر ترکیبی از پروتکل‌ها؛ All همهٔ پروتکل‌های واقعاً قابل سرو را انتخاب می‌کند.', 'Any combination; All selects every protocol the server really serves.')} options={cat.data.protocols} selected={f.allowedProtocols} onChange={(v) => set('allowedProtocols', v)} allLabel={L('همه', 'All')} />
-            <SelectSection title={L('۲. Scheme دامنه', '2. Domain scheme')} hint={L('http = آدرس مستقیم IP:port · https = نام HTTPS. این گزینه با TLS/REALITY یکی نیست.', 'http = direct IP:port · https = the HTTPS name. Not the same as TLS/REALITY.')} options={cat.data.schemes} selected={f.allowedSchemes} onChange={(v) => set('allowedSchemes', v)} allLabel={L('همه', 'All')} />
-            <SelectSection title={L('۳. امنیت', '3. Security')} hint={L('None / TLS / REALITY — روش امنیتی اتصال، جدا از الگوریتم رمزنگاری پروتکل.', 'None / TLS / REALITY — the connection security, separate from the protocol cipher.')} options={cat.data.securities} selected={f.allowedSecurities} onChange={(v) => set('allowedSecurities', v)} allLabel={L('همه', 'All')} />
-            <SelectSection title={L('۴. Transport', '4. Transport')} hint={L('TCP(raw) / WebSocket / gRPC / XHTTP / HTTPUpgrade', 'TCP(raw) / WebSocket / gRPC / XHTTP / HTTPUpgrade')} options={cat.data.transports} selected={f.allowedTransports} onChange={(v) => set('allowedTransports', v)} allLabel={L('همه', 'All')} />
+            {schemeMode === 'both' && (
+              <SelectSection title={L('۲. Scheme دامنه', '2. Domain scheme')} hint={L('http = آدرس مستقیم IP:port · https = نام HTTPS. این گزینه با TLS/REALITY یکی نیست.', 'http = direct IP:port · https = the HTTPS name. Not the same as TLS/REALITY.')} options={cat.data.schemes} selected={f.allowedSchemes} onChange={(v) => set('allowedSchemes', v)} allLabel={L('همه', 'All')} />
+            )}
+            <SelectSection title={schemeMode === 'both' ? L('۳. امنیت', '3. Security') : L('۲. امنیت', '2. Security')} hint={L('None / TLS / REALITY — روش امنیتی اتصال، جدا از الگوریتم رمزنگاری پروتکل.', 'None / TLS / REALITY — the connection security, separate from the protocol cipher.')} options={cat.data.securities} selected={f.allowedSecurities} onChange={(v) => set('allowedSecurities', v)} allLabel={L('همه', 'All')} />
+            <SelectSection title={schemeMode === 'both' ? L('۴. Transport', '4. Transport') : L('۳. Transport', '3. Transport')} hint={L('TCP(raw) / WebSocket / gRPC / XHTTP / HTTPUpgrade', 'TCP(raw) / WebSocket / gRPC / XHTTP / HTTPUpgrade')} options={cat.data.transports} selected={f.allowedTransports} onChange={(v) => set('allowedTransports', v)} allLabel={L('همه', 'All')} />
           </div>
         )}
 
         {/* 6. configuration preview */}
         <div className="rounded-xl border border-line bg-panel2/40 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-medium">{L('۶. پیش‌نمایش کانفیگ‌ها', '6. Configuration preview')}</div>
+            <div className="text-sm font-medium">{schemeMode === 'both' ? L('۶. پیش‌نمایش کانفیگ‌ها', '6. Configuration preview') : L('۵. پیش‌نمایش کانفیگ‌ها', '5. Configuration preview')}{schemeMode !== 'both' && <span className="ms-2 rounded bg-panel2 px-1.5 py-0.5 text-[10px] font-normal text-muted ltr">{schemeMode === 'direct-only' ? 'Direct (HTTP) · auto' : 'HTTPS · auto'}</span>}</div>
             <div className={`rounded-lg px-3 py-1 text-sm font-bold ${preview?.count ? 'bg-accent/15 text-accent' : 'bg-bad/10 text-bad'}`}>
               {pvBusy && !preview ? '…' : `${fa(preview?.count ?? 0)} ${L('کانفیگ', 'configs')}`}
             </div>

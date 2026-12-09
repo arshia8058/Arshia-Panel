@@ -717,6 +717,33 @@ export class PanelCore {
   }
 
   /**
+   * Which address schemes really exist right now: `http` = the direct endpoint, `https` = the HTTPS name.
+   * Derived from the entries the panel actually generates (not from a host name containing a dot), so it is
+   * the same answer the subscription will give.
+   */
+  schemeAvailability(): { http: boolean; https: boolean; httpsName: string | null } {
+    const entries = this.buildEntries(this.previewUser('scheme', [...SELECTABLE_PROTOCOLS]));
+    let http = false;
+    let https = false;
+    for (const e of entries) {
+      if (e.endpoint.tls) https = true;
+      else http = true;
+      if (http && https) break;
+    }
+    return { http, https, httpsName: this.httpsName()?.name ?? null };
+  }
+
+  /**
+   * Drops scheme values that produce no config at all (backend-side validation; the UI cannot be trusted for this).
+   * Per entry, not per host: a custom configuration may legitimately be an https link even when the panel itself
+   * has no HTTPS name, and it must keep working.
+   */
+  private narrowSchemes(sel: ConfigSelection, entries: ConfigEntry[]): { sel: ConfigSelection; dropped: Scheme[] } {
+    const keep = sel.schemes.filter((s) => entries.some((e) => matchesSelection(e, { ...sel, schemes: [s] })));
+    return { sel: { ...sel, schemes: keep }, dropped: sel.schemes.filter((s) => !keep.includes(s)) };
+  }
+
+  /**
    * Everything the four selection sections can offer right now, with the number of real configs behind each
    * value — measured from the running server's inbounds/servers, never from a fixed list.
    */
@@ -727,6 +754,8 @@ export class PanelCore {
     transports: Array<{ value: Transport; label: string; configs: number; available: boolean }>;
     total: number;
     httpsName: string | null;
+    /** 'direct-only' => hide the scheme picker entirely (no HTTPS name); 'both' => show it. */
+    schemeMode: 'direct-only' | 'https-only' | 'both';
     combos: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>;
     warnings: string[];
   } {
@@ -749,9 +778,13 @@ export class PanelCore {
     if (!h) warnings.push('No HTTPS name is configured (Settings → Network): https configs cannot be produced yet.');
     if (!this.protocolEnabled('xray')) warnings.push('Xray is not running: no Xray config can be produced right now.');
     if (!this.mtproto.health().running) warnings.push('MTProto is not running: no tg:// config can be produced right now.');
+    const schemes = by(SCHEME_VALUES, (e) => (e.endpoint.tls ? 'https' : 'http'));
+    const httpOn = schemes.find((s) => s.value === 'http')!.available;
+    const httpsOn = schemes.find((s) => s.value === 'https')!.available;
     return {
       protocols: by(SELECTABLE_PROTOCOLS, (e) => e.protocol),
-      schemes: by(SCHEME_VALUES, (e) => (e.endpoint.tls ? 'https' : 'http')) as any,
+      schemes: schemes as any,
+      schemeMode: (httpOn && httpsOn ? 'both' : httpsOn ? 'https-only' : 'direct-only') as 'direct-only' | 'https-only' | 'both',
       securities: by(SECURITY_VALUES, (e) => entryProfile(e).security) as any,
       transports: by(TRANSPORT_VALUES, (e) => entryProfile(e).transport) as any,
       total: entries.length,
@@ -776,11 +809,16 @@ export class PanelCore {
     incompatible: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; reason: string }>;
     duplicates: number;
     warnings: string[];
+    /** What the backend actually produced after dropping schemes this host cannot serve. */
+    effectiveSchemes: Scheme[];
+    droppedSchemes: Scheme[];
   } {
     const username = opts.username?.trim() || 'preview';
     const u = this.previewUser(username, sel.protocols.length ? sel.protocols : [...SELECTABLE_PROTOCOLS]);
     const all = this.buildEntries(u, opts.userId);
-    const entries = all.filter((e) => matchesSelection(e, sel));
+    const narrow = this.narrowSchemes(sel, all);
+    const eff = narrow.sel;
+    const entries = all.filter((e) => matchesSelection(e, eff));
     const count = (arr: ConfigEntry[], f: (e: ConfigEntry) => string) => {
       const m: Record<string, number> = {};
       for (const e of arr) m[f(e)] = (m[f(e)] ?? 0) + 1;
@@ -828,7 +866,9 @@ export class PanelCore {
       combos: [...combos.values()].sort((a, b) => a.protocol.localeCompare(b.protocol) || a.transport.localeCompare(b.transport)),
       incompatible,
       duplicates,
-      warnings
+      warnings,
+      effectiveSchemes: eff.schemes,
+      droppedSchemes: narrow.dropped
     };
   }
 
