@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.9.0] - 2026-12-09
+Disk semantics fixed, the panel's real latency bottleneck removed, and connection tuning written into the core config.
+- **Disk: the figure now says what it is.** `statfs` on the data dir (no `df`/`free` shell-outs) with `bavail` (actually
+  writable), `bfree − bavail` (root-reserved), **inode table** usage, and a `scope` derived from the mount type:
+  `overlay`/`9p`/`virtiofs` ⇒ `host-shared` ("these numbers are the underlying filesystem's; with no declared quota the
+  container has no separate byte limit"), `zfs`/`btrfs`/`tmpfs` ⇒ `container`, ext4/xfs ⇒ `unknown` (a quota may or may
+  not exist and is never guessed). Every response carries `notes[]` explaining exactly that. The UI badges the scope and
+  hides the "host disk" line when it equals the data dir's size. `diskScope()` is unit-tested.
+- **The slowness had one real cause: `/api/admin/ports` blocked requests for 7.5 s** (sequential self-dials at 1.5 s each,
+  plus a 6 s external-checker timeout, all awaited inside the request). Now: whole reachability pass bounded to 450 ms,
+  report cached (4 s) with **stale-while-revalidate + single-flight**, so a request is answered from the last snapshot and a
+  refresh never lands on a user. Measured on the production build (`npm run bench:api`, 8 users × 29 configs): ports p90
+  **7510 ms → 454 ms** (1–2 ms on every call after the first, served from the snapshot), dashboard 6.5→5.2 ms, users list
+  2.1→1.4 ms, per-user configs 4.6→3.3 ms; the subscription document (29 configs, 6.8 KB) 3.2 ms.
+- **Frontend: a shared GET cache** (`useApi`) — a page paints its cached payload instantly on navigation and revalidates in
+  the background; identical concurrent GETs share one request; polling only while the tab is visible; every successful
+  mutation clears the cache (no stale lists after create/delete/toggle). This removes the blank-screen + refetch on every
+  tab switch.
+- **Connection tuning in the generated core config** (all asserted by tests): `downlinkOnly: 0` / `uplinkOnly: 0` (the last
+  bytes of a request/response were held up to 5 s by the default — the perceived lag on small requests), `handshake: 4`,
+  `connIdle: 300`, inbound `sockopt` with `tcpFastOpen` + `tcpKeepAliveIdle/Interval` (NAT state survives idle gaps),
+  outbound `freedom` with `domainStrategy: "UseIP"` (one DNS resolution at the server instead of A+AAAA at the client).
+- Tests: 231 passing (6 new). NOT verifiable on this VM: live throughput/latency of the tuned configs — running a proxy
+  here is prohibited, so the tuning is proven at the config level and must be measured end-to-end on the operator's host
+  (`node scripts/real-connectivity.mjs`).
+
 ## [1.8.1] - 2026-12-09
 The Domain-scheme picker now appears only when there is a real choice, and the backend decides it.
 - **Automatic decision.** `GET /api/admin/config-catalog` reports `schemeMode`: `direct-only` when the panel has no

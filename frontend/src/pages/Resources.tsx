@@ -75,15 +75,21 @@ export function ResourcesPanel() {
         </Card>
 
         {/* Disk */}
-        <Card title={L('فضای ذخیره‌سازی', 'Storage')} action={d.quotaStatus === 'set' ? <Badge tone="accent">{L('سهمیه‌دار', 'quota')}</Badge> : <Badge>{L('سهمیه نامشخص', 'quota unknown')}</Badge>}>
+        <Card
+          title={L('فضای ذخیره‌سازی', 'Storage')}
+          action={d.scope === 'host-shared' ? <Badge tone="warn">{L('مشترک با میزبان', 'shared with host')}</Badge> : d.scope === 'container' ? <Badge tone="accent">{L('اختصاصی کانتینر', 'container')}</Badge> : <Badge>{L('دامنه نامشخص', 'scope unknown')}</Badge>}
+        >
           <div className="text-2xl font-bold">{bytes(d.used)} <span className="text-sm font-normal text-muted">/ {bytes(d.total)}</span></div>
           <Bar pct={d.pct} />
           <div className="mt-1 flex justify-between text-[11px] text-muted"><span>{L('مصرف', 'used')} {fa(d.pct)}٪</span><span>{L('آزاد', 'free')} {bytes(d.free)}</span></div>
           <div className="mt-2">
             <KV k={L('مسیر', 'path')} v={<code className="text-xs">{d.path}</code>} />
             <KV k={L('فایل‌سیستم', 'filesystem')} v={d.fstype ?? L('قابل تشخیص نیست', 'not detectable')} hint={d.device ? `${d.device} · ${d.mount}` : undefined} />
+            <KV k={L('فضای واقعاً قابل نوشتن', 'actually writable')} v={bytes(d.usableFree ?? d.free)} hint={d.reservedBytes ? `${L('ذخیره‌شده برای root', 'reserved for root')}: ${bytes(d.reservedBytes)}` : undefined} />
+            {d.inodes ? <KV k={L('Inode', 'inodes')} v={`${fa(d.inodes.used)} / ${fa(d.inodes.total)} · ${fa(d.inodes.pct)}٪`} hint={L('مصرف جدول inode', 'inode table usage')} /> : <KV k="Inode" v={L('گزارش نمی‌شود', 'not reported')} />}
             {d.allocatedBytes != null && <KV k={L('فضای اختصاص‌یافته به کانتینر', 'allocated to container')} v={bytes(d.allocatedBytes)} hint={d.allocatedSource ?? undefined} />}
-            <KV k={L('کل دیسک میزبان (مرجع)', 'host disk (reference)')} v={d.hostTotal != null ? bytes(d.hostTotal) : '—'} />
+            {d.hostTotal != null && d.hostTotal !== d.total && <KV k={L('کل دیسک میزبان (مرجع)', 'host disk (reference)')} v={bytes(d.hostTotal)} />}
+            {(d.notes ?? []).map((n: string) => <div key={n} className="mt-1 text-[11px] leading-relaxed text-muted">{n}</div>)}
           </div>
           <div className="mt-2 max-h-40 overflow-auto">
             {d.breakdown.length === 0 && <div className="py-2 text-[11px] text-muted">{d.breakdownScanning ? L('در حال اندازه‌گیری…', 'measuring…') : L('اندازه‌ای ثبت نشده', 'nothing measured yet')}</div>}

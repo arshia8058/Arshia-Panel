@@ -53,7 +53,15 @@ export async function api<T = any>(method: string, url: string, body?: unknown, 
     const msg = (data && (data.error?.message ?? data.error)) || `خطای ${res.status}`;
     throw new ApiError(res.status, typeof msg === 'string' ? msg : JSON.stringify(msg), data?.code ?? null);
   }
+  if (method !== 'GET') mutationListeners.forEach((l) => l());
   return data as T;
+}
+
+const mutationListeners = new Set<() => void>();
+/** Notified after every successful non-GET, so cached GETs can be dropped (see hooks.clearApiCache). */
+export function onMutation(fn: () => void) {
+  mutationListeners.add(fn);
+  return () => mutationListeners.delete(fn);
 }
 
 export const get = <T = any>(url: string, signal?: AbortSignal) => api<T>('GET', url, undefined, { signal });

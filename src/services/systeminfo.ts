@@ -66,6 +66,16 @@ export interface DiskReport {
   /** Where `allocatedBytes` comes from ('SERVER_DISK' etc.), for honesty in the UI. */
   allocatedSource: string | null;
   hostTotal: number | null;
+  /** Bytes this process can actually write (statfs bavail) — may be less than `free` after a quota is applied. */
+  usableFree: number;
+  /** Bytes reserved for root (the difference between bfree and bavail). */
+  reservedBytes: number;
+  /** Inode usage of the data-dir filesystem; null when it does not report one. */
+  inodes: { total: number; free: number; used: number; pct: number } | null;
+  /** Whether the figures describe a limit that belongs to this container or to a filesystem shared with the host. */
+  scope: 'container' | 'host-shared' | 'unknown';
+  /** Plain-language explanation of what the numbers above do and do not mean. */
+  notes: string[];
   /** Sizes inside the data dir, measured with a bounded walk (cached). */
   breakdown: { label: string; path: string; bytes: number; files: number }[];
   breakdownAt: number | null;
@@ -123,6 +133,22 @@ export function diskQuotaFromEnv(env: NodeJS.ProcessEnv): { bytes: number | null
   const mb = Number(env.SERVER_DISK);
   if (Number.isFinite(mb) && mb > 0) return { bytes: mb * MiB, source: 'SERVER_DISK (panel allocation, MiB)' };
   return { bytes: null, source: null };
+}
+
+/**
+ * What a filesystem type tells us about the scope of its size figures.
+ * An overlay/9p/virtiofs mount is a *view onto the host's disk*: statfs returns the underlying filesystem's
+ * numbers, so presenting them as "the container's disk" is exactly the bug this distinguishes. ZFS/btrfs
+ * datasets and tmpfs do carry their own limit.
+ */
+export function diskScope(fstype: string | null | undefined): 'container' | 'host-shared' | 'unknown' {
+  const f = (fstype || '').toLowerCase();
+  if (!f) return 'unknown';
+  if (f === 'overlay' || f.startsWith('fuse.overlay') || f === 'aufs') return 'host-shared';
+  if (f === '9p' || f === 'virtiofs' || f === 'fuse.lxcfs' || f === 'fuse.gvfsd-fuse') return 'host-shared';
+  if (f === 'zfs' || f === 'btrfs' || f === 'tmpfs' || f === 'ramfs') return 'container';
+  if (f === 'ext4' || f === 'ext3' || f === 'xfs' || f === 'ext2' || f === 'f2fs') return 'unknown';
+  return 'unknown';
 }
 
 /** The RAM/CPU a panel environment allocates, when it declares them (Pterodactyl: SERVER_MEMORY MiB, SERVER_CPU %). */
@@ -447,6 +473,17 @@ export class SystemInfo {
     // the response always carries the last measured values and whether a fresh scan is running
     this.ensureBreakdown(dataDir, now);
     const breakdown = this.breakdownCache?.items ?? [];
+    const scope = diskScope(mnt.fstype);
+    const notes: string[] = [];
+    if (scope === 'host-shared')
+      notes.push(
+        `The data dir is on a ${mnt.fstype || 'shared'} mount: these figures are the underlying file system's (${mnt.device || 'host'}), not a per-container byte limit.` +
+          (allocated.bytes == null ? ' No quota is declared, so the container has no separate size limit.' : '')
+      );
+    else if (scope === 'container') notes.push(`The data dir is on its own ${mnt.fstype} file system, so the figures are this container's.`);
+    else if (d) notes.push(`File system type ${mnt.fstype || 'unknown'}: whether a container quota applies cannot be determined from inside; the figures are what statfs reports for ${dataDir}.`);
+    if (d && d.reserved > 0) notes.push(`${Math.round((d.reserved / 1024 ** 2) * 10) / 10} MiB are reserved for root, so "free" (usable) is lower than "total − used".`);
+    if (allocated.bytes != null) notes.push(`The panel environment declares ${Math.round((allocated.bytes / GiB) * 10) / 10} GiB (${allocated.source}); usage is measured against the file system, the declared value is the quota.`);
     const value: DiskReport = {
       path: dataDir,
       total,
@@ -460,6 +497,11 @@ export class SystemInfo {
       allocatedBytes: allocated.bytes,
       allocatedSource: allocated.source,
       hostTotal,
+      usableFree: d?.free ?? 0,
+      reservedBytes: d?.reserved ?? 0,
+      inodes: d?.inodes ? { ...d.inodes, pct: d.inodes.total > 0 ? Math.round(((d.inodes.used ?? 0) / d.inodes.total) * 1000) / 10 : 0 } : null,
+      scope,
+      notes,
       breakdown,
       breakdownAt: this.breakdownCache?.at ?? null,
       breakdownScanning: this.breakdownScanning

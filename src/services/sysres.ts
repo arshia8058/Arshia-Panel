@@ -245,14 +245,33 @@ export class SysResources {
   }
 
   /** Data directory's file system (the container's mount, not the host root). */
-  disk(dir: string): { total: number; free: number; used: number; path: string } | null {
+  disk(dir: string): {
+    total: number;
+    free: number;
+    used: number;
+    path: string;
+    /** Bytes no unprivileged process may use (ext4/xfs reserved-block percentage). */
+    reserved: number;
+    /** Inode table (null when the filesystem does not report one, e.g. some FUSE mounts). */
+    inodes: { total: number; free: number; used: number } | null;
+  } | null {
     try {
       const st = fs.statfsSync(dir);
-      const total = Number(st.blocks) * Number(st.bsize);
-      const free = Number(st.bavail) * Number(st.bsize);
-      // used = total − free-for-everyone (statfs bfree), so used + free(bavail) may be < total on ext4 (reserved blocks)
-      const used = total - Number(st.bfree) * Number(st.bsize);
-      return { total, free, used, path: dir };
+      const bs = Number(st.bsize);
+      const total = Number(st.blocks) * bs;
+      const bfree = Number(st.bfree) * bs;
+      const bavail = Number(st.bavail) * bs;
+      const used = total - bfree;
+      const files = Number(st.files);
+      const ffree = Number(st.ffree);
+      return {
+        total,
+        free: bavail, // what this process can actually write
+        used,
+        path: dir,
+        reserved: Math.max(0, bfree - bavail),
+        inodes: files > 0 ? { total: files, free: ffree, used: files - ffree } : null
+      };
     } catch {
       return null;
     }

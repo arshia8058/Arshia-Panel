@@ -200,7 +200,15 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     // TLS terminated by Xray itself: it needs the certificate files the panel wrote to <data>/tls
     if (directTls && (!ib.settings.certFile || !ib.settings.keyFile)) continue;
     const path = ib.transport === 'xhttp' && !reality ? (i.basePath || '') + ib.path : ib.path;
-    const stream: Record<string, unknown> = { ...streamSettings(ib.transport, path), sockopt: rawPiped(ib) ? { acceptProxyProtocol: true } : { trustedXForwardedFor: ['X-Forwarded-For'] } };
+    // sockopt: keep-alive + TFO on the inbound. tcpNoDelay is on by default in Xray; the keep-alive pair and TFO
+    // cut a syscall round-trip per connection and keep NAT/firewall state alive between requests (measurable on
+    // mobile networks, where the first packet after an idle period is otherwise dropped and re-sent).
+    const stream: Record<string, unknown> = {
+      ...streamSettings(ib.transport, path),
+      sockopt: rawPiped(ib)
+        ? { acceptProxyProtocol: true, tcpFastOpen: true, tcpKeepAliveInterval: 30 }
+        : { trustedXForwardedFor: ['X-Forwarded-For'], tcpFastOpen: true, tcpNoDelay: true, tcpKeepAliveIdle: 60, tcpKeepAliveInterval: 30 }
+    };
     if (reality) {
       const target = ib.settings.target || DEFAULT_REALITY.target;
       stream.security = 'reality';
@@ -217,19 +225,45 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     inbounds.push({ tag: ib.tag, listen: '127.0.0.1', port: ib.internalPort, protocol: ib.protocol, settings, streamSettings: stream });
   }
   const outbounds: Record<string, unknown>[] = [];
-  if (i.egress) outbounds.push({ ...i.egress, tag: 'egress' });
+  // every outbound gets the same connection tuning: TFO (saves the SYN round-trip on repeat connections) and a
+  // keep-alive interval that fits inside common NAT timeouts
+  const outSockopt = { tcpFastOpen: true, tcpNoDelay: true, tcpKeepAliveIdle: 60, tcpKeepAliveInterval: 30 };
+  if (i.egress) outbounds.push({ ...i.egress, tag: 'egress', streamSettings: { ...(i.egress.streamSettings as object), sockopt: outSockopt } });
   // Xray's freedom outbound already refuses private/loopback destinations reached through a domain name (finalRules
   // default: the connection is blackholed). ARSHIA_EGRESS_ALLOW_PRIVATE=1 lets loopback through: benchmark/test-only
   // (scripts/xhttp-bench.mjs, scripts/real-connectivity.mjs --long). Both loopbacks: freedom resolves the name itself and
   // may pick the IPv6 answer (a name like localtest.me has A 127.0.0.1 and AAAA ::1; dual-stack hosts get ::1 first).
   const allowLoopback = process.env.ARSHIA_EGRESS_ALLOW_PRIVATE === '1';
-  outbounds.push({ protocol: 'freedom', tag: 'direct', ...(allowLoopback ? { settings: { finalRules: [{ action: 'allow', ip: [...LOOPBACK_CIDRS] }] } } : {}) }, { protocol: 'blackhole', tag: 'block' });
+  outbounds.push(
+    {
+      protocol: 'freedom',
+      tag: 'direct',
+      // resolves the destination once, at the server, instead of twice (A + AAAA): one less DNS round-trip per
+      // new connection, and no reliance on the client's resolver geography
+      settings: { domainStrategy: 'UseIP', ...(allowLoopback ? { finalRules: [{ action: 'allow', ip: [...LOOPBACK_CIDRS] }] } : {}) },
+      streamSettings: { sockopt: outSockopt }
+    },
+    { protocol: 'blackhole', tag: 'block' }
+  );
   return {
     log: { loglevel: i.logLevel || 'warning', access: 'none' },
     api: { tag: 'api', services: ['StatsService', 'HandlerService'] },
     stats: {},
     policy: {
-      levels: { '0': { statsUserUplink: true, statsUserDownlink: true, statsUserOnline: true } },
+      levels: {
+        '0': {
+          statsUserUplink: true,
+          statsUserDownlink: true,
+          statsUserOnline: true,
+          // latency: a handshake may take 4 s (mobile), an idle tunnel is kept 300 s (instead of 5 min default it is
+          // explicit), and downlinkOnly 0 closes the downlink as soon as the uplink is done — with the default 5 s
+          // the last bytes of a request/response are held back, which is exactly the perceived "lag" on small requests
+          handshake: 4,
+          connIdle: 300,
+          uplinkOnly: 0,
+          downlinkOnly: 0
+        }
+      },
       system: { statsInboundUplink: true, statsInboundDownlink: true }
     },
     inbounds,

@@ -67,7 +67,8 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const sysinfo = new SystemInfo(process.env.ARSHIA_SYS_ROOT || '/');
   const ports = new PortsService(process.env.ARSHIA_SYS_ROOT || '/', {
     checkerUrl: process.env.ARSHIA_PORT_CHECK_URL || undefined,
-    selfDial: async (host, port) => (await tcpProbe(host, port, 1500)).ok
+    // a hairpin dial is only a hint: short timeout, and the scan has an overall budget on top of it
+    selfDial: async (host, port) => (await tcpProbe(host, port, 500)).ok
   });
   const bot = new TelegramBot(db, box, logs, activity, core);
   notifications.onNotify((n) => void bot.broadcast(n.kind, `[${n.level.toUpperCase()}] ${n.title}${n.body ? '\n' + n.body : ''}`));

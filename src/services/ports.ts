@@ -51,6 +51,8 @@ export interface PortsReport {
   /** External checker configured? */
   checkerConfigured: boolean;
   notes: string[];
+  /** True when this snapshot is served while a fresher one is computed (stale-while-revalidate). */
+  refreshing?: boolean;
 }
 
 const WELL_KNOWN: Record<number, string> = {
@@ -124,7 +126,17 @@ export class PortsService {
 
   constructor(
     private readonly root = '/',
-    private readonly opts: { checkerUrl?: string; selfDial?: (host: string, port: number) => Promise<boolean>; pidCacheMs?: number; maxChecks?: number; now?: () => number } = {}
+    private readonly opts: {
+      checkerUrl?: string;
+      selfDial?: (host: string, port: number) => Promise<boolean>;
+      pidCacheMs?: number;
+      maxChecks?: number;
+      now?: () => number;
+      /** How long the whole reachability pass may take (self-dial + external checks), in ms. */
+      checkBudgetMs?: number;
+      /** How long a finished report is served before a refresh starts, in ms. */
+      ttlMs?: number;
+    } = {}
   ) {}
 
   private read(p: string): string | null {
@@ -172,14 +184,17 @@ export class PortsService {
   }
 
   private checks = 0;
+  /** Epoch ms after which no new reachability check may start (keeps a request from hanging on dials). */
+  private budgetUntil = 0;
   private async externalCheck(host: string, port: number, proto: 'tcp' | 'udp'): Promise<boolean | null> {
     const url = this.opts.checkerUrl;
     if (!url) return null;
     if (this.checks >= (this.opts.maxChecks ?? 8)) return null;
+    if (Date.now() > this.budgetUntil) return null;
     this.checks++;
     try {
       const u = url.replace('{host}', encodeURIComponent(host)).replace('{port}', String(port)).replace('{proto}', proto);
-      const res = await fetch(u, { signal: AbortSignal.timeout(6000) });
+      const res = await fetch(u, { signal: AbortSignal.timeout(Math.max(300, Math.min(3000, this.budgetUntil - Date.now()))) });
       if (!res.ok) return null;
       const j: any = await res.json().catch(() => null);
       if (j && typeof j.open === 'boolean') return j.open;
@@ -190,8 +205,40 @@ export class PortsService {
     }
   }
 
+  private snap: { at: number; value: PortsReport } | null = null;
+  private inflight: Promise<PortsReport> | null = null;
+
+  /**
+   * The report the UI asks for: always answered from the last snapshot when one exists (even if it is being
+   * refreshed), so a slow self-dial or external checker can never stall a request. Concurrent callers share one
+   * scan instead of each starting their own.
+   */
   async report(publicHost: string | null, now = this.opts.now?.() ?? Date.now()): Promise<PortsReport> {
+    const ttl = this.opts.ttlMs ?? 4000;
+    if (this.snap && now - this.snap.at < ttl) return this.snap.value;
+    if (this.inflight) return this.snap ? { ...this.snap.value, refreshing: true } : this.inflight;
+    const run = this.scan(publicHost, now)
+      .then((v) => {
+        this.snap = { at: Date.now(), value: v };
+        this.inflight = null;
+        return v;
+      })
+      .catch((e) => {
+        this.inflight = null;
+        throw e;
+      });
+    this.inflight = run;
+    // stale-while-revalidate: the caller gets the previous snapshot immediately, the fresh one lands next time
+    if (this.snap) {
+      void run.catch(() => {});
+      return { ...this.snap.value, refreshing: true };
+    }
+    return run;
+  }
+
+  private async scan(publicHost: string | null, now: number): Promise<PortsReport> {
     this.checks = 0;
+    this.budgetUntil = Date.now() + (this.opts.checkBudgetMs ?? 450);
     const tcp4 = this.read('proc/net/tcp');
     const tcp6 = this.read('proc/net/tcp6');
     const udp4 = this.read('proc/net/udp');
@@ -225,7 +272,13 @@ export class PortsService {
           reachDetail = 'UDP socket is bound; inbound UDP reachability cannot be checked from inside the container.';
         } else if (publicHost && this.opts.selfDial && (wildcard || r.address === publicHost)) {
           try {
-            selfDial = await this.opts.selfDial(publicHost, r.port);
+            // never let a slow dial outlive the budget: the remaining time is the dial's own deadline
+            const left = this.budgetUntil - Date.now();
+            if (left > 0)
+              selfDial = await Promise.race([
+                this.opts.selfDial(publicHost, r.port),
+                new Promise<null>((res) => setTimeout(() => res(null), left))
+              ]);
           } catch {
             selfDial = null;
           }
