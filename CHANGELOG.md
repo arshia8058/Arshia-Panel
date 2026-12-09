@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.5.0] - 2026-12-09
+Connection Profiles architecture.
+- **Registry** `src/profiles/registry.ts`: Protocol × Transport × Security (+ client mode) as separate dimensions; every
+  valid combination is a profile with a stable id (e.g. `vless-xhttp-stream-one-reality`), fa+en name, required params,
+  support status and minimum Xray-core version (cited from the official release notes). Invalid combinations are never
+  listed; host-impossible ones are listed as `unsupported_on_host` with the reason.
+- **One validation** (`validateCombo`) used by the inbound API; the UI reads `GET /api/admin/profiles`.
+- **Version gating**: profiles the installed Xray-core cannot serve are not generated; the reason and upgrade path are shown.
+- **Per-profile switch**: `PUT /api/admin/profiles/:id` + "Connection profiles" card on the Protocols page. New table
+  `profile_settings` (additive, idempotent migration; empty = previous behaviour, so upgraded installs offer exactly the
+  same links; older builds ignore it, so rollback is safe).
+- Generated configs carry `profileId` (`/api/admin/users/:id/configs`); config counts honour disabled/gated profiles;
+  client variant labels come from the registry. Per-app subscription contents are unchanged.
+- Tests: registry/validation/version-gating unit tests, migration/idempotency test, real-connectivity requires a real Xray
+  handshake for every offered profile (incl. XHTTP modes that are only selectable), new CI job upgrading the published
+  v1.3.1 and v1.4.0 ZIPs to this build and rolling back with subscription links compared.
+- Docs: `docs/PROFILES-PLAN.md`.
+
 ## [1.4.0] - 2026-12-09
 Telegram sponsored channel (MTProxy ad tag).
 - **New setting `mtproto.adTag`** (Telegram Proxy page → "Sponsored channel"): 32 hex chars from @MTProxybot (`/newproxy`),
