@@ -363,7 +363,20 @@ export class UserService {
   addTraffic(entries: Array<{ userId: number; protocol: string; up: number; down: number }>, now = Date.now()): boolean {
     if (!entries.length) return false;
     const bucket = Math.floor(now / 1_800_000) * 1_800_000;
-    const before = new Map(this.all().map((u) => [u.id, u.effectiveStatus]));
+    // read only the users this batch touches, not the whole table twice per traffic tick
+    const ids = [...new Set(entries.map((e) => e.userId))];
+    const statuses = (): Map<number, EffectiveStatus> => {
+      const m = new Map<number, EffectiveStatus>();
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const rows = this.db
+          .prepare(`SELECT id, status, expire_at, quota_bytes, used_up, used_down, start_on_first_use, activated_at FROM users WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .all(...chunk) as any[];
+        for (const r of rows) m.set(r.id, effectiveStatus(r, now));
+      }
+      return m;
+    };
+    const before = statuses();
     this.db.transaction(() => {
       const upd = this.db.prepare('UPDATE users SET used_up = used_up + ?, used_down = used_down + ?, lifetime_used = lifetime_used + ?, last_activity_at = ? WHERE id = ?');
       const act = this.db.prepare('UPDATE users SET activated_at = ?, expire_at = CASE WHEN duration_days > 0 THEN ? + duration_days * 86400000 ELSE expire_at END WHERE id = ? AND start_on_first_use = 1 AND activated_at IS NULL');
@@ -375,12 +388,12 @@ export class UserService {
         log.run(bucket, e.userId, e.protocol, e.up, e.down);
       }
     })();
-    let changed = false;
-    for (const u of this.all()) {
-      const b = before.get(u.id);
-      if (b !== undefined && b !== u.effectiveStatus) changed = true;
+    const after = statuses();
+    for (const [id, b] of before) {
+      const a = after.get(id);
+      if (a !== undefined && a !== b) return true;
     }
-    return changed;
+    return false;
   }
 
   /** Applies periodic quota resets. Returns usernames that were reset. */
