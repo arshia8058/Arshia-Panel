@@ -643,7 +643,7 @@ export class SystemInfo {
         { name: 'cpu.max', value: c.quotaUs != null && c.periodUs ? `${c.quotaUs} ${c.periodUs}` : c.cgroupVersion ? 'max (no quota)' : 'not readable', source: `cgroup ${c.cgroupVersion ?? '—'}` },
         { name: 'cpu.weight/shares', value: c.weight != null ? String(c.weight) : 'default', source: `cgroup ${c.cgroupVersion ?? '—'}` },
         { name: 'cpuset', value: c.cpusetList ?? 'all host cores', source: `cgroup ${c.cgroupVersion ?? '—'}` },
-        { name: 'pids.max', value: pidsMaxRaw ?? (pidsMaxRaw === 'max' ? 'max (unlimited)' : 'not readable'), source: `cgroup ${c.cgroupVersion ?? '—'}` }
+        { name: 'pids.max', value: pidsMaxRaw === null ? 'not readable' : pidsMaxRaw === 'max' ? 'max (unlimited)' : pidsMaxRaw, source: `cgroup ${m.cgroupVersion ?? '—'}` }
       ]
     };
   }
