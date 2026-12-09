@@ -15,6 +15,7 @@ import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from 
 import { generalSettingsSchema, mtprotoSettingsSchema, networkSettingsSchema } from '../services/settings.js';
 import { ROLES } from '../security/rbac.js';
 import { applyUsersImport, exportUsers, previewUsersImport } from '../services/backup.js';
+import { availability, PROFILES, validateCombo } from '../profiles/registry.js';
 import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XHTTP_MODES, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
 import { singboxOutbound } from '../adapters/singbox/format.js';
 import { schemaVersion } from '../db/database.js';
@@ -352,9 +353,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
     /** Combinations the panel can actually serve on its single port (each one is covered by the real tests). */
     const inboundProblem = (b: { protocol: string; transport: string; path: string; security?: string }) => {
-      if (b.protocol === 'shadowsocks' && b.transport !== 'ws') return 'Shadowsocks is offered over WebSocket only';
-      if (b.security === 'reality' && (b.protocol !== 'vless' || !['raw', 'xhttp'].includes(b.transport))) return 'REALITY is offered for VLESS over raw TCP (Vision) or XHTTP';
-      if (b.transport === 'raw' && b.security !== 'reality') return 'plain TCP needs REALITY on this panel (no certificate, no second port)';
+      const v = validateCombo({ protocol: b.protocol, transport: b.transport, security: b.security === 'reality' ? 'reality' : 'none' });
+      if (!v.ok) return v.reason;
       if (b.transport === 'grpc' && !/^\/[A-Za-z0-9._-]{2,100}$/.test(b.path)) return 'gRPC service name: one path segment (e.g. /svc.vless)';
       return null;
     };
@@ -415,6 +415,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       await core.xray.apply(true);
       activity.log('admin', actor(req), 'inbounds.delete', cur.tag, null, req.ip);
       return { ok: true };
+    });
+
+    /** Connection Profile registry with host support and Xray version gating (shared source of truth for the UI). */
+    s.get('/api/admin/profiles', { preHandler: perm('protocols.manage') }, async () => {
+      const version = core.xray.binary?.version ?? null;
+      return { xrayVersion: version, profiles: PROFILES.map((p) => ({ ...p, availability: availability(p, version) })) };
     });
 
     s.post('/api/admin/protocols/test', { preHandler: perm('protocols.manage') }, async (req) => {
