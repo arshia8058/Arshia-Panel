@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { labelFor } from '../../profiles/registry.js';
 import type { AdapterUser, ConfigEntry, Endpoint } from '../types.js';
 
 export const XRAY_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks'] as const;
@@ -60,18 +61,21 @@ export interface Variant {
  *  edge = the HTTPS name (a CDN such as Cloudflare in front): XHTTP there is packet-up only, the mode every CDN passes
  *  (stream-up needs the CDN to stream request bodies, which Cloudflare does not). */
 export function clientVariants(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>, edge = false): Variant[] {
+  // which variants exist is decided by the Connection Profile registry; labels come from it too
   const reality = ib.settings.security === 'reality';
-  if (ib.transport === 'grpc') return ib.protocol === 'vless' ? [{ mode: 'gun', label: 'gRPC' }, { mode: 'multi', label: 'gRPC-multi' }] : [{ mode: 'gun', label: 'gRPC' }];
+  const sec = reality ? 'reality' : edge ? 'tls' : 'none';
+  const v = (mode?: string): Variant => ({ ...(mode ? { mode } : {}), label: labelFor(ib.transport, sec, mode) });
+  if (ib.transport === 'grpc') return ib.protocol === 'vless' ? [v('gun'), v('multi')] : [v('gun')];
   if (ib.transport === 'xhttp') {
+    // edge = the HTTPS name (a CDN in front): XHTTP there is packet-up only (registry: only packet-up passes the edge)
+    if (edge && !reality) return [v('packet-up')];
     const modes = ib.settings.modes?.length ? ib.settings.modes : reality ? (['stream-one', 'stream-up', 'packet-up'] as XhttpMode[]) : (['packet-up', 'stream-up'] as XhttpMode[]);
-    const short: Record<string, string> = { 'packet-up': 'packet', 'stream-up': 'stream', 'stream-one': 'one' };
-    if (edge && !reality) return [{ mode: 'packet-up', label: 'XHTTP-packet' }];
-    return modes.map((m) => ({ mode: m, label: `${reality ? 'REALITY-' : ''}XHTTP-${short[m]}` }));
+    return modes.map((m) => v(m));
   }
-  if (ib.transport === 'raw') return [{ label: reality ? 'REALITY-Vision' : 'TCP' }];
+  if (ib.transport === 'raw') return [v()];
   // WebSocket 0-RTT: the first payload rides in the Sec-WebSocket-Protocol header (?ed=2048), saving one round trip
-  if (ib.transport === 'ws' && ib.protocol !== 'shadowsocks') return [{ label: 'WS' }, { mode: 'ed', label: 'WS-0RTT' }];
-  return [{ label: ib.transport === 'httpupgrade' ? 'HU' : ib.transport.toUpperCase() }];
+  if (ib.transport === 'ws' && ib.protocol !== 'shadowsocks') return [v(), v('ed')];
+  return [v()];
 }
 
 export const EARLY_DATA = 2048;

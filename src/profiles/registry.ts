@@ -97,7 +97,8 @@ export function validateCombo(c: { protocol: string; transport: string; security
 }
 
 const modeShort: Record<string, string> = { 'packet-up': 'packet', 'stream-up': 'stream', 'stream-one': 'one' };
-function labelFor(t: Transport, s: Security, mode?: string): string {
+/** Client-side label of a variant (remarks / share links). Single source for the generator in adapters/xray/config.ts. */
+export function labelFor(t: Transport, s: Security, mode?: string): string {
   if (t === 'grpc') return mode === 'multi' ? 'gRPC-multi' : 'gRPC';
   if (t === 'xhttp') return `${s === 'reality' ? 'REALITY-' : ''}XHTTP-${modeShort[mode!]}`;
   if (t === 'raw') return s === 'reality' ? 'REALITY-Vision' : 'TCP';
