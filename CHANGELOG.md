@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.2] - 2026-12-09
+Fix: building from source on a host whose build environment installs production dependencies only.
+- **Root cause of `Cannot find name 'Buffer' / 'process' / 'NodeJS'`:** the panel console's build had no TypeScript type
+  definitions (`@types/node` was a devDependency, and `npx tsc` fetched only the compiler). Reproduced locally by hiding
+  `node_modules/@types/node`: **568** errors, exactly the reported family (the net.ts/stdio.ts lines were the tail of it).
+- `typescript` and `@types/node` moved to `dependencies` (the release ZIP is unaffected: `scripts/package.mjs` rewrites the
+  packaged `package.json` with `dependencies: {}`), and `tsconfig.json` now declares `"types": ["node"]` — if the toolchain is
+  ever missing again the compiler emits one clear `TS2688` instead of hundreds of misleading errors.
+- **`prebuild` preflight** (`scripts/check-build-env.mjs`): checks the build toolchain (typescript, @types/node, vite, esbuild,
+  tailwind, react plugin) and, unless `ARSHIA_NO_AUTO_INSTALL=1`, installs it once with `npm install --include=dev` before
+  compiling; if that fails it prints the exact command to put in the panel console
+  (`npm install --include=dev && npm run build`) in Persian and English, then exits 1.
+- `scripts/README-INSTALL.md`: new "Building from the Git repo" section and a troubleshooting row for this exact error.
+- Verified: `npm run build` passes; with `@types/node` removed and auto-install disabled, the preflight exits 1 with one
+  bilingual message and `tsc` alone reports only `TS2688`. 203 tests still passing.
+
 ## [1.7.1] - 2026-12-09
 Debug pass over the container monitoring (measured, not guessed).
 - **First load blocked the event loop for ~900 ms.** The data-dir size walk was synchronous (175k files here). It now runs in

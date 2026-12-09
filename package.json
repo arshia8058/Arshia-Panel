@@ -1,6 +1,6 @@
 {
   "name": "arshia-panel",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Arshia-Panel - One Panel. Multiple Protocols. Real Connectivity. Self-hosted Xray + Telegram MTProto management panel",
   "private": true,
   "type": "module",
@@ -10,6 +10,7 @@
   },
   "main": "dist/server/index.js",
   "scripts": {
+    "prebuild": "node scripts/check-build-env.mjs",
     "build": "npm run build:server && npm run build:web",
     "build:server": "tsc -p tsconfig.json",
     "build:web": "vite build --config frontend/vite.config.ts && node scripts/copy-flags.mjs dist/web/flags && node scripts/precompress.mjs dist/web",
@@ -22,17 +23,18 @@
     "package": "node scripts/package.mjs"
   },
   "dependencies": {
+    "@types/node": "^20.19.43",
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.8",
     "hash-wasm": "^4.12.0",
     "qrcode": "^1.5.4",
     "sql.js": "^1.17.0",
+    "typescript": "^5.9.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@fontsource/vazirmatn": "^5.3.0",
-    "@types/node": "^20.19.43",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
@@ -47,7 +49,6 @@
     "react-dom": "^18.3.1",
     "recharts": "^2.15.4",
     "tailwindcss": "^3.4.19",
-    "typescript": "^5.9.3",
     "vite": "^5.4.21",
     "vitest": "^2.1.9",
     "yazl": "^3.3.1"

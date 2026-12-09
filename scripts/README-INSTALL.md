@@ -29,6 +29,18 @@ override the port / TLS in links, e.g. behind your own HTTPS reverse proxy.
 See `.env.example`. Most used: `FORCE_HOST` (public IP/host in links), `LINK_PORT` / `LINK_TLS`, `BASE_PATH`, `DATA_DIR`, `ADMIN_USERNAME`/`ADMIN_PASSWORD`,
 `XRAY_BIN`/`XRAY_VERSION`, `ARSHIA_SECRET_KEY`.
 
+### Building from the Git repo (when the panel console runs the build)
+The release ZIP ships a prebuilt `dist/`; building from source needs the dev toolchain (TypeScript, `@types/node`,
+Vite, Tailwind). If the console build fails with a wall of `Cannot find name 'Buffer'` / `Cannot find namespace 'NodeJS'`
+errors, the environment installed production dependencies only. Set the build command to:
+
+```
+npm install --include=dev && npm run build
+```
+
+`npm run build` now runs a preflight (`scripts/check-build-env.mjs`) that detects this and, unless
+`ARSHIA_NO_AUTO_INSTALL=1` is set, installs the toolchain once by itself before compiling.
+
 ### Update / backup
 Settings → Update installs new GitHub releases in place (automatic rollback if the new version does not start). Keep `data/` (database,
 `secret.key`, `bin/`) when replacing files manually. Settings → Backup: users JSON export/import with merge preview, full DB snapshots.
@@ -40,4 +52,5 @@ Settings → Update installs new GitHub releases in place (automatic rollback if
 | Panel opens but configs do not connect | Protocols → Test all; Servers → Public connectivity check (DNS / reaches panel / WebSocket). Check `FORCE_HOST` / Settings → Network if the detected public address is wrong |
 | Xray "service offline" | System Health → "Exec binaries in data dir" must be yes; see Protocols → Xray output; set `XRAY_BIN` to a binary you uploaded |
 | MTProto link does not connect | It needs the direct public IP:port (not an HTTP-only reverse proxy). Check "Telegram DC reachable" |
+| Build fails: `Cannot find name 'Buffer'` / `'process'` / `NodeJS` | The build installed production deps only. Use `npm install --include=dev && npm run build` (the preflight does this automatically) |
 | Forgot the password | Stop the app and run `node index.js --reset-password <username> <new password>` (also disables 2FA), then start again |
