@@ -285,6 +285,26 @@ record(`subscription carries ≥ 12 Xray configs, all passing real traffic`, xra
   const bad = [...seen].filter(([id, ok]) => !ok || !byId.get(id)?.availability?.active).map(([id]) => String(id));
   const untested = reg.profiles.filter((p) => p.availability.active && !seen.has(p.id)).map((p) => p.id);
   record(`every offered Connection Profile passed a real Xray handshake (${seen.size} profiles)`, seen.size > 0 && !bad.length, bad.length ? `failing/unregistered: ${bad.join(', ')}` : `not offered on this endpoint/settings: ${untested.length}`);
+
+  // Profiles that are selectable but not offered with default settings (XHTTP modes chosen per inbound): switch every
+  // XHTTP inbound to all three modes, require a real handshake for each newly offered profile, then restore.
+  const xin = (await api('GET', '/api/admin/protocols')).inbounds.filter((ib) => ib.transport === 'xhttp' && ib.enabled);
+  const saved = xin.map((ib) => [ib.id, ib.settings.modes?.length ? ib.settings.modes : ib.settings.security === 'reality' ? ['stream-one', 'stream-up', 'packet-up'] : ['packet-up', 'stream-up']]);
+  for (const ib of xin) await api('PUT', `/api/admin/inbounds/${ib.id}`, { modes: ['packet-up', 'stream-up', 'stream-one'] });
+  await sleep(2500);
+  const extra = (await api('GET', `/api/admin/users/${user.id}/configs`)).items.filter((c) => c.protocol !== 'mtproto' && c.profileId && !seen.has(c.profileId));
+  const extraIds = new Map();
+  for (const c of extra) {
+    if (extraIds.has(c.profileId)) continue;
+    const { p, socks } = await runClient(c.link);
+    let r, tries = 0;
+    do { if (tries) await sleep(1500); tries++; r = curlVia(socks); } while (!r.ok && tries < 3);
+    p.kill('SIGKILL');
+    extraIds.set(c.profileId, r.ok);
+    record(`real traffic via selectable profile ${c.profileId}`, r.ok, `HTTP ${r.code}${tries > 1 ? ` (attempt ${tries})` : ''}`);
+  }
+  for (const [id, modes] of saved) await api('PUT', `/api/admin/inbounds/${id}`, { modes });
+  await sleep(2500);
 }
 
 const tg = links.find((l) => l.startsWith('tg://'));
