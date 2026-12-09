@@ -192,9 +192,18 @@ export async function downloadAsset(o: GithubOptions, asset: ReleaseAsset, opts:
   }
   const buf = Buffer.concat(chunks);
   if (asset.size && buf.length !== asset.size) throw new UpdateError('download_incomplete', `دانلود ناقص است (${buf.length} از ${asset.size} بایت).`, 502);
-  if (asset.digest) {
-    const got = 'sha256:' + crypto.createHash('sha256').update(buf).digest('hex');
-    if (got !== asset.digest) throw new UpdateError('digest_mismatch', 'هش SHA-256 فایل دانلودشده با مقدار اعلام‌شدهٔ GitHub یکی نیست؛ فایل نصب نشد.', 502);
+  // Fail closed: GitHub publishes a sha256 digest for every uploaded release asset. If it is
+  // missing, the bytes cannot be authenticated against the release they claim to come from, so
+  // installing them would let anyone who can serve that URL run code on this host.
+  if (!asset.digest) {
+    throw new UpdateError(
+      'digest_missing',
+      'GitHub برای این فایل هش SHA-256 اعلام نکرده است؛ به دلایل امنیتی نصب انجام نشد. ' +
+        'فایل را از صفحهٔ Releases دانلود کنید و از بخش «بارگذاری بسته» همین صفحه نصب کنید.',
+      502
+    );
   }
+  const got = 'sha256:' + crypto.createHash('sha256').update(buf).digest('hex');
+  if (got !== asset.digest) throw new UpdateError('digest_mismatch', 'هش SHA-256 فایل دانلودشده با مقدار اعلام‌شدهٔ GitHub یکی نیست؛ فایل نصب نشد.', 502);
   return buf;
 }
