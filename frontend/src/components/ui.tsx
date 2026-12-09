@@ -307,7 +307,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               {state?.confirmText ?? L('تأیید', 'Confirm')}
             </Button>
             <Button variant="ghost" onClick={() => close(false)}>
-              {L('انصراف', 'Cancel')}            </Button>
+              {L('انصراف', 'Cancel')}
+            </Button>
           </>
         }
       >
@@ -374,7 +375,8 @@ export function ErrorBanner({ error, onRetry }: { error: string | null; onRetry?
       </span>
       {onRetry && (
         <Button size="sm" variant="ghost" onClick={onRetry}>
-          {L('تلاش دوباره', 'Retry')}        </Button>
+          {L('تلاش دوباره', 'Retry')}
+        </Button>
       )}
     </div>
   );
@@ -397,9 +399,11 @@ export function Pagination({ page, pageSize, total, onPage }: { page: number; pa
       </span>
       <div className="flex gap-1">
         <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)}>
-          {L('قبلی', 'Previous')}        </Button>
+          {L('قبلی', 'Previous')}
+        </Button>
         <Button size="sm" variant="secondary" disabled={page >= pages} onClick={() => onPage(page + 1)}>
-          {L('بعدی', 'Next')}        </Button>
+          {L('بعدی', 'Next')}
+        </Button>
       </div>
     </div>
   );

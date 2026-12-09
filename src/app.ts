@@ -76,6 +76,8 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
 
     const url = req.url;
     if (url.startsWith('/api/')) {
+      // API answers carry sessions, subscription tokens and config links: never let a proxy or browser cache them
+      raw.setHeader('cache-control', 'no-store');
       if (!ctx.ipLimiter.tryHit(`a:${req.ip}`, ctx.settings.general.adminRateLimitPerMin)) {
         reply.header('retry-after', '60');
         return reply.code(429).send({ error: 'درخواست‌های بیش از حد؛ کمی بعد تلاش کنید', code: 'rate_limited' });
