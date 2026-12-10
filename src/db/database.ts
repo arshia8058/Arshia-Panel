@@ -265,6 +265,46 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     add('users', 'created_by', 'INTEGER');
     add('admins', 'config_limit', 'INTEGER NOT NULL DEFAULT -1');
     db.exec('CREATE INDEX IF NOT EXISTS idx_users_created_by ON users(created_by)');
+  },
+  // 6 (v1.10.0): per-user simultaneous-connection limit and a durable connection history.
+  // A connection here is one real transport session; the source IP is only an attribute, never the identity.
+  // Existing users keep "no limit" (conn_limit_enabled = 0) so an upgrade never cuts anyone off.
+  (db) => {
+    const cols = new Set((db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>).map((c) => c.name));
+    if (!cols.has('conn_limit_enabled')) db.exec('ALTER TABLE users ADD COLUMN conn_limit_enabled INTEGER NOT NULL DEFAULT 0');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS connection_sessions (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER,
+        username TEXT NOT NULL DEFAULT '',
+        protocol TEXT NOT NULL DEFAULT '',
+        inbound_tag TEXT NOT NULL DEFAULT '',
+        source_ip TEXT,
+        country TEXT,
+        isp TEXT,
+        org TEXT,
+        asn TEXT,
+        started_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        close_reason TEXT,
+        bytes_in INTEGER NOT NULL DEFAULT 0,
+        bytes_out INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_conn_sessions_open ON connection_sessions(ended_at, last_seen_at);
+      CREATE INDEX IF NOT EXISTS idx_conn_sessions_user ON connection_sessions(user_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_conn_sessions_started ON connection_sessions(started_at);
+      CREATE TABLE IF NOT EXISTS connection_rejections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        username TEXT NOT NULL DEFAULT '',
+        source_ip TEXT,
+        protocol TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conn_rejections_ts ON connection_rejections(ts);
+    `);
   }
 ];
 

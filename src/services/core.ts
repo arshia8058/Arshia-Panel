@@ -19,6 +19,8 @@ import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
 import { SysResources } from './sysres.js';
 import { GeoService, emojiFlag, type GeoCountry } from './geo.js';
+import { IpInfoService } from './ipinfo.js';
+import { ConnectionService } from './connections.js';
 import { availability } from '../profiles/registry.js';
 import { profileFor } from '../adapters/xray/service.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
@@ -125,6 +127,10 @@ export class PanelCore {
   readonly instanceId: string;
   private cpuPrev = { t: Date.now(), u: process.cpuUsage() };
   readonly geo: GeoService;
+  /** ISP / ASN / country of connection source IPs (cached, never blocking). */
+  readonly ipInfo: IpInfoService;
+  /** Live sessions and the simultaneous-connection limit. */
+  readonly conns: ConnectionService;
   /** Container-aware CPU / memory / disk (cgroup limits, not the host's). ARSHIA_SYS_ROOT: test fixture root. */
   readonly sys = new SysResources(process.env.ARSHIA_SYS_ROOT || '/');
 
@@ -144,6 +150,7 @@ export class PanelCore {
     this.seed();
     const log = (l: 'info' | 'warn' | 'error', m: string) => logs.event(l, 'protocol', m);
     this.geo = new GeoService(settings, undefined, (m) => logs.event('warn', 'system', m));
+    this.ipInfo = new IpInfoService(settings, undefined, (m) => logs.event('warn', 'system', m));
     this.xray = new XrayAdapter({
       dataDir: o.dataDir,
       listInbounds: () => this.listInbounds(),
@@ -163,7 +170,10 @@ export class PanelCore {
       dcs: () => settings.mtproto.dcs,
       connectTimeoutMs: () => settings.mtproto.connectTimeoutMs,
       probeSecret: () => this.probe().mtSecret,
-      deviceLimit: (id) => this.users.get(id)?.deviceLimit ?? 0,
+      deviceLimit: (id) => {
+        const u = this.users.get(id);
+        return u && u.connLimitEnabled ? u.deviceLimit : 0;
+      },
       log,
       testResult: () => this.testResults('mtproto')['mtproto'] ?? null,
       serverLabel: (ep) => this.serverLabel(ep),
@@ -178,7 +188,22 @@ export class PanelCore {
         }
       }
     });
-    this.users.onChange(() => void this.syncAdapters());
+    this.conns = new ConnectionService({
+      db,
+      gateway: () => this.gateway,
+      xray: this.xray,
+      mtproto: this.mtproto,
+      users: () => this.users,
+      inbounds: () => this.listInbounds().map((i) => ({ tag: i.tag, protocol: i.protocol })),
+      geo: this.ipInfo,
+      geoEnabled: () => settings.general.geoLookupEnabled,
+      historyDays: () => settings.general.connectionHistoryDays,
+      log: (l, m) => logs.event(l, 'session', m)
+    });
+    this.users.onChange(() => {
+      this.invalidatePreview();
+      void this.syncAdapters();
+    });
   }
 
   // ---------------------------------------------------------------- seed / state
@@ -340,6 +365,7 @@ export class PanelCore {
   }
   setProfileEnabled(id: string, enabled: boolean): void {
     this.db.prepare('INSERT INTO profile_settings(profile_id, enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at').run(id, enabled ? 1 : 0, Date.now());
+    this.invalidatePreview();
   }
 
   listInbounds(): InboundRow[] {
@@ -461,7 +487,11 @@ export class PanelCore {
       this.timers.push(t);
     };
     every(Number(process.env.ARSHIA_TRAFFIC_INTERVAL_MS) || 30_000, () => this.trafficTick());
+    // connection tracking runs faster than traffic accounting: a connection over the limit must not wait 30 s
+    every(Number(process.env.ARSHIA_CONN_INTERVAL_MS) || 8_000, () => this.conns.poll());
+    every(6 * 3600_000, () => this.conns.prune());
     every(60_000, () => this.healthTick());
+    void this.conns.poll();
     every(300_000, () => this.checkServers());
     every(6 * 3600_000, () => this.runAllTests('system'));
     setTimeout(() => void this.checkServers().catch(() => undefined), 5000).unref();
@@ -475,6 +505,7 @@ export class PanelCore {
   }
 
   async syncAdapters(): Promise<void> {
+    this.invalidatePreview();
     if (this.syncing) {
       this.syncAgain = true;
       return this.syncing;
@@ -666,6 +697,45 @@ export class PanelCore {
     return list;
   }
 
+  /**
+   * The unfiltered preview entry list (every server × inbound × client variant) is identical for the dashboard
+   * count, the catalog and the Create-user preview. It is reused for a short time so polling dashboards do not
+   * rebuild every share link on each request; any real change bumps the cache through `invalidatePreview()`.
+   *
+   * The key is the inputs themselves, not a counter: a row edited behind the panel's back (a corrupt settings cell,
+   * a manual database fix) still produces a new key, so a corrupt inbound is never served from the cache.
+   */
+  private previewCache: { key: string; entries: ConfigEntry[] } | null = null;
+  invalidatePreview(): void {
+    this.previewCache = null;
+  }
+  private previewKey(): string {
+    const n = this.settings.network;
+    return JSON.stringify([
+      this.listInbounds().map((i) => [i.id, i.tag, i.protocol, i.transport, i.path, i.enabled ? 1 : 0, i.settings]),
+      this.listServers().map((s) => [s.id, s.name, s.kind, s.address, s.port, s.tls ? 1 : 0, s.sni, s.hostHeader, s.fingerprint, s.enabled ? 1 : 0, s.protocols]),
+      this.httpsName()?.name ?? '',
+      this.directName(),
+      this.publicUrl.value?.origin ?? '',
+      process.env.LINK_PORT ?? '',
+      n.linkHost,
+      n.linkPort,
+      n.linkTls,
+      n.xhttpOnEdge,
+      n.smartOrder,
+      this.o.basePath,
+      this.protocolEnabled('xray'),
+      this.mtproto.health().running
+    ]);
+  }
+  private previewEntries(): ConfigEntry[] {
+    const key = this.previewKey();
+    if (this.previewCache && this.previewCache.key === key) return this.previewCache.entries;
+    const entries = this.buildEntries(this.previewUser('preview', [...SELECTABLE_PROTOCOLS]));
+    this.previewCache = { key, entries };
+    return entries;
+  }
+
   /** Unfiltered configs of an adapter user (servers × inbounds × client variants + custom configurations of `userId`). */
   buildEntries(u: AdapterUser, userId?: number): ConfigEntry[] {
     const out: ConfigEntry[] = [];
@@ -726,7 +796,7 @@ export class PanelCore {
    * the same answer the subscription will give.
    */
   schemeAvailability(): { http: boolean; https: boolean; httpsName: string | null } {
-    const entries = this.buildEntries(this.previewUser('scheme', [...SELECTABLE_PROTOCOLS]));
+    const entries = this.previewEntries();
     let http = false;
     let https = false;
     for (const e of entries) {
@@ -763,7 +833,7 @@ export class PanelCore {
     combos: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>;
     warnings: string[];
   } {
-    const entries = this.buildEntries(this.previewUser('preview', [...SELECTABLE_PROTOCOLS]));
+    const entries = this.previewEntries();
     const by = <T extends string>(values: readonly T[], pick: (e: ConfigEntry) => string) => {
       const counts = new Map<string, number>();
       for (const e of entries) counts.set(pick(e), (counts.get(pick(e)) ?? 0) + 1);
@@ -1298,12 +1368,12 @@ export class PanelCore {
   }
 
   /** Number of generated configs for these users, computed without building links (was N × configsFor). */
-  configCount(users: UserRow[]): number {
+  configCount(users: Array<{ id: number; effectiveStatus: string; allowedProtocols: string[]; allowedSchemes: string[]; allowedSecurities: string[]; allowedTransports: string[] }>): number {
     if (!users.length) return 0;
     // count the real entries once (buildConfigs already applies the profile/version/enable gates),
     // keyed by the four selection dimensions, then sum per user selection
     const perCombo = new Map<string, number>();
-    for (const e of this.buildEntries(this.previewUser('count', [...SELECTABLE_PROTOCOLS]))) {
+    for (const e of this.previewEntries()) {
       const pr = entryProfile(e);
       const k = `${pr.protocol}|${pr.scheme}|${pr.security}|${pr.transport}`;
       perCombo.set(k, (perCombo.get(k) ?? 0) + 1);
@@ -1318,7 +1388,7 @@ export class PanelCore {
     let n = 0;
     for (const u of users) {
       if (u.effectiveStatus !== 'active' && u.effectiveStatus !== 'on_hold') continue;
-      const sel = selectionOf(u);
+      const sel = selectionOf(u as any);
       const allow = (k: string) => {
         const [p, s, sec, tr] = k.split('|');
         return sel.protocols.includes(p) && sel.schemes.includes(s as Scheme) && sel.securities.includes(sec as Security) && sel.transports.includes(tr as Transport);
@@ -1330,7 +1400,8 @@ export class PanelCore {
   }
 
   dashboard() {
-    const all = this.users.all();
+    // no secrets in this query: the dashboard only needs status and the four selection columns
+    const all = this.users.statRows();
     const counts = { total: 0, active: 0, on_hold: 0, suspended: 0, expired: 0, limited: 0 };
     for (const u of all) {
       counts.total++;
@@ -1352,7 +1423,8 @@ export class PanelCore {
       protocolDistribution: [...dist].map(([protocol, users]) => ({ protocol, users })),
       trafficByProtocol30d: byProto,
       liveRate: this.gateway?.rate() ?? { up: 0, down: 0 },
-      activeTunnels: (this.gateway?.activeTunnels() ?? 0) + this.mtproto.activeCount()
+      activeTunnels: (this.gateway?.activeTunnels() ?? 0) + this.mtproto.activeCount(),
+      connections: this.conns.stats()
     };
   }
 }

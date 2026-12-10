@@ -40,7 +40,10 @@ export interface UserRow {
   configCount: number;
   /** Admin who created the user (operator config quota); null = owner/system. */
   createdBy: number | null;
+  /** Maximum simultaneous connections (0 = unlimited). Enforced only when connLimitEnabled is on. */
   deviceLimit: number;
+  /** Per-user switch for the simultaneous-connection limit. */
+  connLimitEnabled: boolean;
   note: string;
   lastActivityAt: number | null;
 }
@@ -56,6 +59,7 @@ export interface UserInput {
   allowedSecurities?: string[];
   allowedTransports?: string[];
   deviceLimit: number;
+  connLimitEnabled?: boolean;
   note: string;
   resetPeriod: (typeof RESET_PERIODS)[number];
   createdBy?: number | null;
@@ -131,6 +135,7 @@ export class UserService {
       configCount: r.config_count ?? 0,
       createdBy: r.created_by ?? null,
       deviceLimit: r.device_limit,
+      connLimitEnabled: !!r.conn_limit_enabled,
       note: r.note,
       lastActivityAt: r.last_activity_at
     };
@@ -184,23 +189,57 @@ export class UserService {
     return (this.db.prepare('SELECT * FROM users ORDER BY id').all() as any[]).map((r) => this.map(r));
   }
 
+  /**
+   * One page of users, filtered and sorted by the database.
+   *
+   * This used to read every row into memory (with the encrypted tokens) and filter/sort/slice in JS: at a few
+   * thousand users every page load paid for the whole table. The WHERE/ORDER BY/LIMIT below is the same rule as
+   * `effectiveStatus()` (kept as the single source of truth for display); the tests pin both to the same answers.
+   */
   list(opts: { page: number; pageSize: number; search?: string; status?: string; sort?: string }): { items: UserRow[]; total: number } {
-    let rows = this.all();
+    const now = Date.now();
+    const where: string[] = [];
+    const args: unknown[] = [];
     if (opts.search) {
-      const q = opts.search.toLowerCase();
-      rows = rows.filter((u) => u.username.toLowerCase().includes(q) || u.note.toLowerCase().includes(q));
+      // literal search: % and _ in the input are not wildcards (the old JS check used includes())
+      const q = `%${opts.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push("(username LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\')");
+      args.push(q, q);
     }
-    if (opts.status && opts.status !== 'all') rows = rows.filter((u) => u.effectiveStatus === opts.status);
-    const sorters: Record<string, (a: UserRow, b: UserRow) => number> = {
-      newest: (a, b) => b.id - a.id,
-      usage: (a, b) => b.used - a.used,
-      expiry: (a, b) => (a.expireAt ?? Infinity) - (b.expireAt ?? Infinity),
-      name: (a, b) => a.username.localeCompare(b.username),
-      activity: (a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+    if (opts.status && opts.status !== 'all') {
+      where.push('(CASE WHEN status = \'suspended\' THEN \'suspended\' WHEN expire_at > 0 AND expire_at <= ? THEN \'expired\' WHEN quota_bytes > 0 AND used_up + used_down >= quota_bytes THEN \'limited\' WHEN start_on_first_use = 1 AND activated_at IS NULL THEN \'on_hold\' ELSE \'active\' END) = ?');
+      args.push(now, opts.status);
+    }
+    const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const order: Record<string, string> = {
+      newest: 'id DESC',
+      usage: 'used_up + used_down DESC, id ASC',
+      // 0/absent expiry sorts first, like `expireAt ?? Infinity` did (0 is a real number there)
+      expiry: 'COALESCE(expire_at, 9223372036854775807) ASC, id ASC',
+      name: 'username COLLATE NOCASE ASC, id ASC',
+      activity: 'last_activity_at DESC, id ASC'
     };
-    rows.sort(sorters[opts.sort || 'newest'] ?? sorters.newest);
-    const total = rows.length;
-    return { items: rows.slice((opts.page - 1) * opts.pageSize, opts.page * opts.pageSize), total };
+    const by = order[opts.sort || 'newest'] ?? order.newest;
+    const total = (this.db.prepare(`SELECT COUNT(*) c FROM users ${w}`).get(...args) as { c: number }).c;
+    const rows = this.db
+      .prepare(`SELECT * FROM users ${w} ORDER BY ${by} LIMIT ? OFFSET ?`)
+      .all(...args, opts.pageSize, (opts.page - 1) * opts.pageSize) as any[];
+    return { items: rows.map((r) => this.map(r)), total };
+  }
+
+  /** Narrow rows for the dashboard: counts, protocol distribution and config counts never need the secrets. */
+  statRows(): Array<{ id: number; effectiveStatus: EffectiveStatus; allowedProtocols: string[]; allowedSchemes: string[]; allowedSecurities: string[]; allowedTransports: string[] }> {
+    const rows = this.db
+      .prepare('SELECT id, status, expire_at, quota_bytes, used_up, used_down, start_on_first_use, activated_at, allowed_protocols, allowed_schemes, allowed_securities, allowed_transports FROM users ORDER BY id')
+      .all() as any[];
+    return rows.map((r) => ({
+      id: r.id,
+      effectiveStatus: effectiveStatus(r),
+      allowedProtocols: jsonArray<string>(r.allowed_protocols, [...ALL_PROTOCOLS]),
+      allowedSchemes: jsonArray<string>(r.allowed_schemes),
+      allowedSecurities: jsonArray<string>(r.allowed_securities),
+      allowedTransports: jsonArray<string>(r.allowed_transports)
+    }));
   }
 
   create(i: UserInput): UserRow {
@@ -210,12 +249,12 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, note, sub_token_hash, sub_token_enc)
-         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled, note, sub_token_hash, sub_token_enc)
+         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(genCreds())), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
         JSON.stringify(i.allowedProtocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
-        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.note, sha256(token), this.box.encrypt(token));
+        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note, sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
     this.changed();
@@ -229,12 +268,12 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, activated_at, quota_bytes, used_up, used_down, lifetime_used, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, device_limit, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, device_limit, conn_limit_enabled, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(i.creds)), i.status === 'suspended' ? 'suspended' : 'active', i.createdAt || now, now, i.expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0,
         i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols),
         JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []), i.configCount ?? 0,
-        i.deviceLimit, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
+        i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(i.subToken), now);
     return id;
@@ -260,6 +299,7 @@ export class UserService {
     if (patch.allowedTransports !== undefined) set('allowed_transports', JSON.stringify(patch.allowedTransports));
     if (patch.configCount !== undefined) set('config_count', patch.configCount);
     if (patch.deviceLimit !== undefined) set('device_limit', patch.deviceLimit);
+    if (patch.connLimitEnabled !== undefined) set('conn_limit_enabled', patch.connLimitEnabled ? 1 : 0);
     if (patch.note !== undefined) set('note', patch.note);
     if (patch.resetPeriod !== undefined) set('reset_period', patch.resetPeriod);
     set('updated_at', Date.now());

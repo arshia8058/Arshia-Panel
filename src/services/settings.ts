@@ -9,7 +9,15 @@ export const generalSettingsSchema = z.object({
   trafficRetentionDays: z.number().int().min(7).max(3650).default(400),
   maxRequestBodyMb: z.number().int().min(1).max(100).default(25),
   /** Default UI language for new browsers. */
-  defaultLanguage: z.enum(['fa', 'en']).default('fa')
+  defaultLanguage: z.enum(['fa', 'en']).default('fa'),
+  /** Default simultaneous-connection limit applied to users created from now on (0 = unlimited). */
+  connectionLimitDefault: z.number().int().min(0).max(1000).default(0),
+  /** Whether the connection limit is on by default for new users. */
+  connectionLimitDefaultEnabled: z.boolean().default(false),
+  /** Look up ISP / ASN / country of connection source IPs (cached locally; never blocks a request). */
+  geoLookupEnabled: z.boolean().default(true),
+  /** Retention of the connection history, in days. */
+  connectionHistoryDays: z.number().int().min(7).max(3650).default(90)
 });
 
 export const networkSettingsSchema = z.object({

@@ -6,6 +6,8 @@ import { MiddleProxyConfig, meConnect, proxyReq, ClientFramer, AD_TAG_RE, RPC_PR
 import { tcpProbe } from '../../utils/net.js';
 
 interface Conn {
+  id: string;
+  startedAt: number;
   userId: number;
   ip: string;
   client: net.Socket;
@@ -17,6 +19,7 @@ export interface MtprotoDeps {
   dcs(): Record<string, string>;
   connectTimeoutMs(): number;
   probeSecret(): string;
+  /** Maximum simultaneous connections for this user (0 = unlimited). Counted per live session, never per IP. */
   deviceLimit(userId: number): number;
   log(level: 'info' | 'warn' | 'error', msg: string): void;
   testResult(): { ok: boolean; at: number; error?: string | null } | null;
@@ -55,6 +58,8 @@ export class MtprotoAdapter implements ProtocolAdapter {
   lastError: string | null = null;
   totalConnections = 0;
   rejected = 0;
+  /** New connections refused because the user's simultaneous-connection limit was full. */
+  rejectedByLimit = 0;
   readonly me: MiddleProxyConfig | null;
   meActive = 0;
   meTotal = 0;
@@ -160,6 +165,19 @@ export class MtprotoAdapter implements ProtocolAdapter {
       });
   }
 
+  /** Real MTProto sessions (one per handshake); the identity comes from the proxy secret, not from the IP. */
+  activeSessions(): Array<{ id: string; userId: number; ip: string; startedAt: number; close: () => void }> {
+    return [...this.conns]
+      .filter((c) => c.userId > 0)
+      .map((c) => ({ id: c.id, userId: c.userId, ip: c.ip, startedAt: c.startedAt, close: () => this.close(c) }));
+  }
+
+  private countByUser(userId: number): number {
+    let n = 0;
+    for (const c of this.conns) if (c.userId === userId) n++;
+    return n;
+  }
+
   activeByUser(): Map<number, { conns: number; ips: Set<string> }> {
     const m = new Map<number, { conns: number; ips: Set<string> }>();
     for (const c of this.conns) {
@@ -225,20 +243,20 @@ export class MtprotoAdapter implements ProtocolAdapter {
     }
     if (userId > 0) {
       const limit = this.d.deviceLimit(userId);
-      if (limit > 0) {
-        const a = this.activeByUser().get(userId);
-        if (a && !a.ips.has(ip) && a.ips.size >= limit) {
-          this.rejected++;
-          this.d.log('warn', `[mtproto] user #${userId} rejected: device limit ${limit} reached`);
-          return sock.destroy();
-        }
+      // count live sessions, not distinct IPs: a mobile user whose public IP changed is the same device,
+      // and two devices behind one NAT still count as two connections
+      if (limit > 0 && (this.countByUser(userId) >= limit)) {
+        this.rejected++;
+        this.rejectedByLimit++;
+        this.d.log('warn', `[mtproto] user #${userId} rejected: connection limit ${limit} reached`);
+        return sock.destroy();
       }
     }
     const dcId = Math.abs(hs.dc) || 2;
     const dcAddr = this.d.dcs()[String(dcId)];
     if (!dcAddr) return sock.destroy();
     this.totalConnections++;
-    const conn: Conn = { userId, ip, client: sock, upstream: null };
+    const conn: Conn = { id: crypto.randomUUID(), startedAt: Date.now(), userId, ip, client: sock, upstream: null };
     this.conns.add(conn);
     const tag = this.adTag();
     if (tag && this.me?.ready) return this.viaMiddle(conn, hs, head, dcId, dcAddr, tag);

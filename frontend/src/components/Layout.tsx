@@ -8,6 +8,7 @@ import { L, isFa, setLang } from '../lib/i18n';
 export const NAV = [
   { id: 'dashboard', label: L('داشبورد', 'Dashboard'), icon: 'dashboard', group: 'main' },
   { id: 'users', label: L('کاربران', 'Users'), icon: 'users', group: 'main' },
+  { id: 'connections', label: L('اتصال‌های آنلاین', 'Online Connections'), icon: 'activity', group: 'main' },
   { id: 'configurations', label: L('کانفیگ‌ها', 'Configurations'), icon: 'config', group: 'main' },
   { id: 'subscriptions', label: L('اشتراک‌ها', 'Subscriptions'), icon: 'sub', group: 'main' },
   { id: 'protocols', label: L('پروتکل‌ها', 'Protocols'), icon: 'protocol', group: 'net' },

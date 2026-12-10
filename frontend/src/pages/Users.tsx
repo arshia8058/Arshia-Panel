@@ -176,6 +176,7 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
     allowedSecurities: user.allowedSecurities ?? [],
     allowedTransports: user.allowedTransports ?? [],
     deviceLimit: user.deviceLimit ?? 0,
+    connLimitEnabled: user.connLimitEnabled ?? false,
     note: user.note ?? '',
     resetPeriod: user.resetPeriod ?? 'none'
   }));
@@ -254,6 +255,7 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
         allowedSecurities: f.allowedSecurities,
         allowedTransports: f.allowedTransports,
         deviceLimit: f.deviceLimit || 0,
+        connLimitEnabled: f.connLimitEnabled,
         note: f.note,
         resetPeriod: f.resetPeriod,
         startOnFirstUse: f.startOnFirstUse,
@@ -289,8 +291,23 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
           <Field label={L('بازنشانی دوره‌ای حجم', 'Periodic quota reset')}>
             <Select value={f.resetPeriod} onChange={(e) => set('resetPeriod', e.target.value)}>{RESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
           </Field>
-          <Field label={L('محدودیت دستگاه (۰ = بدون محدودیت)', 'Device limit (0 = none)')} hint={L('برای MTProto اعمال می‌شود؛ برای Xray فقط پایش می‌شود.', 'Enforced for MTProto; monitored only for Xray.')}><NumberInput value={f.deviceLimit} onChange={(v) => set('deviceLimit', v ?? 0)} min={0} /></Field>
           <div className="flex items-end pb-2"><Toggle checked={f.startOnFirstUse} onChange={(v) => set('startOnFirstUse', v)} label={L('شروع اعتبار از اولین اتصال', 'Start validity on first connection')} /></div>
+          <div className="rounded-xl border border-line bg-panel2/40 p-3 sm:col-span-2">
+            <div className="mb-2 text-sm font-medium">{L('تنظیمات اتصال (Connection Settings)', 'Connection Settings')}</div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex items-end pb-1"><Toggle checked={f.connLimitEnabled} onChange={(v) => set('connLimitEnabled', v)} label={L('فعال‌کردن محدودیت اتصال', 'Enable connection limit')} /></div>
+              <Field label={L('حداکثر اتصال هم‌زمان', 'Maximum simultaneous connections')} hint={L('۰ = نامحدود. تعداد نشست‌های واقعی شمرده می‌شود، نه تعداد IP.', '0 = unlimited. Counts real sessions, not the number of IPs.')}>
+                <NumberInput value={f.deviceLimit} onChange={(v) => set('deviceLimit', v ?? 0)} min={0} max={1000} />
+              </Field>
+              {!isNew && (
+                <div className="text-xs text-muted sm:col-span-2">
+                  {L('اتصال‌های فعال فعلی', 'Current active connections')}: <span className="num font-semibold text-fg">{fa(user.activeConnections ?? 0)}</span>
+                  {' · '}{L('وضعیت', 'Status')}: <span className={user.connectionStatus === 'over' ? 'text-bad' : user.connectionStatus === 'at_limit' ? 'text-warn' : 'text-ok'}>{user.connectionStatus === 'over' ? L('بیش از سقف', 'over limit') : user.connectionStatus === 'at_limit' ? L('پر', 'full') : user.connLimitEnabled ? L('ظرفیت آزاد', 'capacity free') : L('خاموش', 'off')}</span>
+                  {' · '}{L('تغییر IP موبایل به‌تنهایی اتصال جدید حساب نمی‌شود؛ فقط یک اتصال واقعی جدید.', 'A mobile IP change alone does not count as a new connection — only a real new session does.')}
+                </div>
+              )}
+            </div>
+          </div>
           <Field label={L('یادداشت', 'Note')} className="sm:col-span-2"><Textarea rows={2} value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
         </div>
 
@@ -404,9 +421,26 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
               <Info k={L('ساخته شده', 'Created')} v={dateTime(u.createdAt)} />
               <Info k={L('آخرین فعالیت', 'Last activity')} v={ago(u.lastActivityAt)} />
               <Info k={L('بازنشانی حجم', 'Quota reset')} v={u.resetPeriod} />
-              <Info k={L('محدودیت دستگاه', 'Device limit')} v={u.deviceLimit || '∞'} />
+              <Info k={L('حداکثر اتصال هم‌زمان', 'Max simultaneous connections')} v={u.connections?.enabled ? u.connections.limit : '∞'} />
+              <Info k={L('اتصال‌های فعال', 'Active connections')} v={u.connections?.active ?? 0} />
+              <Info k={L('وضعیت محدودیت', 'Limit status')} v={u.connections?.status === 'over' ? L('بیش از سقف', 'over') : u.connections?.status === 'at_limit' ? L('پر', 'full') : u.connections?.enabled ? L('آزاد', 'free') : L('خاموش', 'off')} />
+              <Info k={L('IPهای فعال', 'Active IPs')} v={<span className="ltr">{(u.connections?.ips ?? []).join(', ') || '—'}</span>} />
             </div>
             {u.note && <div className="rounded-lg bg-panel2 p-3 text-sm">{u.note}</div>}
+            {write && (u.connections?.active ?? 0) > 0 && (
+              <Button size="sm" variant="danger" onClick={() => action('disconnect', {}, true, L('همهٔ اتصال‌های همین کاربر بسته می‌شوند.', 'All sessions of this user will close.'))}>{L('قطع همهٔ اتصال‌ها', 'Disconnect all sessions')}</Button>
+            )}
+            {!!u.connectionHistory?.items?.length && (
+              <Card title={L('تاریخچهٔ اتصال (۱۰ مورد آخر)', 'Connection history (last 10)')}>
+                {u.connectionHistory.items.map((c: any) => (
+                  <div key={c.id} className="ltr flex flex-wrap items-center justify-between gap-2 border-b border-line/50 py-1.5 text-xs last:border-0">
+                    <span className="font-mono">{c.source_ip ?? '—'}</span>
+                    <span className="text-muted">{c.protocol} · {c.isp ?? 'Unknown'}{c.asn ? ` · ${c.asn}` : ''}</span>
+                    <span className="text-muted">{dateTime(c.started_at)} → {c.ended_at ? dateTime(c.ended_at) : L('فعال', 'active')}</span>
+                  </div>
+                ))}
+              </Card>
+            )}
             <Card title={L('لینک اشتراک', 'Subscription link')}>
               {u.subscription.urls.map((s: any) => (
                 <div key={s.url} className="flex flex-wrap items-center gap-2 border-b border-line py-2 last:border-0">

@@ -21,6 +21,10 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         <StatCard label={L('کل کاربران', 'Total users')} value={fa(u.total)} icon="users" />
         <StatCard label={L('فعال', 'Active')} value={fa(u.active + u.on_hold)} tone="ok" hint={u.on_hold ? `${fa(u.on_hold)} ${L('در انتظار اتصال', 'on hold')}` : undefined} />
         <StatCard label={L('آنلاین', 'Online now')} value={fa(d.online.count)} tone="accent" hint={d.online.measuredAt ? ago(d.online.measuredAt) : L('هنوز اندازه‌گیری نشده', 'not measured yet')} />
+        <StatCard label={L('اتصال‌های فعال', 'Active sessions')} value={fa(d.connections?.activeSessions ?? 0)} icon="activity" hint={L('نشست واقعی، نه تعداد IP', 'real sessions, not IPs')} />
+        <StatCard label={L('IP عمومی منحصربه‌فرد', 'Unique public IPs')} value={fa(d.connections?.uniqueIps ?? 0)} />
+        <StatCard label={L('ردشده بابت محدودیت (۲۴ ساعت)', 'Rejected by limit (24 h)')} value={fa(d.connections?.rejected24h ?? 0)} tone={d.connections?.rejected24h ? 'warn' : 'default'} />
+        <StatCard label={L('اتصال نامشخص (IP مشترک)', 'Unattributed (shared IP)')} value={fa(d.connections?.shared ?? 0)} hint={L('هرگز حدسی قطع نمی‌شود', 'never killed on a guess')} />
         <StatCard label={L('معلق', 'Suspended')} value={fa(u.suspended)} />
         <StatCard label={L('منقضی', 'Expired')} value={fa(u.expired)} tone={u.expired ? 'bad' : 'default'} />
         <StatCard label={L('اتمام حجم', 'Limited')} value={fa(u.limited)} tone={u.limited ? 'warn' : 'default'} />

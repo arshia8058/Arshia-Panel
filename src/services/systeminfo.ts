@@ -349,6 +349,8 @@ export class SystemInfo {
   private cpuPct: number | null = null;
   private perCore: Array<number | null> = [];
   private diskCache: { at: number; value: DiskReport } | null = null;
+  /** /proc/cpuinfo is large and its model name does not change; read it at most once a minute. */
+  private cpuInfoCache: { at: number; model: string | null; mhz: number | null } | null = null;
   private readonly breakdownTtlMs: number;
 
   constructor(
@@ -429,8 +431,10 @@ export class SystemInfo {
       weight = num(readFile(this.root, `${d}/cpu.weight`)) ?? num(readFile(this.root, `${d}/cpu.shares`));
       cpusetList = (readFile(this.root, `${d}/cpuset.cpus.effective`) ?? readFile(this.root, `${d}/cpuset.effective_cpus`) ?? readFile(this.root, `${d}/cpuset.cpus`))?.trim() || null;
     }
-    const info = cpuModelOf(readFile(this.root, 'proc/cpuinfo'));
-    const stat = readFile(this.root, 'proc/stat');
+    if (!this.cpuInfoCache || now - this.cpuInfoCache.at > 60_000) this.cpuInfoCache = { at: now, ...cpuModelOf(readFile(this.root, 'proc/cpuinfo')) };
+    const info = this.cpuInfoCache;
+    // per-core % needs two samples at least 500 ms apart; a second read in the same request cannot add information
+    const stat = !this.prevCore || now - this.prevCore.at >= 500 ? readFile(this.root, 'proc/stat') : null;
     const pct = this.sys.sampleCpuPct(now);
     if (pct != null) this.cpuPct = pct;
     this.prevStat = stat;

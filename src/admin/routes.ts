@@ -35,7 +35,10 @@ const userBody = z.object({
   allowedSchemes: z.array(z.enum(SCHEME_VALUES)).min(1).default([...SCHEME_VALUES]),
   allowedSecurities: z.array(z.enum(SECURITY_VALUES)).min(1).default([...SECURITY_VALUES]),
   allowedTransports: z.array(z.enum(TRANSPORT_VALUES)).min(1).default([...TRANSPORT_VALUES]),
+  /** Maximum simultaneous connections (0 = unlimited). */
   deviceLimit: z.number().int().min(0).max(1000).default(0),
+  /** Per-user switch for the connection limit (absent on create = the panel default from Settings). */
+  connLimitEnabled: z.boolean().optional(),
   note: z.string().max(1000).default(''),
   resetPeriod: z.enum(RESET_PERIODS).default('none')
 });
@@ -56,6 +59,7 @@ function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
   if (b.allowedSecurities !== undefined) out.allowedSecurities = b.allowedSecurities;
   if (b.allowedTransports !== undefined) out.allowedTransports = b.allowedTransports;
   if (b.deviceLimit !== undefined) out.deviceLimit = b.deviceLimit;
+  if (b.connLimitEnabled !== undefined) out.connLimitEnabled = b.connLimitEnabled;
   if (b.note !== undefined) out.note = b.note;
   if (b.resetPeriod !== undefined) out.resetPeriod = b.resetPeriod;
   return out;
@@ -139,7 +143,17 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.get('/api/admin/users', { preHandler: perm('users.read') }, async (req) => {
       const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(64).optional(), status: z.string().max(20).optional(), sort: z.string().max(20).optional() }), req.query);
       const r = users.list(q);
-      return { ...r, items: r.items.map((u) => ({ ...u, online: core.online.has(u.id) })), page: q.page, pageSize: q.pageSize };
+      // one pass over the live sessions for the whole page (was two scans plus a user-row read per user)
+      const summaries = core.conns.summaries(r.items);
+      return {
+        ...r,
+        items: r.items.map((u) => {
+          const s = summaries.get(u.id);
+          return { ...u, online: core.online.has(u.id), activeConnections: s?.active ?? 0, connectionStatus: s?.status ?? 'off' };
+        }),
+        page: q.page,
+        pageSize: q.pageSize
+      };
     });
 
     // What the four selection sections can offer on THIS server right now (with real config counts).
@@ -205,7 +219,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const adminId = req.session!.admin.id;
       // check + insert in one synchronous block: concurrent requests cannot both pass the same remaining slot
       assertQuota(adminId, configCount);
-      const u = users.create({ ...toInput(b), createdBy: adminId, configCount } as UserInput);
+      const input = toInput(b) as UserInput;
+      if (input.connLimitEnabled === undefined) {
+        input.connLimitEnabled = ctx.settings.general.connectionLimitDefaultEnabled;
+        if (input.deviceLimit === 0) input.deviceLimit = ctx.settings.general.connectionLimitDefault;
+      }
+      const u = users.create({ ...input, createdBy: adminId, configCount } as UserInput);
       activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports, configs: configCount }, req.ip);
       return { ...u, configCount };
     });
@@ -216,7 +235,15 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const token = users.subToken(u.id);
       const subs = db.prepare('SELECT id, created_at, revoked_at, last_access_at, last_user_agent, access_count FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 10').all(u.id);
       const mt = core.mtproto.activeByUser().get(u.id);
-      return { ...u, online: core.online.has(u.id), subscription: { urls: subUrls(ctx, token), history: subs }, mtprotoConnections: mt ? { conns: mt.conns, ips: mt.ips.size } : null };
+      const connections = core.conns.userSummary(u.id);
+      return {
+        ...u,
+        online: core.online.has(u.id),
+        subscription: { urls: subUrls(ctx, token), history: subs },
+        mtprotoConnections: mt ? { conns: mt.conns, ips: mt.ips.size } : null,
+        connections,
+        connectionHistory: core.conns.history({ userId: u.id, page: 1, pageSize: 10 })
+      };
     });
 
     s.put('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
@@ -253,6 +280,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.delete('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
       const u = users.get(idParam(req));
       if (!u) throw new HttpError(404, 'user not found');
+      core.conns.revokeUser(u.id, 'user_disabled');
       users.delete(u.id);
       activity.log('admin', actor(req), 'users.delete', u.username, null, req.ip);
       return { ok: true };
@@ -267,7 +295,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         activity.log('admin', actor(req), `users.${name.replace(/-/g, '_')}`, u.username, Object.keys(body as object).length ? body : null, req.ip);
         return { ok: true, user: users.get(u.id), ...(result && typeof result === 'object' ? result : {}) };
       });
-    userAction('suspend', (id) => users.setStatus(id, 'suspended'));
+    userAction('suspend', (id) => {
+      users.setStatus(id, 'suspended');
+      core.conns.revokeUser(id, 'user_disabled');
+    });
     userAction('reactivate', (id) => users.setStatus(id, 'active'));
     userAction('renew', (id, b) => users.renew(id, b.days, b.resetUsage), z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
     userAction('reset-traffic', (id) => users.resetTraffic(id));
@@ -299,6 +330,40 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const u = users.get(idParam(req));
       if (!u) throw new HttpError(404, 'user not found');
       return activity.list({ page: 1, pageSize: 50, target: u.username });
+    });
+
+    // ------------------------------------------------------------ online connections
+    // Live sessions measured by the gateway (one row per real transport connection, never per IP).
+    s.get('/api/admin/connections', { preHandler: perm('dashboard.read') }, async (req) => {
+      const q = parseBody(
+        z.object({ search: z.string().max(128).optional(), isp: z.string().max(128).optional(), country: z.string().max(8).optional(), protocol: z.string().max(20).optional(), sort: z.enum(['newest', 'oldest', 'user', 'duration']).optional() }),
+        req.query
+      );
+      // a stale snapshot is refreshed in the background; the response never waits on the core
+      if (!core.conns.stats().measuredAt || Date.now() - (core.conns.stats().measuredAt ?? 0) > 4000) void core.conns.poll();
+      return { ...core.conns.list(q), facets: core.conns.facets(), stats: core.conns.stats(), geo: ctx.settings.general.geoLookupEnabled };
+    });
+
+    s.get('/api/admin/connections/history', { preHandler: perm('dashboard.read') }, async (req) => {
+      const q = parseBody(z.object({ userId: z.coerce.number().int().positive().optional(), page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(128).optional() }), req.query);
+      return core.conns.history(q);
+    });
+
+    s.post('/api/admin/connections/:id/disconnect', { preHandler: perm('users.write') }, async (req) => {
+      const id = String((req.params as any).id || '');
+      if (!/^[0-9a-f-]{16,64}$/i.test(id)) throw new HttpError(400, 'invalid connection id');
+      const ok = core.conns.disconnect(id);
+      if (!ok) throw new HttpError(404, 'این اتصال دیگر فعال نیست / connection is not active');
+      activity.log('admin', actor(req), 'connections.disconnect', id, null, req.ip);
+      return { ok: true };
+    });
+
+    s.post('/api/admin/users/:id/disconnect', { preHandler: perm('users.write') }, async (req) => {
+      const u = users.get(idParam(req));
+      if (!u) throw new HttpError(404, 'user not found');
+      const closed = core.conns.disconnectUser(u.id);
+      activity.log('admin', actor(req), 'connections.disconnect_user', u.username, { closed }, req.ip);
+      return { ok: true, closed };
     });
 
     s.post('/api/admin/users/bulk', { preHandler: perm('users.bulk') }, async (req) => {
@@ -333,9 +398,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           const u = users.get(id);
           if (!u) continue;
           names.push(u.username);
-          if (b.action === 'suspend') db.prepare("UPDATE users SET status = 'suspended', updated_at = ? WHERE id = ?").run(Date.now(), id);
+          if (b.action === 'suspend') {
+            db.prepare("UPDATE users SET status = 'suspended', updated_at = ? WHERE id = ?").run(Date.now(), id);
+            core.conns.revokeUser(id, 'user_disabled');
+          }
           else if (b.action === 'reactivate') db.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(Date.now(), id);
           else if (b.action === 'delete') {
+            core.conns.revokeUser(id, 'user_disabled');
             // traffic_logs has no foreign key: remove its rows explicitly, like the single-user delete does
             db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
             db.prepare('DELETE FROM users WHERE id = ?').run(id);
@@ -504,6 +573,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         throw new HttpError(409, 'path already in use');
       }
       await core.xray.apply(true);
+      core.invalidatePreview();
       activity.log('admin', actor(req), 'inbounds.create', tag, b, req.ip);
       return { ok: true, tag };
     });
@@ -530,6 +600,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         throw new HttpError(409, 'path already in use');
       }
       await core.xray.apply(true);
+      core.invalidatePreview();
       activity.log('admin', actor(req), 'inbounds.update', cur.tag, b, req.ip);
       return { ok: true };
     });
@@ -539,6 +610,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!cur) throw new HttpError(404, 'not found');
       db.prepare('DELETE FROM inbounds WHERE id = ?').run(id);
       await core.xray.apply(true);
+      core.invalidatePreview();
       activity.log('admin', actor(req), 'inbounds.delete', cur.tag, null, req.ip);
       return { ok: true };
     });
@@ -610,6 +682,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/xray/restart', { preHandler: perm('protocols.manage') }, async (req) => {
       if (!core.xray.binary) await core.xray.start();
       else await core.xray.apply(true);
+      core.invalidatePreview();
       activity.log('admin', actor(req), 'xray.restart', null, null, req.ip);
       return { ok: true, state: core.xray.state, error: core.xray.lastError };
     });
@@ -651,6 +724,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.put('/api/admin/mtproto/settings', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(patchOf(mtprotoSettingsSchema), req.body);
       const next = ctx.settings.update('mtproto', b as any);
+      core.invalidatePreview();
       await core.mtproto.sync(users.adapterUsers());
       activity.log('admin', actor(req), 'mtproto.settings', null, b, req.ip);
       return next;
@@ -681,6 +755,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const info = db.prepare('INSERT INTO servers(name, kind, address, port, tls, sni, host_header, fingerprint, enabled, protocols, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.name, 'custom', b.address, b.port, b.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), b.note, Date.now());
       activity.log('admin', actor(req), 'servers.create', b.name, null, req.ip);
       const sv = core.getServer(Number(info.lastInsertRowid))!;
+      core.invalidatePreview();
       void core.checkServer(sv);
       return sv;
     });
@@ -690,6 +765,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const b = parseBody(serverBody, { ...sv, ...(req.body as object) });
       db.prepare('UPDATE servers SET name = ?, address = ?, port = ?, tls = ?, sni = ?, host_header = ?, fingerprint = ?, enabled = ?, protocols = ?, note = ? WHERE id = ?').run(b.name, sv.kind === 'custom' ? b.address : sv.address, sv.kind === 'custom' ? b.port : sv.port, sv.kind === 'custom' ? (b.tls ? 1 : 0) : sv.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), b.note, sv.id);
       activity.log('admin', actor(req), 'servers.update', b.name, null, req.ip);
+      core.invalidatePreview();
       return core.getServer(sv.id);
     });
     s.delete('/api/admin/servers/:id', { preHandler: perm('servers.manage') }, async (req) => {
@@ -697,6 +773,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!sv) throw new HttpError(404, 'not found');
       if (sv.kind !== 'custom') throw new HttpError(400, 'built-in servers can be disabled, not deleted');
       db.prepare('DELETE FROM servers WHERE id = ?').run(sv.id);
+      core.invalidatePreview();
       activity.log('admin', actor(req), 'servers.delete', sv.name, null, req.ip);
       return { ok: true };
     });
@@ -854,6 +931,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       if (section === 'network') {
         if (b.egressLink !== undefined && b.egressLink !== prev.egressLink) await core.xray.apply(true);
+      core.invalidatePreview();
       }
       if (section === 'mtproto') await core.mtproto.sync(users.adapterUsers());
       activity.log('admin', actor(req), `settings.${section}`, null, Object.keys(b), req.ip);

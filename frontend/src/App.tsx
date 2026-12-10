@@ -9,6 +9,7 @@ import { DashboardPage } from './pages/Dashboard';
 
 // Every page except the dashboard is its own chunk, fetched when first opened (first load ships only what it shows).
 const UsersPage = lazy(() => import('./pages/Users').then((m) => ({ default: m.UsersPage })));
+const ConnectionsPage = lazy(() => import('./pages/Connections').then((m) => ({ default: m.ConnectionsPage })));
 const ConfigurationsPage = lazy(() => import('./pages/Configurations').then((m) => ({ default: m.ConfigurationsPage })));
 const SubscriptionsPage = lazy(() => import('./pages/Subscriptions').then((m) => ({ default: m.SubscriptionsPage })));
 const ProtocolsPage = lazy(() => import('./pages/Protocols').then((m) => ({ default: m.ProtocolsPage })));
@@ -108,6 +109,8 @@ function Page({ route, navigate, can, onChanged }: { route: string; navigate: (r
   switch (route) {
     case 'users':
       return <UsersPage can={can} />;
+    case 'connections':
+      return <ConnectionsPage can={can} />;
     case 'configurations':
       return <ConfigurationsPage can={can} />;
     case 'subscriptions':

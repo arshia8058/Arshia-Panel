@@ -1,5 +1,57 @@
 # Changelog
 
+## [1.11.0] - 2026-12-10
+Faster panel with measured numbers, and a cleaner cache: the expensive work is paid once, nothing is cached blindly.
+- **Users list: filtering, sorting and paging moved into SQL.** It used to read every row (with the encrypted tokens) and
+  slice it in JS. Same rules as `effectiveStatus()` (pinned by tests), literal `LIKE … ESCAPE` search, `COUNT(*)` beside the
+  page. At 599 users: list 41–43 ms → **11–14 ms**, search 32 → **4–7 ms**, page 40 19 → **5–15 ms**.
+- **Dashboard config count without N+1.** `configCount()` counts the real entries once, keyed by protocol/scheme/security/
+  transport, instead of building every share link per user. Dashboard 25.1 → **5.5 ms** (599 users: 58 → **35–49 ms**).
+- **Live connection counts in one pass.** `ConnectionService.summaries()` reads the live sessions once for the whole user
+  page (it was two scans plus a user-row read per user); the dashboard reads only the columns it needs (`statRows()`).
+- **Compression off the event loop.** Brotli/gzip now run through the libuv thread pool instead of blocking the process on a
+  large JSON answer; quality and behaviour are unchanged.
+- **Cache review: the preview cache keeps its input key, and the invalidations it was missing were added.** A cheaper
+  key (a counter bumped on writes) was tried and dropped: a resilience test showed that a settings row corrupted behind the
+  panel's back would then be served from the cache. Comparing the inputs costs microseconds and keeps that guarantee, so it
+  stays — and every write path that changes entries now clears the cache too: profile toggles, MTProto settings and server
+  create/update/delete (profile state was not in the key, so its entries could stay stale). `summaries()` no longer builds an
+  IP set per user: the users list never reads it.
+- **Smaller caches where they were duplicated:** `/proc/cpuinfo` is read at most once a minute, the cgroup memory/CPU
+  sample is shared for 400 ms inside a request, cores and the cpuset are read once, and the frontend GET cache is bounded
+  at 300 entries (oldest entry dropped) instead of growing with the session.
+- Benchmark: 20 concurrent clients on the dashboard API went from 42 → **231 req/s**, p50 412 → **74 ms** (`bench:api`).
+  Catalogue 5.3 → 2.8 ms, subscription document unchanged. Measured on this host's build; no number here is estimated.
+- Tests: 250 passing, typecheck and build green. NOT verified here: real Iranian mobile IP changes and very large load;
+  these need a live host and a mobile line.
+
+## [1.10.0] - 2026-12-10
+Per-user simultaneous-connection limit, real source IP / ISP / ASN, an Online Connections page and a durable connection history.
+- **A connection is a real session, never an IP.** The gateway registers every relayed transport connection with its own
+  UUID and start time; MTProto registers every handshake. Xray's `statsUserOnline` only *names* the owner of a tunnel, so
+  a mobile IP change (airplane mode on MCI / Irancell / Rightel) cannot add a session: a surviving TCP connection keeps
+  its record, a dead one closes and the reconnect is one new record. Two connections from one NAT IP stay two sessions.
+- **DISCONNECT policy, enforced in the backend.** Per user `conn_limit_enabled` + `device_limit`; the newest extra
+  sessions close, allowed ones are untouched, other users are never affected, and Xray is never restarted (only the one
+  relayed socket closes). Ambiguous tunnels (one public IP shared by several users) are shown and counted but are never
+  attributed or killed on a guess.
+- **Real source IP with a trust chain.** The socket address is used; `X-Forwarded-For` / `CF-Connecting-IP` are read only
+  when the TCP peer is loopback, private, or listed in `TRUSTED_PROXIES`. Private/loopback addresses are never presented
+  as a user's public IP.
+- **ISP / ASN / country** from ipwho.is → ip-api.com → ipapi.co, cached in the local settings store (7 days ok / 1 hour
+  fail), never blocking a request, switchable in Settings. `ISP` is only an operator field; an organisation is shown
+  separately and an unknown operator stays `Unknown`.
+- **Online Connections page** with user/IP/ISP search, ISP/country/protocol filters, sort, 5-second live refresh, session
+  details, per-session disconnect and disconnect-all-for-user. Dashboard shows active sessions, unique public IPs,
+  rejections in 24 h and unattributed sessions.
+- **Durable history** in `connection_sessions` / `connection_rejections` with close reasons (normal, connection_limit,
+  user_disabled, expired, server_restart, network, unknown) and configurable retention (default 90 days). Rows left open
+  by a previous process are closed as `server_restart` on boot; suspended users lose their sessions at once.
+- **MTProto** now limits by live session count instead of distinct IPs.
+- Tests: 250 passing (10 new unit tests for the limit/IP-change/NAT/restart/retention paths, 7 integration tests for the
+  API and the new Settings defaults). The real end-to-end check (Xray sessions from a real Iranian mobile IP) still needs
+  a live host and a mobile line; that is documented as unverified, not claimed.
+
 ## [1.9.2] - 2026-12-09
 The direct outbound keeps Xray's `AsIs` strategy, so the two integration jobs on `main` pass again.
 - **`domainStrategy: 'UseIP'` is gone from the `freedom` outbound.** Xray resolves the name itself and dials **one random

@@ -36,6 +36,56 @@ export function clientHelloSni(b: Buffer): string | null {
 
 export const WS_CHECK_PATH = '/.well-known/arshia-ws-check';
 
+/** One real transport connection that the gateway is relaying to a core inbound. */
+export interface TunnelSession {
+  /** Unique id of this TCP connection (never the client IP). */
+  id: string;
+  ip: string;
+  protocol: string;
+  inboundTag: string;
+  startedAt: number;
+  close(): void;
+}
+
+function inCidr4(ip: string, cidr: string): boolean {
+  const [base, bitsRaw] = cidr.split('/');
+  const bits = Number(bitsRaw);
+  if (!net.isIPv4(ip) || !net.isIPv4(base) || !Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const toInt = (a: string) => a.split('.').reduce((n, x) => (n * 256 + Number(x)) >>> 0, 0);
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return (toInt(ip) & mask) === (toInt(base) & mask);
+}
+
+/** Peers whose X-Forwarded-For / CF-Connecting-IP header may be believed. */
+function trustedPeer(ip: string): boolean {
+  if (!ip) return false;
+  if (ip === '::1' || /^127\./.test(ip)) return true;
+  if (/^(10\.|192\.168\.|169\.254\.)/.test(ip)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  if (/^(fc|fd|fe80)/i.test(ip)) return true;
+  // an explicit allow-list for a CDN / reverse proxy that reaches the panel from a public address
+  const extra = (process.env.TRUSTED_PROXIES || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return extra.some((c) => (c.includes('/') ? inCidr4(ip, c) : c === ip));
+}
+
+/**
+ * The connection's real source IP. The socket address is used unless the TCP peer is a trusted proxy
+ * (loopback / private network / TRUSTED_PROXIES); only then are the forwarding headers read, and only a
+ * syntactically valid IP is accepted. A header from an untrusted client is ignored.
+ */
+export function clientIpOf(sock: net.Socket, headers: http.IncomingHttpHeaders | http2.IncomingHttpHeaders): string {
+  const peer = (sock.remoteAddress || '').replace(/^::ffff:/, '');
+  if (!trustedPeer(peer)) return peer || 'unknown';
+  const cf = String(headers['cf-connecting-ip'] || '').trim();
+  if (net.isIP(cf)) return cf.replace(/^::ffff:/, '');
+  const xff = String(headers['x-forwarded-for'] || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const first = xff.find((a) => net.isIP(a));
+  return (first || peer || 'unknown').replace(/^::ffff:/, '');
+}
+
 /**
  * SNI routing for a TLS ClientHello on the panel port. An exact match wins; an unknown name is handed to a
  * REALITY route (it borrows a real site's handshake) and never to a raw-TLS route, whose certificate would not
@@ -99,8 +149,7 @@ export class Gateway {
     } catch {
       /* socket gone */
     }
-    const fwd = String(req.headers['cf-connecting-ip'] || '') || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    const client = fwd || (req.socket.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
+    const client = clientIpOf(req.socket, req.headers);
     const headers: http.OutgoingHttpHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) headers[k] = v;
     const up = http.request({
@@ -117,12 +166,25 @@ export class Gateway {
       }
     });
     let ended = false;
+    let tunnelId = '';
     const end = () => {
       if (!ended) {
         ended = true;
         st.active--;
+        if (tunnelId) this.untrack(tunnelId);
       }
     };
+    tunnelId = this.track(client, route.protocol, route.tag, () => {
+      // only this request's upstream connection: the client socket may be a reverse proxy's shared keep-alive
+      // connection that carries other users' requests too
+      end();
+      up.destroy();
+      try {
+        res.destroy();
+      } catch {
+        /* gone */
+      }
+    }).id;
     up.on('response', (r) => {
       const h: http.OutgoingHttpHeaders = {};
       for (const [k, v] of Object.entries(r.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) h[k] = v;
@@ -207,6 +269,35 @@ export class Gateway {
   }
 
   private sockets = new Set<net.Socket>();
+  private tunnels = new Map<string, TunnelSession>();
+
+  /** Live relayed transport connections (one entry per real client connection, not per IP). */
+  listTunnels(): TunnelSession[] {
+    return [...this.tunnels.values()];
+  }
+
+  /** Closes exactly one relayed connection. Never restarts Xray. */
+  closeTunnel(id: string): boolean {
+    const t = this.tunnels.get(id);
+    if (!t) return false;
+    this.tunnels.delete(id);
+    try {
+      t.close();
+    } catch {
+      /* already gone */
+    }
+    return true;
+  }
+
+  private track(ip: string, protocol: string, inboundTag: string, close: () => void): TunnelSession {
+    const t: TunnelSession = { id: crypto.randomUUID(), ip, protocol, inboundTag, startedAt: Date.now(), close };
+    this.tunnels.set(t.id, t);
+    return t;
+  }
+
+  private untrack(id: string) {
+    this.tunnels.delete(id);
+  }
 
   private onConnection(sock: net.Socket) {
     this.sockets.add(sock);
@@ -300,13 +391,16 @@ export class Gateway {
     st.total++;
     const upstream = net.connect({ host: '127.0.0.1', port: route.port });
     let closed = false;
+    let tunnelId = '';
     const done = () => {
       if (closed) return;
       closed = true;
       st.active--;
+      if (tunnelId) this.untrack(tunnelId);
       sock.destroy();
       upstream.destroy();
     };
+    tunnelId = this.track((sock.remoteAddress || '').replace(/^::ffff:/, ''), route.protocol, route.tag, done).id;
     upstream.on('connect', () => {
       upstream.setNoDelay(true);
       sock.setNoDelay(true);
@@ -344,6 +438,7 @@ export class Gateway {
   private h2: http2.Http2Server | null = null;
   private h2Port = 0;
   private h2Peers = new Map<number, string>();
+  private h2Tunnels = new Map<number, string>();
   /** Test/diagnostic hook: entries in the h2c port → client-IP map (must return to 0 when connections close). */
   h2PeerCount() {
     return this.h2Peers.size;
@@ -359,16 +454,26 @@ export class Gateway {
     let closed = false;
     // remember the port: a destroyed socket no longer reports localPort, which leaked one map entry per gRPC connection
     let localPort = 0;
+    let tunnelId = '';
     const done = () => {
       if (closed) return;
       closed = true;
-      if (localPort && this.h2Peers.get(localPort) === ip) this.h2Peers.delete(localPort);
+      if (localPort && this.h2Peers.get(localPort) === ip) {
+        this.h2Peers.delete(localPort);
+        this.h2Tunnels.delete(localPort);
+      }
+      if (tunnelId) this.untrack(tunnelId);
       sock.destroy();
       up.destroy();
     };
+    // one h2 TCP connection carries every stream of one client device; the protocol is filled from the first stream
+    tunnelId = this.track(ip, '', '', done).id;
     up.on('connect', () => {
       localPort = up.localPort ?? 0;
-      if (localPort) this.h2Peers.set(localPort, ip);
+      if (localPort) {
+        this.h2Peers.set(localPort, ip);
+        this.h2Tunnels.set(localPort, tunnelId);
+      }
       up.write(head);
       this.bytesIn += head.length;
       st.in += head.length;
@@ -424,8 +529,15 @@ export class Gateway {
       for (const [k, v] of Object.entries(headers)) if (!k.startsWith(':') && k !== 'x-forwarded-for' && v !== undefined) fwd[k] = v;
       fwd[':method'] = headers[':method'];
       fwd[':path'] = path;
-      const peer = this.h2Peers.get(stream.session?.socket?.remotePort ?? -1);
+      const peerPort = stream.session?.socket?.remotePort ?? -1;
+      const peer = this.h2Peers.get(peerPort);
       if (peer) fwd['x-forwarded-for'] = peer;
+      // the h2 TCP connection is one client session: label it from the first stream that routes
+      const tunnel = this.tunnels.get(this.h2Tunnels.get(peerPort) ?? '');
+      if (tunnel && !tunnel.protocol) {
+        tunnel.protocol = route.protocol;
+        tunnel.inboundTag = route.tag;
+      }
       let req: http2.ClientHttp2Stream;
       try {
         req = this.upstreamSession(route.port).request(fwd, { endStream: false });
@@ -509,10 +621,17 @@ export class Gateway {
       socket.destroy();
       upstream.destroy();
     };
+    let upgradeTunnel = '';
+    const upgradeDone = done;
+    const removeUpgradeTunnel = () => {
+      if (upgradeTunnel) this.untrack(upgradeTunnel);
+    };
+    upgradeTunnel = this.track(clientIpOf(socket, req.headers), route.protocol, route.tag, () => upgradeDone()).id;
+    socket.once('close', removeUpgradeTunnel);
     upstream.on('connect', () => {
       upstream.setNoDelay(true);
       socket.setNoDelay(true);
-      const clientIp = String(req.headers['cf-connecting-ip'] || '') || (socket.remoteAddress || '').replace(/^::ffff:/, '');
+      const clientIp = clientIpOf(socket, req.headers);
       const lines = [`GET ${p} HTTP/1.1`];
       const raw = req.rawHeaders;
       for (let i = 0; i < raw.length; i += 2) {

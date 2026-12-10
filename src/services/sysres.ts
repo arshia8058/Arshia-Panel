@@ -78,6 +78,11 @@ export class SysResources {
   private v2: string | null | undefined;
   private v1: { memory: string | null; cpu: string | null; cpuacct: string | null; cpuset: string | null } | undefined;
   private prev: { t: number; usage: number } | null = null;
+  /** One dashboard request reads memory/CPU from several places (specs, system banner, monitor). */
+  private memCache: { at: number; v: MemoryInfo } | null = null;
+  private cpuCache: { at: number; v: CpuInfo } | null = null;
+  private hostCoresCache: number | null = null;
+  private static readonly SAMPLE_TTL_MS = 400;
 
   constructor(
     private readonly root = '/',
@@ -143,7 +148,14 @@ export class SysResources {
     return best;
   }
 
-  memory(): MemoryInfo {
+  memory(now = Date.now()): MemoryInfo {
+    if (this.memCache && now >= this.memCache.at && now - this.memCache.at < SysResources.SAMPLE_TTL_MS) return this.memCache.v;
+    const v = this.readMemory();
+    this.memCache = { at: now, v };
+    return v;
+  }
+
+  private readMemory(): MemoryInfo {
     this.detect();
     const hostTotal = this.host.totalmem();
     const hostFree = Math.min(this.host.freemem(), hostTotal);
@@ -184,9 +196,22 @@ export class SysResources {
     return { scope: 'host', total: hostTotal, used: hostTotal - hostFree, free: hostFree, hostTotal, hostFree, limit: null, cgroup };
   }
 
-  cpu(): CpuInfo {
+  /** Host core count never changes: os.cpus() builds an array on every call. */
+  private hostCores(): number {
+    if (this.hostCoresCache == null) this.hostCoresCache = this.host.cpus();
+    return this.hostCoresCache;
+  }
+
+  cpu(now = Date.now()): CpuInfo {
+    if (this.cpuCache && now >= this.cpuCache.at && now - this.cpuCache.at < SysResources.SAMPLE_TTL_MS) return this.cpuCache.v;
+    const v = this.readCpu();
+    this.cpuCache = { at: now, v };
+    return v;
+  }
+
+  private readCpu(): CpuInfo {
     this.detect();
-    const hostCores = this.host.cpus();
+    const hostCores = this.hostCores();
     let quota: number | null = null;
     let cpuset: number | null = null;
     let cgroup: CpuInfo['cgroup'] = null;
@@ -196,7 +221,8 @@ export class SysResources {
         const m = /^(\d+|max)\s+(\d+)$/.exec(read(this.root, `${d}/cpu.max`) || '');
         return m && m[1] !== 'max' && Number(m[2]) > 0 ? Number(m[1]) / Number(m[2]) : null;
       });
-      cpuset = cpusetSize(read(this.root, `${this.v2}/cpuset.cpus.effective`));
+      const eff = read(this.root, `${this.v2}/cpuset.cpus.effective`);
+      cpuset = eff ? cpusetSize(eff) : cpusetSize(read(this.root, `${this.v2}/cpuset.cpus`));
     } else if (this.v1) {
       cgroup = this.v1.cpu || this.v1.cpuset ? 'v1' : null;
       if (this.v1.cpu) {
@@ -239,7 +265,7 @@ export class SysResources {
     const prev = this.prev;
     this.prev = { t: now, usage: u.usage };
     if (!prev || now <= prev.t || u.usage < prev.usage) return null;
-    const cores = u.scope === 'container' ? this.cpu().effective : this.host.cpus();
+    const cores = u.scope === 'container' ? this.cpu(now).effective : this.hostCores();
     const pct = ((u.usage - prev.usage) / ((now - prev.t) * 1000 * cores)) * 100;
     return Math.round(Math.min(100, Math.max(0, pct)) * 10) / 10;
   }

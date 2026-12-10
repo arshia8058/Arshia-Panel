@@ -456,6 +456,30 @@ export class XrayAdapter implements ProtocolAdapter {
     return r.ips || {};
   }
 
+  /**
+   * Live emails with the source IPs the core has seen for each. Xray reports the set of online IPs per user (with
+   * the last-seen time), not a per-connection handle; the gateway owns the per-connection count.
+   * Calls are bounded: a few in parallel, never one big N+1 burst on a large online list.
+   */
+  async onlineDetails(): Promise<Array<{ email: string; ips: Array<{ ip: string; lastSeen: number }> }>> {
+    const emails = (await this.onlineEmails()).filter((e) => e && !e.startsWith('probe'));
+    const out: Array<{ email: string; ips: Array<{ ip: string; lastSeen: number }> }> = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < emails.length) {
+        const email = emails[next++];
+        try {
+          const ips = await this.onlineIps(email);
+          out.push({ email, ips: Object.entries(ips).map(([ip, lastSeen]) => ({ ip, lastSeen: Number(lastSeen) || 0 })) });
+        } catch {
+          /* one failing email must not hide the others */
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, emails.length) }, () => worker()));
+    return out;
+  }
+
   paramsForProbe(ib: InboundRow, ep: Endpoint, variant?: Variant): XrayParams {
     const probe = this.d.probe();
     return paramsFor({ id: 0, username: 'probe', creds: { uuid: probe.uuid, password: probe.password, mtSecret: '' }, allowedProtocols: this.protocols, canConnect: true }, ib, ep, `probe-${ib.tag}`, variant ?? clientVariants(ib)[0]);

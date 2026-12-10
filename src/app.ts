@@ -1,4 +1,5 @@
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -26,6 +27,11 @@ const CSP = [
 ].join('; ');
 
 const BASE_REDIRECT = '/__arshia_base_redirect__';
+
+// Compress off the event loop: brotli runs in the libuv thread pool, so one large JSON answer no longer
+// stalls every other request (and every proxied tunnel) on the process.
+const brotliCompress = promisify(zlib.brotliCompress);
+const gzipCompress = promisify(zlib.gzip);
 
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const base = ctx.config.basePath; // '' or '/something'
@@ -117,7 +123,10 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     reply.header('vary', 'accept-encoding');
     if (!enc) return payload;
     const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-    const out = enc === 'br' ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: size } }) : zlib.gzipSync(buf, { level: 6 });
+    const out =
+      enc === 'br'
+        ? await brotliCompress(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: size } })
+        : await gzipCompress(buf, { level: 6 });
     reply.header('content-encoding', enc);
     reply.removeHeader('content-length');
     return out;
@@ -180,6 +189,9 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       // @fastify/static 11: setHeaders receives the Fastify reply (not the raw ServerResponse).
       setHeaders(reply, filePath) {
         if (/[\\/]assets[\\/]/.test(filePath)) reply.header('cache-control', 'public, max-age=31536000, immutable');
+        // flag SVGs are static per country code: a browser re-requesting each one on every page load was a
+        // needless round trip on mobile
+        else if (/[\\/]flags[\\/]/.test(filePath)) reply.header('cache-control', 'public, max-age=604800');
         else reply.header('cache-control', 'no-cache');
       }
     });

@@ -13,6 +13,17 @@ interface CacheEntry {
 }
 const cache = new Map<string, CacheEntry>();
 const pending = new Map<string, Promise<unknown>>();
+/** Upper bound so a long session (many filtered lists, user detail pages) cannot grow memory without limit. */
+const MAX_CACHE = 300;
+function remember(key: string, entry: CacheEntry) {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > MAX_CACHE) {
+    const oldest = cache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 /** Drop cached GETs (all, or those starting with `prefix`) — called after every mutation. */
 export function clearApiCache(prefix = '') {
@@ -58,7 +69,7 @@ export function useApi<T>(url: string | null, opts: { interval?: number; ttl?: n
         if (!pending.get(url)) {
           const run = get<T>(url)
             .then((d) => {
-              cache.set(url, { at: Date.now(), data: d });
+              remember(url, { at: Date.now(), data: d });
               return d;
             })
             .finally(() => {
