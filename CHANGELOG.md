@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.5] - 2026-12-11
+Crash recovery tests and restore safety checks.
+
 ## [1.12.4] - 2026-12-11
 Expired access tests for Sudoku.
 

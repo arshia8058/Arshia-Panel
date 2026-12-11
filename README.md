@@ -9,13 +9,13 @@
 پنل مدیریت خودمیزبان برای Xray-core و پروکسی MTProto تلگرام — یک پورت TCP، بدون نیاز به root
 
 [![CI](https://github.com/arshia8058/Arshia-Panel/actions/workflows/ci.yml/badge.svg)](https://github.com/arshia8058/Arshia-Panel/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-1.12.4-blue)
+![version](https://img.shields.io/badge/version-1.12.5-blue)
 ![node](https://img.shields.io/badge/node-%3E%3D20-green)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 </div>
 
-> این سند برای نسخهٔ **v1.12.4** نوشته شده است. هر قابلیتی که در ادامه مستند شده، در کد همین مخزن وجود دارد. قابلیت‌هایی که پیاده‌سازی نشده‌اند یا آزمایش نشده‌اند، صریحاً با «پشتیبانی نمی‌شود» یا «نیازمند آزمایش» مشخص شده‌اند.
+> این سند برای نسخهٔ **v1.12.5** نوشته شده است. هر قابلیتی که در ادامه مستند شده، در کد همین مخزن وجود دارد. قابلیت‌هایی که پیاده‌سازی نشده‌اند یا آزمایش نشده‌اند، صریحاً با «پشتیبانی نمی‌شود» یا «نیازمند آزمایش» مشخص شده‌اند.
 
 ---
 
