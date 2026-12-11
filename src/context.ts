@@ -14,7 +14,11 @@ import { UpdateService } from './update/service.js';
 import { ActivityService, NotificationService } from './services/activity.js';
 import { PanelCore } from './services/core.js';
 import { TelegramBot } from './modules/telegram/bot.js';
+import { OperatorBotManager } from './modules/telegram/operator-bots.js';
 import { SnapshotService, applyPendingRestore } from './services/backup.js';
+import { BackupScheduleService } from './services/backup-schedule.js';
+import { OperatorService } from './services/operators.js';
+import { AnnouncementService } from './services/announcements.js';
 import { SystemInfo } from './services/systeminfo.js';
 import { PortsService } from './services/ports.js';
 import { tcpProbe } from './utils/net.js';
@@ -32,7 +36,11 @@ export interface AppContext {
   sysinfo: SystemInfo;
   ports: PortsService;
   bot: TelegramBot;
+  operatorBots: OperatorBotManager;
   snapshots: SnapshotService;
+  backupSchedule: BackupScheduleService;
+  operators: OperatorService;
+  announcements: AnnouncementService;
   ipLimiter: SlidingWindowLimiter;
   subLimiter: SlidingWindowLimiter;
   loginGuard: LoginGuard;
@@ -70,12 +78,22 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
     // a hairpin dial is only a hint: short timeout, and the scan has an overall budget on top of it
     selfDial: async (host, port) => (await tcpProbe(host, port, 500)).ok
   });
+  const operators = new OperatorService(db, { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) });
   const bot = new TelegramBot(db, box, logs, activity, core);
-  notifications.onNotify((n) => void bot.broadcast(n.kind, `[${n.level.toUpperCase()}] ${n.title}${n.body ? '\n' + n.body : ''}`));
+  const operatorBots = new OperatorBotManager(db, box, logs, activity, core, operators, publicUrl as any);
+  notifications.onNotify((n) => bot.broadcast(n.kind, `[${n.level.toUpperCase()}] ${n.title}${n.body ? '\n' + n.body : ''}`));
+  notifications.start();
   const snapshots = new SnapshotService(db, config.dataDir, dbFile);
+  const backupSchedule = new BackupScheduleService({
+    snapshots,
+    store: { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) },
+    log: (level, msg) => logs.event(level, 'backup', msg),
+    notify: (level, title, body) => void notifications.add(level, 'backup', title, body, 'backup-schedule-failed', 6 * 3600_000)
+  });
+  const announcements = new AnnouncementService(db);
   const updates = new UpdateService({ version: config.version, appDir: config.appDir, dataDir: config.dataDir, dbFile, enabled: config.selfUpdate, db, box, logs, settings } as any);
   const ctx: AppContext = {
-    config, db, box, settings, logs, auth, activity, notifications, core, bot, snapshots, sysinfo, ports,
+    config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports,
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
     loginGuard: new LoginGuard(5, 60_000, 60 * 60_000),
@@ -85,8 +103,10 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
     dbFile,
     restoredFrom,
     async close() {
+      backupSchedule.stop();
       updates.stop();
       bot.stop();
+      await operatorBots.stopAll();
       await core.stop();
       logs.stop();
       db.close();
@@ -101,6 +121,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   if (mk.source === 'generated') logs.event('info', 'security', `Generated new master encryption key at ${path.join(config.dataDir, 'secret.key')} — back this file up.`);
   if (restoredFrom) logs.event('warn', 'backup', `Database restored from snapshot ${restoredFrom}`);
   await auth.bootstrap(logs);
+  await operatorBots.startAll();
   logs.start();
   return ctx;
 }

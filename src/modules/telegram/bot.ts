@@ -119,13 +119,18 @@ export class TelegramBot {
     return this.call('sendMessage', { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true });
   }
 
-  /** Sends an alert to every admin chat (used by the notification service). Never includes secrets. */
-  async broadcast(kind: string, text: string) {
+  /** Sends an alert to every admin chat (used by the notification service). Never includes secrets. Returns true on success. */
+  async broadcast(kind: string, text: string): Promise<boolean> {
     const c = this.config();
-    if (!c.enabled || !c.hasToken) return;
+    if (!c.enabled || !c.hasToken) return false;
     const k = kind.startsWith('user.expir') ? 'expiry' : kind.startsWith('user.quota') || kind === 'user.limited' ? 'quota' : kind.startsWith('service') ? 'health' : kind.startsWith('error') ? 'errors' : null;
-    if (k && !c.alerts[k as keyof BotConfig['alerts']]) return;
-    for (const id of c.adminChatIds) await this.send(id, redact(text)).catch(() => undefined);
+    if (k && !c.alerts[k as keyof BotConfig['alerts']]) return true; // skipped by config counts as success
+    if (!c.adminChatIds.length) return true;
+    let ok = false;
+    for (const id of c.adminChatIds) {
+      try { await this.send(id, redact(text)); ok = true; } catch { /* ignore */ }
+    }
+    return ok;
   }
 
   private async onMessage(m: any) {

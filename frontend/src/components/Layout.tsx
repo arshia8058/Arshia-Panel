@@ -5,23 +5,33 @@ import { cx, IconButton } from './ui';
 import { useApi } from '../lib/hooks';
 import { L, isFa, setLang } from '../lib/i18n';
 
+/** `perm` is the API permission that opens the section; the menu and the routes use the same list. */
 export const NAV = [
   { id: 'dashboard', label: L('داشبورد', 'Dashboard'), icon: 'dashboard', group: 'main' },
-  { id: 'users', label: L('کاربران', 'Users'), icon: 'users', group: 'main' },
-  { id: 'connections', label: L('اتصال‌های آنلاین', 'Online Connections'), icon: 'activity', group: 'main' },
-  { id: 'configurations', label: L('کانفیگ‌ها', 'Configurations'), icon: 'config', group: 'main' },
-  { id: 'subscriptions', label: L('اشتراک‌ها', 'Subscriptions'), icon: 'sub', group: 'main' },
-  { id: 'protocols', label: L('پروتکل‌ها', 'Protocols'), icon: 'protocol', group: 'net' },
-  { id: 'mtproto', label: L('پروکسی تلگرام', 'Telegram Proxy'), icon: 'telegram', group: 'net' },
-  { id: 'servers', label: L('سرورها', 'Servers'), icon: 'server', group: 'net' },
-  { id: 'performance', label: L('بنچمارک و اتصال هوشمند', 'Benchmark & Smart'), icon: 'analytics', group: 'net' },
-  { id: 'analytics', label: L('آمار ترافیک', 'Traffic Analytics'), icon: 'analytics', group: 'ops' },
-  { id: 'logs', label: L('گزارش فعالیت', 'Activity Logs'), icon: 'activity', group: 'ops' },
-  { id: 'bot', label: L('ربات تلگرام', 'Telegram Bot'), icon: 'bot', group: 'ops' },
-  { id: 'settings', label: L('تنظیمات', 'Settings'), icon: 'settings', group: 'system' },
+  { id: 'users', label: L('کاربران', 'Users'), icon: 'users', group: 'main', perm: 'users.read' },
+  { id: 'operators', label: L('اپراتورها', 'Operators'), icon: 'users', group: 'main', perm: 'admins.manage' },
+  { id: 'announcements', label: L('اطلاعیه‌ها', 'Announcements'), icon: 'bell', group: 'main', perm: 'admins.manage' },
+  { id: 'connections', label: L('اتصال‌های آنلاین', 'Online Connections'), icon: 'activity', group: 'main', perm: 'dashboard.read' },
+  { id: 'configurations', label: L('کانفیگ‌ها', 'Configurations'), icon: 'config', group: 'main', perm: 'users.read' },
+  { id: 'subscriptions', label: L('اشتراک‌ها', 'Subscriptions'), icon: 'sub', group: 'main', perm: 'users.read' },
+  { id: 'protocols', label: L('پروتکل‌ها', 'Protocols'), icon: 'protocol', group: 'net', perm: 'protocols.manage' },
+  { id: 'mtproto', label: L('پروکسی تلگرام', 'Telegram Proxy'), icon: 'telegram', group: 'net', perm: 'protocols.manage' },
+  { id: 'sudoku', label: L('Sudoku', 'Sudoku'), icon: 'protocol', group: 'net', perm: 'protocols.manage' },
+  { id: 'servers', label: L('سرورها', 'Servers'), icon: 'server', group: 'net', perm: 'servers.manage' },
+  { id: 'performance', label: L('بنچمارک و اتصال هوشمند', 'Benchmark & Smart'), icon: 'analytics', group: 'net', perm: 'servers.manage' },
+  { id: 'analytics', label: L('آمار ترافیک', 'Traffic Analytics'), icon: 'analytics', group: 'ops', perm: 'analytics.read' },
+  { id: 'logs', label: L('گزارش فعالیت', 'Activity Logs'), icon: 'activity', group: 'ops', perm: 'logs.read' },
+  { id: 'notifications', label: L('اعلان‌ها', 'Notifications'), icon: 'bell', group: 'ops' },
+  { id: 'bot', label: L('ربات تلگرام', 'Telegram Bot'), icon: 'bot', group: 'ops', perm: 'bot.manage' },
+  { id: 'settings', label: L('تنظیمات', 'Settings'), icon: 'settings', group: 'system', perm: 'settings.write' },
+  { id: 'backup', label: L('پشتیبان و بازیابی', 'Backup'), icon: 'download', group: 'system', perm: 'backup.manage' },
+  { id: 'update', label: L('به‌روزرسانی', 'Update'), icon: 'upload', group: 'system', perm: 'system.manage' },
   { id: 'monitoring', label: L('مانیتورینگ', 'Monitoring'), icon: 'activity', group: 'system' },
-  { id: 'health', label: L('سلامت سیستم', 'System Health'), icon: 'health', group: 'system' }
+  { id: 'health', label: L('سلامت سیستم', 'System Health'), icon: 'health', group: 'system', perm: 'system.manage' }
 ];
+
+/** An operator sees exactly three things: its dashboard, "my users" and the history of its own actions. */
+export const OPERATOR_NAV = ['dashboard', 'users', 'my-history'];
 const GROUPS = [
   { id: 'main', label: L('مدیریت', 'Manage') },
   { id: 'net', label: L('شبکه', 'Network') },
@@ -73,13 +83,16 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
     p.onNavigate(id);
     setOpen(false);
   };
+  const isOp = p.role === 'operator';
+  // hidden menus are a convenience only: every API behind them checks the role and the ownership
+  const items = NAV.filter((n) => (isOp ? OPERATOR_NAV.includes(n.id) : !n.perm || p.permissions.includes(n.perm)));
   const nav = (
     <nav className="flex flex-col gap-4 px-3" aria-label="menu">
       {GROUPS.map((g) => (
         <div key={g.id}>
           {!collapsed && <div className="mb-1 px-3 text-[10.5px] font-semibold uppercase tracking-wider text-muted/70">{g.label}</div>}
           <div className="flex flex-col gap-0.5">
-            {NAV.filter((n) => n.group === g.id).map((n) => (
+            {items.filter((n) => n.group === g.id).map((n) => (
               <button
                 key={n.id}
                 title={n.label}
@@ -88,8 +101,8 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
               >
                 {p.route === n.id && <span className={cx('absolute inset-y-1.5 w-[3px] rounded-full bg-accent', isFa ? 'right-0' : 'left-0')} aria-hidden />}
                 <Icon name={n.icon} className="h-[18px] w-[18px] shrink-0" />
-                {!collapsed && <span className="truncate">{n.label}</span>}
-                {!collapsed && n.id === 'dashboard' && !!notes.data?.unread && <span className="ms-auto rounded-full bg-accent px-1.5 text-[10px] font-bold text-black">{notes.data.unread}</span>}
+                {!collapsed && <span className="truncate">{isOp && n.id === 'users' ? L('کاربران من', 'My users') : n.label}</span>}
+                {!collapsed && n.id === 'notifications' && !!notes.data?.unread && <span className="ms-auto rounded-full bg-accent px-1.5 text-[10px] font-bold text-black">{notes.data.unread}</span>}
               </button>
             ))}
           </div>
@@ -150,11 +163,11 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
         </header>
         {!p.online && <div className="bg-bad/15 px-4 py-2 text-center text-xs text-bad">{L('ارتباط با سرور قطع است؛ اطلاعات قبلی نمایش داده می‌شود.', 'Connection lost — showing the last loaded data.')}</div>}
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10 animate-fadeIn">{p.children}</main>
-        <nav className="fixed inset-x-3 bottom-3 z-30 grid grid-cols-5 rounded-2xl border border-line/70 bg-side/80 pb-[env(safe-area-inset-bottom)] shadow-2xl shadow-black/40 backdrop-blur-xl lg:hidden">
-          {MOBILE_NAV.map((id) => {
+        <nav className="fixed inset-x-3 bottom-3 z-30 flex rounded-2xl border border-line/70 bg-side/80 pb-[env(safe-area-inset-bottom)] shadow-2xl shadow-black/40 backdrop-blur-xl lg:hidden">
+          {MOBILE_NAV.filter((id) => items.some((n) => n.id === id)).map((id) => {
             const n = NAV.find((x) => x.id === id)!;
             return (
-              <button key={id} onClick={() => go(id)} className={cx('flex flex-col items-center gap-0.5 whitespace-nowrap py-2.5 text-[10.5px]', p.route === id ? 'text-accent drop-shadow-[0_0_6px_rgb(var(--accent)/.6)]' : 'text-muted')}>
+              <button key={id} onClick={() => go(id)} className={cx('flex flex-1 flex-col items-center gap-0.5 whitespace-nowrap py-2.5 text-[10.5px]', p.route === id ? 'text-accent drop-shadow-[0_0_6px_rgb(var(--accent)/.6)]' : 'text-muted')}>
                 <Icon name={n.icon} className="h-5 w-5" />
                 {n.label}
               </button>

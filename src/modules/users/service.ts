@@ -6,7 +6,7 @@ import { jsonArray } from '../../utils/json.js';
 import type { AdapterUser, CredentialSet } from '../../adapters/types.js';
 import { newSecret } from '../../adapters/mtproto/obfs.js';
 
-export const ALL_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'] as const;
+export const ALL_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto', 'sudoku'] as const;
 export const RESET_PERIODS = ['none', 'daily', 'weekly', 'monthly'] as const;
 export type EffectiveStatus = 'active' | 'on_hold' | 'suspended' | 'expired' | 'limited';
 export const GiB = 1024 ** 3;
@@ -38,8 +38,16 @@ export interface UserRow {
   allowedTransports: string[];
   /** Number of configs this user's selection really generates (quota accounting). */
   configCount: number;
-  /** Admin who created the user (operator config quota); null = owner/system. */
+  /** Admin who created the user (operator credit); null = owner/system. */
   createdBy: number | null;
+  /** Username of the creator, when it still exists. */
+  creatorName: string | null;
+  /** True when the expiry released this user's credit reservation (a renewal reserves it again). */
+  quotaReleased: boolean;
+  quotaMsgTitle: string;
+  quotaMsgBody: string;
+  expiryMsgTitle: string;
+  expiryMsgBody: string;
   /** Maximum simultaneous connections (0 = unlimited). Enforced only when connLimitEnabled is on. */
   deviceLimit: number;
   /** Per-user switch for the simultaneous-connection limit. */
@@ -64,6 +72,10 @@ export interface UserInput {
   resetPeriod: (typeof RESET_PERIODS)[number];
   createdBy?: number | null;
   configCount?: number;
+  quotaMsgTitle?: string;
+  quotaMsgBody?: string;
+  expiryMsgTitle?: string;
+  expiryMsgBody?: string;
 }
 
 function genCreds(): CredentialSet {
@@ -134,6 +146,12 @@ export class UserService {
       allowedTransports: jsonArray<string>(r.allowed_transports),
       configCount: r.config_count ?? 0,
       createdBy: r.created_by ?? null,
+      creatorName: r.creator_name ?? null,
+      quotaReleased: !!r.quota_released,
+      quotaMsgTitle: r.quota_msg_title ?? '',
+      quotaMsgBody: r.quota_msg_body ?? '',
+      expiryMsgTitle: r.expiry_msg_title ?? '',
+      expiryMsgBody: r.expiry_msg_body ?? '',
       deviceLimit: r.device_limit,
       connLimitEnabled: !!r.conn_limit_enabled,
       note: r.note,
@@ -170,12 +188,12 @@ export class UserService {
   }
 
   get(id: number): UserRow | null {
-    const r = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const r = this.db.prepare('SELECT u.*, a.username AS creator_name FROM users u LEFT JOIN admins a ON a.id = u.created_by WHERE u.id = ?').get(id);
     return r ? this.map(r) : null;
   }
 
   getByUsername(name: string): UserRow | null {
-    const r = this.db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(name);
+    const r = this.db.prepare('SELECT u.*, a.username AS creator_name FROM users u LEFT JOIN admins a ON a.id = u.created_by WHERE u.username = ? COLLATE NOCASE').get(name);
     return r ? this.map(r) : null;
   }
 
@@ -196,14 +214,22 @@ export class UserService {
    * thousand users every page load paid for the whole table. The WHERE/ORDER BY/LIMIT below is the same rule as
    * `effectiveStatus()` (kept as the single source of truth for display); the tests pin both to the same answers.
    */
-  list(opts: { page: number; pageSize: number; search?: string; status?: string; sort?: string }): { items: UserRow[]; total: number } {
+  list(opts: { page: number; pageSize: number; search?: string; status?: string; sort?: string; createdBy?: number | null }): { items: UserRow[]; total: number } {
     const now = Date.now();
     const where: string[] = [];
     const args: unknown[] = [];
+    if (opts.createdBy !== undefined) {
+      // an operator sees only its own users; 0 = users the owner created directly (created_by is NULL)
+      if (opts.createdBy === null) where.push('u.created_by IS NULL');
+      else {
+        where.push('u.created_by = ?');
+        args.push(opts.createdBy);
+      }
+    }
     if (opts.search) {
       // literal search: % and _ in the input are not wildcards (the old JS check used includes())
       const q = `%${opts.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      where.push("(username LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\')");
+      where.push("(u.username LIKE ? ESCAPE '\\' OR u.note LIKE ? ESCAPE '\\')");
       args.push(q, q);
     }
     if (opts.status && opts.status !== 'all') {
@@ -212,17 +238,17 @@ export class UserService {
     }
     const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const order: Record<string, string> = {
-      newest: 'id DESC',
-      usage: 'used_up + used_down DESC, id ASC',
+      newest: 'u.id DESC',
+      usage: 'u.used_up + u.used_down DESC, u.id ASC',
       // 0/absent expiry sorts first, like `expireAt ?? Infinity` did (0 is a real number there)
-      expiry: 'COALESCE(expire_at, 9223372036854775807) ASC, id ASC',
-      name: 'username COLLATE NOCASE ASC, id ASC',
-      activity: 'last_activity_at DESC, id ASC'
+      expiry: 'COALESCE(u.expire_at, 9223372036854775807) ASC, u.id ASC',
+      name: 'u.username COLLATE NOCASE ASC, u.id ASC',
+      activity: 'u.last_activity_at DESC, u.id ASC'
     };
     const by = order[opts.sort || 'newest'] ?? order.newest;
-    const total = (this.db.prepare(`SELECT COUNT(*) c FROM users ${w}`).get(...args) as { c: number }).c;
+    const total = (this.db.prepare(`SELECT COUNT(*) c FROM users u ${w}`).get(...args) as { c: number }).c;
     const rows = this.db
-      .prepare(`SELECT * FROM users ${w} ORDER BY ${by} LIMIT ? OFFSET ?`)
+      .prepare(`SELECT u.*, a.username AS creator_name FROM users u LEFT JOIN admins a ON a.id = u.created_by ${w} ORDER BY ${by} LIMIT ? OFFSET ?`)
       .all(...args, opts.pageSize, (opts.page - 1) * opts.pageSize) as any[];
     return { items: rows.map((r) => this.map(r)), total };
   }
@@ -242,6 +268,14 @@ export class UserService {
     }));
   }
 
+  /** Status and usage of the users one admin created (operator dashboard and summary). */
+  statusRowsFor(createdBy: number): Array<{ effectiveStatus: EffectiveStatus; used: number }> {
+    const rows = this.db
+      .prepare('SELECT status, expire_at, quota_bytes, used_up, used_down, start_on_first_use, activated_at FROM users WHERE created_by = ?')
+      .all(createdBy) as any[];
+    return rows.map((r) => ({ effectiveStatus: effectiveStatus(r), used: Number(r.used_up ?? 0) + Number(r.used_down ?? 0) }));
+  }
+
   create(i: UserInput): UserRow {
     const now = Date.now();
     const token = randomToken(24);
@@ -249,12 +283,14 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled, note, sub_token_hash, sub_token_enc)
-         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled, note,
+          quota_msg_title, quota_msg_body, expiry_msg_title, expiry_msg_body, sub_token_hash, sub_token_enc)
+         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(genCreds())), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
         JSON.stringify(i.allowedProtocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
-        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note, sha256(token), this.box.encrypt(token));
+        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note,
+        i.quotaMsgTitle ?? '', i.quotaMsgBody ?? '', i.expiryMsgTitle ?? '', i.expiryMsgBody ?? '', sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
     this.changed();
@@ -301,6 +337,10 @@ export class UserService {
     if (patch.deviceLimit !== undefined) set('device_limit', patch.deviceLimit);
     if (patch.connLimitEnabled !== undefined) set('conn_limit_enabled', patch.connLimitEnabled ? 1 : 0);
     if (patch.note !== undefined) set('note', patch.note);
+    if (patch.quotaMsgTitle !== undefined) set('quota_msg_title', patch.quotaMsgTitle);
+    if (patch.quotaMsgBody !== undefined) set('quota_msg_body', patch.quotaMsgBody);
+    if (patch.expiryMsgTitle !== undefined) set('expiry_msg_title', patch.expiryMsgTitle);
+    if (patch.expiryMsgBody !== undefined) set('expiry_msg_body', patch.expiryMsgBody);
     if (patch.resetPeriod !== undefined) set('reset_period', patch.resetPeriod);
     set('updated_at', Date.now());
     this.db.prepare(`UPDATE users SET ${cols.join(', ')} WHERE id = ?`).run(...vals, id);
@@ -339,6 +379,7 @@ export class UserService {
     if (!u) throw new Error('user not found');
     const now = Date.now();
     const base = u.expireAt && u.expireAt > now ? u.expireAt : now;
+    // a renewed user is valid again, so its quota reservation is live again (see OperatorService.reserveRenewal)
     this.db.prepare('UPDATE users SET expire_at = ?, updated_at = ?, activated_at = COALESCE(activated_at, ?) WHERE id = ?').run(base + days * 86_400_000, now, now, id);
     if (resetUsage) this.resetTraffic(id, false);
     this.changed();
@@ -439,10 +480,12 @@ export class UserService {
   /** Applies periodic quota resets. Returns usernames that were reset. */
   applyPeriodicResets(now = Date.now()): string[] {
     const done: string[] = [];
-    for (const u of this.all()) {
-      const start = periodStart(u.resetPeriod, now);
+    // only users with a reset period: the periodic tick no longer reads and maps the whole table
+    const rows = this.db.prepare("SELECT id, username, reset_period, last_reset_at, created_at FROM users WHERE reset_period != 'none'").all() as any[];
+    for (const u of rows) {
+      const start = periodStart(u.reset_period, now);
       if (start === null) continue;
-      if ((u.lastResetAt ?? u.createdAt) < start) {
+      if ((u.last_reset_at ?? u.created_at) < start) {
         this.resetTraffic(u.id, false);
         done.push(u.username);
       }
@@ -451,17 +494,25 @@ export class UserService {
     return done;
   }
 
-  /** Detect status transitions caused by time passing (expiry) — compares with the last known snapshot. */
+  /**
+   * Detect status transitions caused by time passing (expiry) — compares with the last known snapshot.
+   * Reads only the columns the status needs: this runs on every 30-second tick, so it never materialises
+   * whole user rows (with the JSON selection columns) for the whole table.
+   */
   private lastStatuses = new Map<number, EffectiveStatus>();
-  statusTransitions(): Array<{ user: UserRow; from: EffectiveStatus | undefined; to: EffectiveStatus }> {
-    const out: Array<{ user: UserRow; from: EffectiveStatus | undefined; to: EffectiveStatus }> = [];
+  statusTransitions(): Array<{ user: { id: number; username: string; expireAt: number | null; lastResetAt: number | null }; from: EffectiveStatus | undefined; to: EffectiveStatus }> {
+    const out: Array<{ user: { id: number; username: string; expireAt: number | null; lastResetAt: number | null }; from: EffectiveStatus | undefined; to: EffectiveStatus }> = [];
     const seen = new Set<number>();
-    for (const u of this.all()) {
-      seen.add(u.id);
-      const prev = this.lastStatuses.get(u.id);
-      if (prev !== u.effectiveStatus) {
-        if (prev !== undefined) out.push({ user: u, from: prev, to: u.effectiveStatus });
-        this.lastStatuses.set(u.id, u.effectiveStatus);
+    const rows = this.db
+      .prepare('SELECT id, username, status, expire_at, quota_bytes, used_up, used_down, start_on_first_use, activated_at, last_reset_at FROM users')
+      .all() as any[];
+    for (const r of rows) {
+      const status = effectiveStatus(r);
+      seen.add(r.id);
+      const prev = this.lastStatuses.get(r.id);
+      if (prev !== status) {
+        if (prev !== undefined) out.push({ user: { id: r.id, username: r.username, expireAt: r.expire_at, lastResetAt: r.last_reset_at }, from: prev, to: status });
+        this.lastStatuses.set(r.id, status);
       }
     }
     for (const id of [...this.lastStatuses.keys()]) if (!seen.has(id)) this.lastStatuses.delete(id);
@@ -470,9 +521,20 @@ export class UserService {
 
   counts() {
     const c = { total: 0, active: 0, on_hold: 0, suspended: 0, expired: 0, limited: 0 };
-    for (const u of this.all()) {
-      c.total++;
-      c[u.effectiveStatus]++;
+    const now = Date.now();
+    const rows = this.db
+      .prepare(
+        `SELECT (CASE WHEN status = 'suspended' THEN 'suspended'
+                      WHEN expire_at > 0 AND expire_at <= ? THEN 'expired'
+                      WHEN quota_bytes > 0 AND used_up + used_down >= quota_bytes THEN 'limited'
+                      WHEN start_on_first_use = 1 AND activated_at IS NULL THEN 'on_hold'
+                      ELSE 'active' END) AS s, COUNT(*) n
+           FROM users GROUP BY s`
+      )
+      .all(now) as Array<{ s: string; n: number }>;
+    for (const r of rows) {
+      c.total += r.n;
+      if (Object.prototype.hasOwnProperty.call(c, r.s)) (c as any)[r.s] = r.n;
     }
     return c;
   }

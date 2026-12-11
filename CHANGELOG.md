@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.2] - 2026-12-11
+Patch release: version bump and release packaging. No production code changes.
+
 ## [1.12.1] - 2026-12-11
 Release v1.2.0: version bump and release packaging. Profiling/capacity diagnostics added under `scripts/diagnostics/` (no production code changes).
 

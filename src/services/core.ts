@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { DB } from '../db/database.js';
@@ -14,6 +15,7 @@ import { linkEndpoint, isPublicIp, type PublicUrlService } from './publicurl.js'
 import { UserService, type UserRow } from '../modules/users/service.js';
 import { XrayAdapter } from '../adapters/xray/service.js';
 import { MtprotoAdapter } from '../adapters/mtproto/service.js';
+import { SudokuService } from './sudoku.js';
 import { mtprotoProbe } from '../adapters/mtproto/client.js';
 import { newSecret } from '../adapters/mtproto/obfs.js';
 import { STATUS_TEXT, type AdapterUser, type ConfigEntry, type Endpoint, type StatusLabel } from '../adapters/types.js';
@@ -21,6 +23,7 @@ import { SysResources } from './sysres.js';
 import { GeoService, emojiFlag, type GeoCountry } from './geo.js';
 import { IpInfoService } from './ipinfo.js';
 import { ConnectionService } from './connections.js';
+import { OperatorService } from './operators.js';
 import { availability } from '../profiles/registry.js';
 import { profileFor } from '../adapters/xray/service.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
@@ -115,6 +118,7 @@ export class PanelCore {
   readonly users: UserService;
   readonly xray: XrayAdapter;
   readonly mtproto: MtprotoAdapter;
+  readonly sudoku: SudokuService;
   capabilities: HostCapabilities | null = null;
   gateway: Gateway | null = null;
   /** Port the gateway listens on (set after listen). */
@@ -126,6 +130,7 @@ export class PanelCore {
   private syncAgain = false;
   readonly instanceId: string;
   private cpuPrev = { t: Date.now(), u: process.cpuUsage() };
+  private eventLoopHistogram = monitorEventLoopDelay({ resolution: 20 });
   readonly geo: GeoService;
   /** ISP / ASN / country of connection source IPs (cached, never blocking). */
   readonly ipInfo: IpInfoService;
@@ -133,6 +138,8 @@ export class PanelCore {
   readonly conns: ConnectionService;
   /** Container-aware CPU / memory / disk (cgroup limits, not the host's). ARSHIA_SYS_ROOT: test fixture root. */
   readonly sys = new SysResources(process.env.ARSHIA_SYS_ROOT || '/');
+
+  private readonly operators: OperatorService;
 
   constructor(
     private readonly db: DB,
@@ -145,6 +152,7 @@ export class PanelCore {
     private readonly o: { dataDir: string; basePath: string }
   ) {
     this.users = new UserService(db, box);
+    this.operators = new OperatorService(db, { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) });
     this.instanceId = settings.getState('instanceId') || randomToken(12);
     settings.setState('instanceId', this.instanceId);
     this.seed();
@@ -177,7 +185,7 @@ export class PanelCore {
       log,
       testResult: () => this.testResults('mtproto')['mtproto'] ?? null,
       serverLabel: (ep) => this.serverLabel(ep),
-      adTag: () => settings.mtproto.adTag ?? '',
+      adTag: () => (settings.mtproto.adTagEnabled ? settings.mtproto.adTag ?? '' : ''),
       meDir: path.join(o.dataDir, 'mtproto'),
       publicIp: () => {
         try {
@@ -188,6 +196,7 @@ export class PanelCore {
         }
       }
     });
+    this.sudoku = new SudokuService(o.dataDir, settings, box, logs);
     this.conns = new ConnectionService({
       db,
       gateway: () => this.gateway,
@@ -236,7 +245,7 @@ export class PanelCore {
       this.settings.setState('parkedInbounds', '');
     }
     if (!this.settings.getState('reality')) this.settings.setState('reality', this.box.encrypt(JSON.stringify(newRealityKeys())));
-    for (const p of ['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto']) this.db.prepare('INSERT OR IGNORE INTO protocols(name) VALUES (?)').run(p);
+    for (const p of ['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto', 'sudoku']) this.db.prepare('INSERT OR IGNORE INTO protocols(name) VALUES (?)').run(p);
     const kinds = new Set((this.db.prepare('SELECT kind FROM servers').all() as Array<{ kind: string }>).map((r) => r.kind));
     if (!kinds.has('auto')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('Direct', 'auto', '', 0, 0, 1, ?, 'Public address of this panel (IP:port or domain)')").run(now);
     if (!kinds.has('https')) this.db.prepare("INSERT INTO servers(name, kind, address, port, tls, enabled, created_at, note) VALUES ('HTTPS', 'https', '', 443, 1, 1, ?, 'HTTPS name in front of the panel port (PUBLIC_DOMAIN / Settings → Network); WS and HTTPUpgrade configs (XHTTP too when enabled)')").run(now);
@@ -477,6 +486,10 @@ export class PanelCore {
         .then(() => this.runAllTests('system').catch(() => undefined))
         .catch((e) => this.logs.event('error', 'protocol', `xray start failed: ${(e as Error).message}`));
     }
+    if (this.protocolEnabled('sudoku')) {
+      void this.sudoku.start().catch((e) => this.logs.event('error', 'protocol', `sudoku start failed: ${(e as Error).message}`));
+    }
+    try { this.eventLoopHistogram.enable(); } catch { /* already enabled */ }
     const every = (ms: number, fn: () => Promise<unknown> | unknown) => {
       const t = setInterval(() => {
         Promise.resolve()
@@ -502,6 +515,7 @@ export class PanelCore {
     await this.collectTraffic().catch(() => undefined);
     await this.xray.stop();
     await this.mtproto.stop();
+    await this.sudoku.stop();
   }
 
   async syncAdapters(): Promise<void> {
@@ -565,6 +579,8 @@ export class PanelCore {
     this.online = online;
     this.onlineAt = Date.now();
     // time-based transitions (expiry) + alerts
+    // an expired user's reserved credit returns to its operator exactly once (idempotent: quota_released)
+    if (this.operators.releaseExpired()) this.activity.log('system', 'scheduler', 'operators.quota_released', null);
     const tr = this.users.statusTransitions();
     if (tr.some((t) => t.from !== undefined)) void this.syncAdapters();
     for (const t of tr) {
@@ -572,14 +588,29 @@ export class PanelCore {
       if (t.to === 'limited') this.notes.add('warn', 'user.limited', `User ${t.user.username} reached the traffic limit`, '', `limited:${t.user.id}:${t.user.lastResetAt}`);
     }
     const now = Date.now();
-    for (const u of this.users.all()) {
-      if (u.effectiveStatus !== 'active') continue;
-      if (u.expireAt && u.expireAt - now < 86_400_000) this.notes.add('info', 'user.expiring', `User ${u.username} expires within 24 hours`, '', `expiring:${u.id}:${u.expireAt}`, 7 * 86_400_000);
-      if (u.quotaBytes > 0 && u.used / u.quotaBytes >= 0.9) this.notes.add('info', 'user.quota90', `User ${u.username} used 90% of the traffic limit`, '', `q90:${u.id}:${u.lastResetAt}`, 30 * 86_400_000);
+    // Only the candidate rows (active users near expiry or near 90% of their quota) leave the database.
+    // This used to map every user row into an object on every 30-second tick for the whole table.
+    const soon = this.db
+      .prepare(
+        `SELECT id, username, expire_at, quota_bytes, used_up + used_down AS used, last_reset_at
+           FROM users
+          WHERE status != 'suspended'
+            AND NOT (expire_at IS NOT NULL AND expire_at > 0 AND expire_at <= ?)
+            AND NOT (quota_bytes > 0 AND used_up + used_down >= quota_bytes)
+            AND NOT (start_on_first_use = 1 AND activated_at IS NULL)
+            AND ((expire_at IS NOT NULL AND expire_at > 0 AND expire_at - ? < 86400000)
+                 OR (quota_bytes > 0 AND (used_up + used_down) * 10 >= quota_bytes * 9))`
+      )
+      .all(now, now) as Array<{ id: number; username: string; expire_at: number | null; quota_bytes: number; used: number; last_reset_at: number | null }>;
+    for (const u of soon) {
+      if (u.expire_at && u.expire_at - now < 86_400_000) this.notes.add('info', 'user.expiring', `User ${u.username} expires within 24 hours`, '', `expiring:${u.id}:${u.expire_at}`, 7 * 86_400_000);
+      if (u.quota_bytes > 0 && u.used / u.quota_bytes >= 0.9) this.notes.add('info', 'user.quota90', `User ${u.username} used 90% of the traffic limit`, '', `q90:${u.id}:${u.last_reset_at}`, 30 * 86_400_000);
     }
   }
 
   private lastXrayState = '';
+  public lastEventLoopLagMs = 0;
+  private lastMtprotoState = '';
   lastCpuPct: number | null = null;
   async healthTick() {
     const now = Date.now();
@@ -589,6 +620,10 @@ export class PanelCore {
     const procPct = dt > 0 ? ((cu.user - this.cpuPrev.u.user + cu.system - this.cpuPrev.u.system) / dt / this.sys.cpu().effective) * 100 : 0;
     this.cpuPrev = { t: now, u: cu };
     const cpu = this.sys.sampleCpuPct(now) ?? Math.min(100, procPct);
+    this.eventLoopHistogram.disable();
+    this.lastEventLoopLagMs = Math.round((this.eventLoopHistogram.mean || 0) / 1e6);
+    this.eventLoopHistogram.reset();
+    this.eventLoopHistogram.enable();
     const mem = this.sys.memory();
     this.lastCpuPct = cpu;
     this.db
@@ -597,6 +632,19 @@ export class PanelCore {
     this.db.prepare('DELETE FROM system_health WHERE ts < ?').run(now - 7 * 86_400_000);
     if (this.protocolEnabled('xray') && this.lastXrayState === 'running' && this.xray.state !== 'running') this.notes.add('error', 'service.down', 'Xray service is not running', this.xray.lastError || '', `xraydown:${Math.floor(now / 3600_000)}`);
     this.lastXrayState = this.xray.state;
+    // MTProto down notification (owner-only, deduped per hour)
+    const mtprotoRunning = this.mtproto.health().running;
+    if (this.settings.mtproto.enabled && this.lastMtprotoState === 'running' && !mtprotoRunning) this.notes.add('error', 'service.down', 'Telegram proxy (MTProto) is not running', this.mtproto.lastError || '', `mtprotodown:${Math.floor(now / 3600_000)}`);
+    this.lastMtprotoState = mtprotoRunning ? 'running' : 'stopped';
+    // resource alerts (owner-only, deduped per hour)
+    const memPct = mem.total > 0 ? (mem.used / mem.total) * 100 : 0;
+    if (memPct >= 90) this.notes.add('warn', 'resource.memory', `High memory usage: ${memPct.toFixed(1)}%`, '', `memhigh:${Math.floor(now / 3600_000)}`);
+    if (cpu >= 90) this.notes.add('warn', 'resource.cpu', `High CPU usage: ${cpu.toFixed(1)}%`, '', `cpuhigh:${Math.floor(now / 3600_000)}`);
+    const disk = this.sys.disk(this.o.dataDir);
+    if (disk && disk.total > 0) {
+      const diskPct = (disk.used / disk.total) * 100;
+      if (diskPct >= 95) this.notes.add('error', 'resource.disk', `Low disk space: ${diskPct.toFixed(1)}% used`, '', `disklow:${Math.floor(now / 3600_000)}`);
+    }
   }
 
   // ---------------------------------------------------------------- servers & endpoints
@@ -613,8 +661,7 @@ export class PanelCore {
   }
 
   getServer(id: number): ServerRow | null {
-    const r = this.db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
-    return r ? this.mapServer(r) : null;
+    return this.listServers().find((s) => s.id === id) ?? null;
   }
 
   /** Resolves a server row to the concrete endpoint clients use right now (null when it has no address). */
@@ -684,13 +731,29 @@ export class PanelCore {
   }
 
   /** Every config of a user across adapters, servers and custom configurations. */
-  configsFor(userId: number, opts: { protocol?: string; limit?: number } = {}): ConfigEntry[] {
+  async configsFor(userId: number, opts: { protocol?: string; limit?: number } = {}): Promise<ConfigEntry[]> {
     const u = this.users.adapterUser(userId);
     if (!u) return [];
     const row = this.users.get(userId);
     const out = this.buildEntries(u, userId);
     const sel = row ? selectionOf(row) : ALL_SELECTION;
     let list = out.filter((e) => matchesSelection(e, sel));
+    // Sudoku is an independent Go core: append a real per-user link when the user has it and can connect.
+    if (row?.allowedProtocols?.includes('sudoku') && u.allowedProtocols.includes('sudoku') && this.protocolEnabled('sudoku') && this.sudoku.state === 'running' && u.canConnect && (opts.protocol === undefined || opts.protocol === 'sudoku')) {
+      try {
+        const su = await this.sudoku.syncUser({ username: row.username, quotaBytes: row.quotaBytes, expireAt: row.expireAt, allowed: true, canConnect: u.canConnect });
+        if (su && !su.blocked && !(su.expiresAt && su.expiresAt < Date.now())) {
+          const host = this.httpsName()?.name || this.directName() || '';
+          const port = this.sudoku.port();
+          const ph = host ? `${host}:${port}` : '';
+          const link = this.sudoku.exportUserLink(su.id, ph);
+          const ep: Endpoint = { serverId: null, name: 'sudoku', address: host || '127.0.0.1', port, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: '' };
+          list.push({ protocol: 'sudoku', transport: 'raw', variant: 'Sudoku', inboundTag: 'sudoku', remark: `Sudoku · ${row.username}`, link, endpoint: ep, params: {} });
+        }
+      } catch (e) {
+        this.logs?.event?.('error', 'sudoku', `subscription link failed: ${(e as Error).message}`);
+      }
+    }
     if (opts.protocol) list = list.filter((e) => e.protocol === opts.protocol);
     if (this.settings.network.smartOrder) list = this.smartSort(list);
     if (opts.limit && opts.limit > 0) list = list.slice(0, opts.limit);
@@ -739,22 +802,25 @@ export class PanelCore {
   /** Unfiltered configs of an adapter user (servers × inbounds × client variants + custom configurations of `userId`). */
   buildEntries(u: AdapterUser, userId?: number): ConfigEntry[] {
     const out: ConfigEntry[] = [];
-    // the HTTPS name first: it is what most clients in filtered networks can reach
+    // hoist the two capability flags and the server list: they do not change within one build
+    const xrayOn = this.protocolEnabled('xray');
+    const mtprotoOn = this.mtproto.health().running;
     const servers = this.listServers().filter((s) => s.enabled).sort((a, b) => (a.kind === 'https' ? 0 : 1) - (b.kind === 'https' ? 0 : 1) || a.id - b.id);
+    const autoServer = servers.find((s) => s.kind === 'auto') ?? null;
     for (const s of servers) {
       const ep = this.endpointFor(s);
       if (!ep) continue;
       const allowed = (p: string) => !s.protocols.length || s.protocols.includes(p);
       const scoped: AdapterUser = { ...u, allowedProtocols: u.allowedProtocols.filter(allowed) };
-      if (this.protocolEnabled('xray')) out.push(...this.xray.buildConfigs(scoped, [ep]));
-      if (this.mtproto.health().running) out.push(...this.mtproto.buildConfigs(scoped, [ep]));
+      if (xrayOn) out.push(...this.xray.buildConfigs(scoped, [ep]));
+      if (mtprotoOn) out.push(...this.mtproto.buildConfigs(scoped, [ep]));
     }
     // custom configurations (Configurations page)
     const inbounds = new Map(this.listInbounds().map((i) => [i.id, i]));
     for (const c of (userId != null ? (this.db.prepare('SELECT * FROM configurations WHERE user_id = ? AND enabled = 1 ORDER BY id').all(userId) as any[]) : [])) {
       const ib = inbounds.get(c.inbound_id);
       if (!ib || !ib.enabled || !u.allowedProtocols.includes(ib.protocol)) continue;
-      const srv = c.server_id ? this.getServer(c.server_id) : servers.find((s) => s.kind === 'auto') ?? null;
+      const srv = c.server_id ? this.getServer(c.server_id) : autoServer;
       const baseEp = srv ? this.endpointFor(srv) : null;
       const ov = jsonObject<Record<string, any>>(c.overrides, {});
       if (!baseEp && !ov.address) continue;
@@ -856,7 +922,7 @@ export class PanelCore {
     const httpOn = schemes.find((s) => s.value === 'http')!.available;
     const httpsOn = schemes.find((s) => s.value === 'https')!.available;
     return {
-      protocols: by(SELECTABLE_PROTOCOLS, (e) => e.protocol),
+      protocols: [...by(SELECTABLE_PROTOCOLS, (e) => e.protocol), ...(this.protocolEnabled('sudoku') && this.sudoku.state === 'running' ? [{ value: 'sudoku', label: 'sudoku', configs: this.sudoku.userCount(), available: true }] : [])],
       schemes: schemes as any,
       schemeMode: (httpOn && httpsOn ? 'both' : httpsOn ? 'https-only' : 'direct-only') as 'direct-only' | 'https-only' | 'both',
       securities: by(SECURITY_VALUES, (e) => entryProfile(e).security) as any,
@@ -1290,6 +1356,8 @@ export class PanelCore {
     }
     const ml = this.mtproto.status();
     rows.push({ name: 'mtproto', label: ml, text: STATUS_TEXT[ml], enabled: this.protocolEnabled('mtproto'), detail: 'obfuscated2 "dd" secrets on the panel port (no Fake-TLS / ad tag)' });
+    const sl = this.sudoku.state === 'running' ? 'fully_operational' : this.sudoku.state === 'error' ? 'service_offline' : 'service_offline';
+    rows.push({ name: 'sudoku', label: sl as any, text: STATUS_TEXT[sl as keyof typeof STATUS_TEXT], enabled: this.protocolEnabled('sudoku'), detail: `independent Go core on port ${this.sudoku.port()} (external controller ${this.sudoku.controllerPort()})` });
     return rows;
   }
 

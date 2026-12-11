@@ -1,0 +1,26 @@
+{
+  "driver": "sqljs",
+  "users": 10000,
+  "conc": 20,
+  "iters": 2,
+  "requests": 40,
+  "ok": 40,
+  "fail": 0,
+  "durationMs": 1733,
+  "rps": "23.1",
+  "latency": {
+    "median": 896.7544319999997,
+    "p90": 924.5195700000004,
+    "p99": 928.376381,
+    "max": 928.376381
+  },
+  "memory": {
+    "maxRssMB": "375.7",
+    "maxHeapMB": "79.0"
+  },
+  "eventLoop": {
+    "meanLagMs": "144.45",
+    "maxLagMs": "859.83"
+  },
+  "metricsSamples": 3
+}

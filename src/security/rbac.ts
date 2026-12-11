@@ -12,7 +12,9 @@ const READ: Permission[] = ['dashboard.read', 'users.read', 'analytics.read', 'l
 export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   owner: [...PERMISSIONS],
   admin: PERMISSIONS.filter((p) => p !== 'admins.manage'),
-  operator: [...READ, 'users.write', 'users.bulk', 'subscriptions.manage', 'configs.write'],
+  // an operator may only use its own dashboard, create its own users and manage those users; every other
+  // section stays closed (the mission's RBAC rule, enforced here and by ownership checks in the routes)
+  operator: ['users.read', 'users.write'],
   viewer: READ
 };
 

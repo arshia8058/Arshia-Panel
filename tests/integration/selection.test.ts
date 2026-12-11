@@ -152,6 +152,8 @@ describe('operator config quota (PART 4)', () => {
     expect(r.json.configLimit).toBe(3);
     expect(r.json.configUsed).toBe(0);
     opId = r.json.id;
+    // v1.12.0: an operator also needs byte credit; an operator user must have a real quota
+    expect((await call('PUT', `/api/admin/operators/${opId}`, { quotaGb: 10 })).status).toBe(200);
     opCookie = await login(t.app, 'op1', 'Operator-Pass-1');
   });
 
@@ -160,8 +162,8 @@ describe('operator config quota (PART 4)', () => {
     const p = (await op('POST', '/api/admin/config-preview', { protocols: ['vless'], schemes: ['http'], securities: ['none', 'tls'], transports: ['ws'] })).json;
     expect(p.quota.fits).toBe(true);
     expect(p.count).toBe(2); // WS + WS-0RTT on the direct address
-    expect((await op('POST', '/api/admin/users', { username: 'opu1', allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] })).status).toBe(200);
-    expect((await op('POST', '/api/admin/users', { username: 'opu2', allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] })).status).toBe(409);
+    expect((await op('POST', '/api/admin/users', { username: 'opu1', quotaGb: 1, allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] })).status).toBe(200);
+    expect((await op('POST', '/api/admin/users', { username: 'opu2', quotaGb: 1, allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] })).status).toBe(409);
     // usage is visible to the owner and to the operator's own quota view
     const list = (await call('GET', '/api/admin/admins')).json.items;
     expect(list.find((a: any) => a.id === opId).configUsed).toBe(2);
@@ -171,7 +173,7 @@ describe('operator config quota (PART 4)', () => {
     // deleting the user frees its 2 configs
     const uid = (await op('GET', '/api/admin/users?search=opu1')).json.items[0].id;
     expect((await op('DELETE', `/api/admin/users/${uid}`)).status).toBe(200);
-    expect((await op('POST', '/api/admin/users', { username: 'opu2', allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] })).status).toBe(200);
+    expect((await op('POST', '/api/admin/users', { username: 'opu2', quotaGb: 1, allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] })).status).toBe(200);
   });
 
   it('a selection change that would exceed the cap is refused and leaves usage untouched', async () => {
@@ -205,8 +207,9 @@ describe('operator config quota (PART 4)', () => {
 
   it('two simultaneous creates cannot both pass the last slot', async () => {
     const r = await call('POST', '/api/admin/admins', { username: 'op3', password: 'Operator-Pass-3', role: 'operator', configLimit: 2 });
+    expect((await call('PUT', `/api/admin/operators/${r.json.id}`, { quotaGb: 10 })).status).toBe(200);
     const op = api(t.app, await login(t.app, 'op3', 'Operator-Pass-3'));
-    const body = { allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] };
+    const body = { quotaGb: 1, allowedProtocols: ['vless'], allowedSchemes: ['http'], allowedTransports: ['ws'] };
     const [a, b] = await Promise.all([op('POST', '/api/admin/users', { username: 'race1', ...body }), op('POST', '/api/admin/users', { username: 'race2', ...body })]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     expect((await call('GET', `/api/admin/admins`)).json.items.find((x: any) => x.id === r.json.id).configUsed).toBe(2);

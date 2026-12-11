@@ -6,18 +6,22 @@ import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Input, Loading, Mo
 import { L } from '../lib/i18n';
 import { ago, bytes, dateTime, fa } from '../lib/format';
 import { CopyButton, GB, QrButton, UserStatus } from '../lib/common';
+import { SubscriptionStatusCard } from '../components/SubscriptionStatusCard';
 import type { Can } from '../App';
 
 const PROTOS = ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'];
 const RESETS: Array<[string, string]> = [['none', L('بدون بازنشانی', 'Never')], ['daily', L('روزانه', 'Daily')], ['weekly', L('هفتگی', 'Weekly')], ['monthly', L('ماهانه', 'Monthly')]];
 
 export function UsersPage({ can }: { can: Can }) {
+  const isOwner = can('admins.manage');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
   const [sort, setSort] = useState('newest');
+  const [creator, setCreator] = useState('');
   const q = useDebounced(search, 300);
-  const { data, error, reload, loading } = useApi<any>(`/api/admin/users?page=${page}&pageSize=25&search=${encodeURIComponent(q)}&status=${status}&sort=${sort}`, { interval: 30_000 });
+  const ops = useApi<any>(isOwner ? '/api/admin/operators' : null);
+  const { data, error, reload, loading } = useApi<any>(`/api/admin/users?page=${page}&pageSize=25&search=${encodeURIComponent(q)}&status=${status}&sort=${sort}${creator ? `&createdBy=${creator}` : ''}`, { interval: 30_000 });
   const [edit, setEdit] = useState<any | null>(null);
   const [view, setView] = useState<number | null>(null);
   const [sel, setSel] = useState<Set<number>>(new Set());
@@ -40,8 +44,22 @@ export function UsersPage({ can }: { can: Can }) {
 
   return (
     <div className="space-y-4">
-      <PageHeader eyebrow={L('مدیریت', 'Manage')} title={L('کاربران', 'Users')} desc={L('حجم و زمان ۰ یعنی نامحدود. مصرف از شمارنده‌های واقعی Xray و MTProto خوانده می‌شود.', '0 quota / 0 days = unlimited. Usage comes from real Xray and MTProto counters.')} actions={write && <Button variant="primary" icon="plus" onClick={() => setEdit({})}>{L('ساخت کاربر', 'New user')}</Button>} />
+      <PageHeader
+        eyebrow={L(isOwner ? 'مدیریت' : 'اپراتور', isOwner ? 'Manage' : 'Operator')}
+        title={L(isOwner ? 'کاربران' : 'کاربران من', isOwner ? 'Users' : 'My users')}
+        desc={isOwner
+          ? L('حجم و زمان ۰ یعنی نامحدود. مصرف از شمارنده‌های واقعی Xray و MTProto خوانده می‌شود.', '0 quota / 0 days = unlimited. Usage comes from real Xray and MTProto counters.')
+          : L('فقط کاربران خودتان. حجم هر کاربر از اعتبار آزاد شما کم می‌شود.', 'Only your own users. Each user’s quota comes out of your free credit.')}
+        actions={write && <Button variant="primary" icon="plus" onClick={() => setEdit({})}>{L('ساخت کاربر', 'New user')}</Button>}
+      />
       <div className="flex flex-wrap gap-2">
+        {isOwner && (
+          <Select value={creator} onChange={(e) => { setCreator(e.target.value); setPage(1); }} className="w-48">
+            <option value="">{L('همهٔ سازنده‌ها', 'All creators')}</option>
+            <option value="owner">{L('مستقیم Owner', 'Owner (direct)')}</option>
+            {(ops.data?.items ?? []).map((o: any) => <option key={o.id} value={o.id}>{o.username}</option>)}
+          </Select>
+        )}
         <div className="min-w-[200px] flex-1"><SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={L('جستجوی نام یا یادداشت', 'Search name or note')} /></div>
         <Select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="w-40">
           {['all', 'active', 'on_hold', 'suspended', 'expired', 'limited'].map((s) => <option key={s} value={s}>{s === 'all' ? L('همه', 'All') : s}</option>)}
@@ -71,7 +89,7 @@ export function UsersPage({ can }: { can: Can }) {
         <EmptyState title={L('کاربری پیدا نشد', 'No users found')} desc={loading ? '' : L('اولین کاربر را بسازید.', 'Create your first user.')} />
       ) : (
         <Card bodyClass="p-0">
-          <div className="overflow-x-auto">
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-sm">
               <thead className="text-xs text-muted">
                 <tr className="border-b border-line">
@@ -80,6 +98,7 @@ export function UsersPage({ can }: { can: Can }) {
                   <th className="p-3 text-start">{L('وضعیت', 'Status')}</th>
                   <th className="p-3 text-start">{L('مصرف', 'Usage')}</th>
                   <th className="p-3 text-start">{L('انقضا', 'Expiry')}</th>
+                  {isOwner && <th className="hidden p-3 text-start lg:table-cell">{L('سازنده / اپراتور', 'Creator')}</th>}
                   <th className="hidden p-3 text-start md:table-cell">{L('آخرین فعالیت', 'Last activity')}</th>
                 </tr>
               </thead>
@@ -96,18 +115,84 @@ export function UsersPage({ can }: { can: Can }) {
                       <div className="ltr text-xs">{bytes(u.used)} / {u.quotaBytes ? bytes(u.quotaBytes) : '∞'}</div>
                       {u.quotaBytes > 0 && <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-panel2"><div className="h-full bg-accent" style={{ width: `${Math.min(100, (u.used / u.quotaBytes) * 100)}%` }} /></div>}
                     </td>
-                    <td className="p-3 text-xs">{u.expireAt ? (u.expireAt > Date.now() ? `${fa(Math.ceil((u.expireAt - Date.now()) / 86400000))} ${L('روز', 'd')}` : L('گذشته', 'past')) : u.startOnFirstUse && !u.activatedAt ? `${fa(u.durationDays)} ${L('روز از اولین اتصال', 'd from first use')}` : '∞'}</td>
+                    <td className="p-3 text-xs">{expiryLabel(u)}</td>
+                    {isOwner && <td className="hidden p-3 text-xs lg:table-cell"><span className={u.createdBy ? 'text-accent' : 'text-muted'}>{u.creatorName ?? 'Owner'}</span></td>}
                     <td className="hidden p-3 text-xs text-muted md:table-cell">{ago(u.lastActivityAt)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {/* Small screens: one card per user, same fields as the table (nothing is hidden). */}
+          <div className="divide-y divide-line md:hidden">
+            {data.items.map((u: any) => (
+              <UserCard
+                key={u.id}
+                u={u}
+                isOwner={isOwner}
+                selected={sel.has(u.id)}
+                onSelect={(on) => {
+                  const s = new Set(sel);
+                  on ? s.add(u.id) : s.delete(u.id);
+                  setSel(s);
+                }}
+                onOpen={() => setView(u.id)}
+              />
+            ))}
+          </div>
           <div className="border-t border-line p-3"><Pagination page={page} pageSize={25} total={data.total} onPage={setPage} /></div>
         </Card>
       )}
-      {edit && <UserForm user={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
+      {edit && <UserForm user={edit} can={can} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
       {view && <UserDetail id={view} can={can} onClose={() => setView(null)} onEdit={(u) => { setView(null); setEdit(u); }} onChanged={reload} />}
+    </div>
+  );
+}
+
+function expiryLabel(u: any) {
+  return u.expireAt
+    ? u.expireAt > Date.now()
+      ? `${fa(Math.ceil((u.expireAt - Date.now()) / 86400000))} ${L('روز', 'd')}`
+      : L('گذشته', 'past')
+    : u.startOnFirstUse && !u.activatedAt
+      ? `${fa(u.durationDays)} ${L('روز از اولین اتصال', 'd from first use')}`
+      : '∞';
+}
+
+function UserCard({ u, isOwner, selected, onSelect, onOpen }: { u: any; isOwner: boolean; selected: boolean; onSelect: (on: boolean) => void; onOpen: () => void }) {
+  const pct = u.quotaBytes ? Math.min(100, (u.used / u.quotaBytes) * 100) : 0;
+  return (
+    <div className="cursor-pointer p-3 hover:bg-panel2/60" onClick={onOpen}>
+      <div className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1" checked={selected} onClick={(e) => e.stopPropagation()} onChange={(e) => onSelect(e.target.checked)} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="ltr flex min-w-0 items-center gap-2 font-medium">
+              {u.online && <span className="h-2 w-2 shrink-0 rounded-full bg-accent shadow shadow-accent" title="online" />}
+              <span className="truncate">{u.username}</span>
+            </span>
+            <UserStatus s={u.effectiveStatus} />
+          </div>
+          <div className="ltr mt-0.5 truncate text-[11px] text-muted">{u.allowedProtocols.join(' · ')}{u.configCount > 0 ? ` · ${u.configCount} cfg` : ''}</div>
+          <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+            <span className="ltr">{bytes(u.used)} / {u.quotaBytes ? bytes(u.quotaBytes) : '∞'}</span>
+            <span className="text-muted">{expiryLabel(u)}</span>
+          </div>
+          {u.quotaBytes > 0 && (
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-panel2">
+              <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+          <div className="mt-1.5 flex flex-wrap justify-between gap-2 text-[11px] text-muted">
+            {isOwner && (
+              <span>
+                {L('سازنده', 'Creator')}: <span className={u.createdBy ? 'text-accent' : ''}>{u.creatorName ?? 'Owner'}</span>
+              </span>
+            )}
+            <span>{L('آخرین فعالیت', 'Last activity')}: {ago(u.lastActivityAt)}</span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -162,9 +247,13 @@ function SelectSection({ title, hint, options, selected, onChange, allLabel }: {
   );
 }
 
-function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; onSaved: () => void }) {
+function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClose: () => void; onSaved: () => void }) {
   const isNew = !user.id;
+  const owner = can('admins.manage');
   const cat = useApi<any>('/api/admin/config-catalog');
+  // the operator's free credit, from the server; the create route enforces the same number
+  const credit = useApi<any>(owner ? null : '/api/admin/my/summary', { interval: 0 });
+  const free = credit.data?.credit?.free ?? -1;
   const [f, setF] = useState(() => ({
     username: user.username ?? '',
     quotaGb: user.quotaBytes ? +(user.quotaBytes / GB).toFixed(2) : 0,
@@ -178,7 +267,9 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
     deviceLimit: user.deviceLimit ?? 0,
     connLimitEnabled: user.connLimitEnabled ?? false,
     note: user.note ?? '',
-    resetPeriod: user.resetPeriod ?? 'none'
+    resetPeriod: user.resetPeriod ?? 'none',
+    quotaMsgTitle: user.quotaMsgTitle ?? '',
+    quotaMsgBody: user.quotaMsgBody ?? ''
   }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -240,7 +331,12 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
 
   const sectionsEmpty = [f.allowedProtocols, f.allowedSchemes, f.allowedSecurities, f.allowedTransports].some((a) => !a.length);
   const quotaBad = preview?.quota && preview.quota.limit >= 0 && !preview.quota.fits;
-  const blocked = sectionsEmpty || !preview || pvBusy || preview.count === 0 || preview.duplicates > 0 || quotaBad;
+  // an operator can never allocate more than the free credit (increase over the current value)
+  const needBytes = Math.max(0, Math.round(f.quotaGb * GB) - (isNew || user.quotaReleased ? 0 : (user.quotaBytes ?? 0)));
+  // an expired user's reservation was already released, so an edit does not charge the credit again
+  const creditBad = !owner && !user.quotaReleased && !!credit.data && free >= 0 && needBytes > free;
+  const hasSudokuSel = f.allowedProtocols.includes('sudoku');
+  const blocked = sectionsEmpty || !preview || pvBusy || (preview.count === 0 && !hasSudokuSel) || preview.duplicates > 0 || quotaBad || creditBad;
 
   const save = async () => {
     if (blocked) return;
@@ -258,13 +354,18 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
         connLimitEnabled: f.connLimitEnabled,
         note: f.note,
         resetPeriod: f.resetPeriod,
+        quotaMsgTitle: f.quotaMsgTitle,
+        quotaMsgBody: f.quotaMsgBody,
+        // one message for both reasons: the old per-reason expiry text is cleared
+        expiryMsgTitle: '',
+        expiryMsgBody: '',
         startOnFirstUse: f.startOnFirstUse,
         days: f.days || 0
       };
       if (!isNew) body.expireAt = f.expireAt ? new Date(f.expireAt + 'T23:59:59').getTime() : null;
-      if (isNew) await post('/api/admin/users', body);
-      else await put(`/api/admin/users/${user.id}`, body);
-      toast(L(`ذخیره شد — ${fa(preview.count)} کانفیگ`, `Saved — ${preview.count} configs`));
+      const saved = isNew ? await post<any>('/api/admin/users', body) : await put<any>(`/api/admin/users/${user.id}`, body);
+      const cc = Number(saved?.configCount ?? preview.count ?? 0);
+      toast(L(`ذخیره شد — ${fa(cc)} کانفیگ`, `Saved — ${cc} configs`));
       onSaved();
     } catch (e) {
       setErr((e as Error).message);
@@ -282,7 +383,13 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
         {/* 1. user information */}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={L('نام کاربر', 'Username')}><Input className="ltr" value={f.username} onChange={(e) => set('username', e.target.value)} /></Field>
-          <Field label={L('حجم (GiB، ۰ = نامحدود)', 'Quota (GiB, 0 = unlimited)')}><NumberInput value={f.quotaGb} onChange={(v) => set('quotaGb', v ?? 0)} min={0} step={0.5} /></Field>
+          <Field
+            label={L('حجم (GiB، ۰ = نامحدود)', 'Quota (GiB, 0 = unlimited)')}
+            hint={!owner && free >= 0 ? L(`اعتبار آزاد شما: ${bytes(free)}`, `Your free credit: ${bytes(free)}`) : undefined}
+          >
+            <NumberInput value={f.quotaGb} onChange={(v) => set('quotaGb', v ?? 0)} min={0} step={0.5} />
+          </Field>
+          {creditBad && <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-xs text-bad sm:col-span-2">{L(`حجم درخواستی از اعتبار آزاد شما (${bytes(free)}) بیشتر است.`, `The requested quota is above your free credit (${bytes(free)}).`)}</div>}
           {isNew || f.startOnFirstUse ? (
             <Field label={L('مدت (روز، ۰ = نامحدود)', 'Duration (days, 0 = unlimited)')}><NumberInput value={f.days} onChange={(v) => set('days', v ?? 0)} min={0} /></Field>
           ) : (
@@ -308,7 +415,15 @@ function UserForm({ user, onClose, onSaved }: { user: any; onClose: () => void; 
               )}
             </div>
           </div>
-          <Field label={L('یادداشت', 'Note')} className="sm:col-span-2"><Textarea rows={2} value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+          <Field label={L('یادداشت اختصاصی این کاربر', 'Private note for this user')} className="sm:col-span-2"><Textarea rows={2} value={f.note} onChange={(e) => set('note', e.target.value)} /></Field>
+          <details className="rounded-xl border border-line bg-panel2/30 p-3 sm:col-span-2">
+            <summary className="cursor-pointer text-sm font-medium">{L('پیام پایان اشتراک', 'End-of-subscription message')}</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label={L('عنوان (اختیاری)', 'Title (optional)')} hint={L('خالی = عنوان پیش‌فرض پنل', 'Empty = the panel default')}><Input value={f.quotaMsgTitle} onChange={(e) => set('quotaMsgTitle', e.target.value)} /></Field>
+              <Field label={L('متن پیام', 'Message body')} hint={L('خالی = متن پیش‌فرض پنل', 'Empty = the panel default')}><Textarea rows={2} value={f.quotaMsgBody} onChange={(e) => set('quotaMsgBody', e.target.value)} /></Field>
+            </div>
+            <div className="mt-2 text-[11px] text-muted">{L('این پیام هم برای اتمام حجم و هم برای اتمام تاریخ نمایش داده می‌شود.', 'This message shows for both a used-up quota and a reached expiry date.')}</div>
+          </details>
         </div>
 
         {/* 2–5. independent selection sections */}
@@ -413,6 +528,12 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
       <div className="mt-4">
         {tab === 'overview' && (
           <div className="space-y-4">
+            <SubscriptionStatusCard data={{ username: u.username, effectiveStatus: u.effectiveStatus, used: u.used, usedUp: u.usedUp, usedDown: u.usedDown, quotaBytes: u.quotaBytes, expireAt: u.expireAt, remainingBytes: u.quotaBytes > 0 ? Math.max(0, u.quotaBytes - u.used) : null, remainingDays: u.expireAt ? Math.max(0, Math.ceil((u.expireAt - Date.now()) / 86400000)) : (u.startOnFirstUse && !u.activatedAt ? u.durationDays : null), unlimitedVolume: u.quotaBytes <= 0, unlimitedTime: !u.expireAt, expired: u.effectiveStatus === 'expired' || u.effectiveStatus === 'limited', configs: (cfgs.data?.items ?? []).map((c: any) => ({ protocol: c.protocol, transport: c.transport, security: c.security, variant: c.variant })) }} onAction={async (a) => {
+              if (a === 'copy') { const url = u.subscription?.urls?.[0]?.url; if (url) { await (await import('../lib/format')).copyText(url); } }
+              else if (a === 'renew') { const d = Number(prompt(L('چند روز تمدید؟', 'Renew by how many days?'), '30')); if (d > 0) action('renew', { days: d }); }
+              else if (a === 'reset-traffic') action('reset-traffic', {}, false, L('مصرف این کاربر صفر شود؟', 'Reset this user’s usage?'));
+              else if (a === 'regenerate-token') action('regenerate-token', {}, true, L('لینک فعلی اشتراک باطل می‌شود.', 'The current subscription link will stop working.'));
+            }} />
             <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
               <Info k={L('مصرف', 'Used')} v={`${bytes(u.used)} / ${u.quotaBytes ? bytes(u.quotaBytes) : '∞'}`} />
               <Info k={L('ارسال / دریافت', 'Up / Down')} v={`${bytes(u.usedUp)} / ${bytes(u.usedDown)}`} />
@@ -421,6 +542,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
               <Info k={L('ساخته شده', 'Created')} v={dateTime(u.createdAt)} />
               <Info k={L('آخرین فعالیت', 'Last activity')} v={ago(u.lastActivityAt)} />
               <Info k={L('بازنشانی حجم', 'Quota reset')} v={u.resetPeriod} />
+              <Info k={L('سازنده', 'Creator')} v={u.creatorName ?? 'Owner'} />
               <Info k={L('حداکثر اتصال هم‌زمان', 'Max simultaneous connections')} v={u.connections?.enabled ? u.connections.limit : '∞'} />
               <Info k={L('اتصال‌های فعال', 'Active connections')} v={u.connections?.active ?? 0} />
               <Info k={L('وضعیت محدودیت', 'Limit status')} v={u.connections?.status === 'over' ? L('بیش از سقف', 'over') : u.connections?.status === 'at_limit' ? L('پر', 'full') : u.connections?.enabled ? L('آزاد', 'free') : L('خاموش', 'off')} />

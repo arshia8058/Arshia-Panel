@@ -14,6 +14,7 @@ const ConfigurationsPage = lazy(() => import('./pages/Configurations').then((m) 
 const SubscriptionsPage = lazy(() => import('./pages/Subscriptions').then((m) => ({ default: m.SubscriptionsPage })));
 const ProtocolsPage = lazy(() => import('./pages/Protocols').then((m) => ({ default: m.ProtocolsPage })));
 const MtprotoPage = lazy(() => import('./pages/Mtproto').then((m) => ({ default: m.MtprotoPage })));
+const SudokuPage = lazy(() => import('./pages/Sudoku').then((m) => ({ default: m.SudokuPage })));
 const ServersPage = lazy(() => import('./pages/Servers').then((m) => ({ default: m.ServersPage })));
 const AnalyticsPage = lazy(() => import('./pages/Analytics').then((m) => ({ default: m.AnalyticsPage })));
 const LogsPage = lazy(() => import('./pages/Logs').then((m) => ({ default: m.LogsPage })));
@@ -22,6 +23,13 @@ const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ defaul
 const PerformancePage = lazy(() => import('./pages/Performance').then((m) => ({ default: m.PerformancePage })));
 const MonitoringPage = lazy(() => import('./pages/Monitoring').then((m) => ({ default: m.MonitoringPage })));
 const HealthPage = lazy(() => import('./pages/Health').then((m) => ({ default: m.HealthPage })));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
+const BackupPage = lazy(() => import('./pages/Backup').then((m) => ({ default: m.BackupPage })));
+const UpdatePage = lazy(() => import('./pages/Update').then((m) => ({ default: m.UpdatePage })));
+const OperatorsPage = lazy(() => import('./pages/Operators').then((m) => ({ default: m.OperatorsPage })));
+const AnnouncementsPage = lazy(() => import('./pages/Announcements').then((m) => ({ default: m.AnnouncementsPage })));
+const OperatorDashboard = lazy(() => import('./pages/OperatorDashboard').then((m) => ({ default: m.OperatorDashboard })));
+const MyHistoryPage = lazy(() => import('./pages/MyHistory').then((m) => ({ default: m.MyHistoryPage })));
 
 export interface AuthStatus {
   setupRequired: boolean;
@@ -94,7 +102,7 @@ export function App() {
             }}
           >
             <Suspense fallback={<Loading />}>
-              <Page route={route} navigate={navigate} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
+              <Page route={route} navigate={navigate} role={status.role ?? ''} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
             </Suspense>
           </Layout>
         )}
@@ -105,8 +113,16 @@ export function App() {
 
 export type Can = (perm: string) => boolean;
 
-function Page({ route, navigate, can, onChanged }: { route: string; navigate: (r: string) => void; can: Can; onChanged: () => void }) {
+function Page({ route, navigate, role, can, onChanged }: { route: string; navigate: (r: string) => void; role: string; can: Can; onChanged: () => void }) {
+  // an operator only has its own dashboard, its users and its own history; any other hash falls back
+  if (role === 'operator' && !['dashboard', 'users', 'my-history'].includes(route)) return <OperatorDashboard navigate={navigate} />;
   switch (route) {
+    case 'operators':
+      return <OperatorsPage />;
+    case 'announcements':
+      return <AnnouncementsPage />;
+    case 'my-history':
+      return <MyHistoryPage />;
     case 'users':
       return <UsersPage can={can} />;
     case 'connections':
@@ -119,6 +135,8 @@ function Page({ route, navigate, can, onChanged }: { route: string; navigate: (r
       return <ProtocolsPage can={can} />;
     case 'mtproto':
       return <MtprotoPage can={can} />;
+    case 'sudoku':
+      return <SudokuPage can={can} />;
     case 'servers':
       return <ServersPage can={can} />;
     case 'analytics':
@@ -135,7 +153,13 @@ function Page({ route, navigate, can, onChanged }: { route: string; navigate: (r
       return <PerformancePage can={can} />;
     case 'monitoring':
       return <MonitoringPage />;
+    case 'notifications':
+      return <NotificationsPage />;
+    case 'backup':
+      return <BackupPage can={can} />;
+    case 'update':
+      return <UpdatePage can={can} />;
     default:
-      return <DashboardPage navigate={navigate} />;
+      return role === 'operator' ? <OperatorDashboard navigate={navigate} /> : <DashboardPage navigate={navigate} />;
   }
 }

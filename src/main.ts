@@ -118,8 +118,23 @@ async function main() {
     })
   );
 
+  // Warm the port snapshot in the background: the first admin visit must not wait for the self-dial budget.
+  try {
+    const portsHost = core.directName() || (() => {
+      try {
+        return new URL(ctx.publicUrl.value?.origin ?? '').hostname || null;
+      } catch {
+        return null;
+      }
+    })();
+    void ctx.ports.report(portsHost).catch(() => undefined);
+  } catch {
+    /* the ports page can still build its own snapshot */
+  }
+
   // 3) protocol services (Xray download/start, MTProto, bot) — after the port is open
   await core.start();
+  ctx.backupSchedule.start();
   await ctx.bot.restart();
   const upd = ctx.updates.onBoot();
   if (upd) console.log(`[update] ${upd.message}`);

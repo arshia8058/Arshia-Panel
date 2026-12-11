@@ -136,7 +136,9 @@ export class IpInfoService {
   }
 
   private async doLookup(ip: string): Promise<IpInfo> {
-    let res: IpInfo = unknown(ip);
+    // A failed lookup is cached with a timestamp too: otherwise it looks stale forever and every poll (8 s) would
+    // query the providers again for the same unresolvable IP.
+    let res: IpInfo = { ...unknown(ip), at: Date.now() };
     for (const [name, fn] of this.providers) {
       try {
         const a = await fn(ip);

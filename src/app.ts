@@ -10,6 +10,7 @@ import type { AppContext } from './context.js';
 import { registerAuthRoutes } from './admin/auth.js';
 import { registerAdminRoutes } from './admin/routes.js';
 import { registerUpdateRoutes } from './admin/update.js';
+import { registerOperatorRoutes } from './admin/operators.js';
 import { HttpError, setCsrfKnownHosts } from './admin/common.js';
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.js';
 
@@ -95,6 +96,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
 
   app.setErrorHandler((err: any, req, reply) => {
     const isGateway = false;
+    // an operator credit rejection is a conflict with real data, never a server fault (QuotaError carries 409)
     let status = err instanceof HttpError ? err.status : typeof err.statusCode === 'number' ? err.statusCode : 500;
     if (status < 400) status = 500;
     let message = err instanceof HttpError ? err.message : status >= 500 ? 'خطای داخلی سرور' : err.message;
@@ -150,8 +152,19 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     return hosts;
   });
   registerAdminRoutes(app, ctx);
+  registerOperatorRoutes(app, ctx);
   registerUpdateRoutes(app, ctx);
   registerSubscriptionRoutes(app, ctx);
+
+  // Per-operator Telegram bot webhooks (public, validated by secret path + secret token header).
+  app.post('/api/telegram/operator-webhook/:secret', async (req, reply) => {
+    const secret = String((req.params as any).secret || '');
+    if (!/^[A-Za-z0-9_-]{20,80}$/.test(secret)) return reply.code(404).send({ error: 'not found' });
+    const header = req.headers['x-telegram-bot-api-secret-token'] ? String(req.headers['x-telegram-bot-api-secret-token']) : undefined;
+    const ok = await ctx.operatorBots.handleWebhook(secret, header, req.body);
+    if (!ok) return reply.code(403).send({ error: 'forbidden' });
+    return { ok: true };
+  });
 
   // health endpoint (also used by the server reachability checks: `instance` proves the answer came from this panel)
   const health = async () => ({ ok: true, instance: ctx.core.instanceId, version: ctx.config.version, xray: ctx.core.xray.state, uptimeSec: Math.round(process.uptime()) });

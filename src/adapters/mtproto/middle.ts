@@ -284,6 +284,7 @@ export interface MeSession {
 export function meConnect(addr: MeAddr, secret: Buffer, timeoutMs: number, ourIp: string | null): Promise<MeSession> {
   return new Promise((resolve, reject) => {
     const sock = net.connect({ host: addr.host, port: addr.port });
+    try { (sock as any).setKeepAlive(true, 60_000, 30_000, 3); } catch { try { (sock as any).setKeepAlive(true, 60_000); } catch { /* best-effort */ } }
     const writer = new RpcWriter();
     const reader = new RpcReader();
     let state: 'nonce' | 'hs' = 'nonce';
@@ -300,6 +301,7 @@ export function meConnect(addr: MeAddr, secret: Buffer, timeoutMs: number, ourIp
     sock.once('error', fail);
     sock.on('connect', () => {
       sock.setNoDelay(true);
+      try { (sock as any).setKeepAlive(true, 60_000, 30_000, 3); } catch { try { (sock as any).setKeepAlive(true, 60_000); } catch { /* best-effort */ } }
       const p = Buffer.alloc(32);
       p.writeUInt32LE(RPC_NONCE, 0);
       secret.copy(p, 4, 0, 4);

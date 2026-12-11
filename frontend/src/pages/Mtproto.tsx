@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApi } from '../lib/hooks';
 import { get, post, put } from '../lib/api';
-import { Badge, Button, Card, EmptyState, Input, Loading, PageHeader, Textarea, Toggle, useToast } from '../components/ui';
+import { Badge, Button, Card, EmptyState, Input, Loading, PageHeader, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, fa, ms } from '../lib/format';
 import { CopyButton, QrButton, StatusLabel, UserStatus } from '../lib/common';
@@ -11,12 +11,72 @@ export function MtprotoPage({ can }: { can: Can }) {
   const { data: d, reload } = useApi<any>('/api/admin/mtproto', { interval: 15_000 });
   const [dcs, setDcs] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [adTag, setAdTag] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [adTag, setAdTag] = useState('');
+  const [channel, setChannel] = useState('');
+  const [savingTag, setSavingTag] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
   if (!d) return <Loading />;
   const me = d.middleProxy;
-  const tagVal = adTag ?? d.settings.adTag ?? '';
-  const tagOk = /^([0-9a-fA-F]{32})?$/.test(tagVal.trim());
+  const storedTag: string = d.settings.adTag ?? '';
+  const hasTag = /^[0-9a-f]{32}$/i.test(storedTag.trim());
+  const tagOn = d.settings.adTagEnabled !== false;
+  const active = hasTag && tagOn;
+  const tagVal = adTag;
+  const tagOk = /^[0-9a-fA-F]{32}$/.test(tagVal.trim());
+  const openEditor = () => {
+    setAdTag(storedTag);
+    setChannel(d.settings.adTagChannel ?? '');
+    setEditing(true);
+  };
+  const closeEditor = () => {
+    setEditing(false);
+    setAdTag('');
+    setChannel('');
+  };
+  const saveTag = async () => {
+    setSavingTag(true);
+    try {
+      await put('/api/admin/mtproto/settings', { adTag: tagVal.trim().toLowerCase(), adTagChannel: channel.trim() });
+      closeEditor();
+      reload();
+      toast(L('کانال اسپانسر ذخیره شد', 'Sponsored channel saved'));
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setSavingTag(false);
+    }
+  };
+  const setTagOn = async (v: boolean) => {
+    setSwitching(true);
+    try {
+      await put('/api/admin/mtproto/settings', { adTagEnabled: v });
+      reload();
+      toast(v ? L('کانال اسپانسر فعال شد', 'Sponsored channel enabled') : L('کانال اسپانسر غیرفعال شد', 'Sponsored channel disabled'));
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setSwitching(false);
+    }
+  };
+  const deleteTag = async () => {
+    const ok = await confirm({
+      title: L('حذف کانال اسپانسر', 'Delete sponsored channel'),
+      message: L('تگ ذخیره‌شده و نام کانال پاک می‌شوند و اتصال‌ها دوباره مستقیم به دیتاسنتر تلگرام می‌روند. این کار قابل بازگشت نیست؛ تگ را باید دوباره از ‎@MTProxybot بگیرید.', 'The stored tag and channel name are removed and connections go direct to Telegram DCs again. This cannot be undone; you must get the tag from @MTProxybot again.'),
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      await put('/api/admin/mtproto/settings', { adTag: '', adTagChannel: '', adTagEnabled: true });
+      closeEditor();
+      reload();
+      toast(L('کانال اسپانسر حذف شد', 'Sponsored channel deleted'));
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+  };
   const meState: Record<string, string> = {
     off: L('خاموش (اتصال مستقیم به دیتاسنتر)', 'Off (direct to DC)'),
     no_config: L('پیکربندی میدل‌پروکسی هنوز دریافت نشده؛ فعلاً مستقیم', 'Middle-proxy config not fetched yet; direct for now'),
@@ -43,12 +103,58 @@ export function MtprotoPage({ can }: { can: Can }) {
           {manage && dcs && <Button size="sm" onClick={async () => { try { await put('/api/admin/mtproto/settings', { dcs: JSON.parse(dcs) }); setDcs(null); reload(); toast(L('ذخیره شد', 'Saved')); } catch (e) { toast((e as Error).message, 'bad'); } }}>{L('ذخیره', 'Save')}</Button>}
         </div>
       </Card>
-      <Card title={L('کانال اسپانسر (تگ تبلیغاتی)', 'Sponsored channel (ad tag)')}>
-        <div className="space-y-2">
-          <div className="text-xs text-muted">{L('تگ ۳۲ کاراکتری هگز را از ‎@MTProxybot (دستور ‎/newproxy) بگیرید. خالی = خاموش. با تگ، اتصال‌ها از میدل‌پروکسی‌های تلگرام می‌گذرند و کانال فقط به کاربرانی که عضو آن نیستند نشان داده می‌شود. IP خروجی سرور باید همان IP ثبت‌شده در ربات باشد.', '32-hex tag from @MTProxybot (/newproxy). Empty = off. With a tag, connections go through Telegram middle proxies; the channel is shown only to users not already subscribed. The server egress IP must match the host registered with the bot.')}</div>
-          <Input className="ltr font-mono text-xs" disabled={!manage} placeholder="0123456789abcdef0123456789abcdef" value={tagVal} onChange={(e) => setAdTag(e.target.value)} />
-          {!tagOk && <div className="text-xs text-warn">{L('تگ باید دقیقاً ۳۲ کاراکتر هگز یا خالی باشد.', 'Tag must be exactly 32 hex characters or empty.')}</div>}
-          {manage && adTag !== null && <Button size="sm" disabled={!tagOk} onClick={async () => { try { await put('/api/admin/mtproto/settings', { adTag: tagVal.trim() }); setAdTag(null); reload(); toast(L('ذخیره شد', 'Saved')); } catch (e) { toast((e as Error).message, 'bad'); } }}>{L('ذخیره', 'Save')}</Button>}
+      <Card
+        title={L('کانال اسپانسر تلگرام (Telegram Sponsored Channel)', 'Telegram Sponsored Channel')}
+        action={<Badge tone={active ? 'ok' : hasTag ? 'warn' : 'default'}>{active ? L('فعال', 'Enabled') : hasTag ? L('غیرفعال', 'Disabled') : L('تنظیم‌نشده', 'Not set')}</Badge>}
+      >
+        <div className="space-y-3">
+          <div className="text-xs text-muted">{L('تگ ۳۲ کاراکتری هگز را از ‎@MTProxybot (دستور ‎/newproxy) بگیرید. با تگ فعال، اتصال‌ها از میدل‌پروکسی‌های تلگرام می‌گذرند و کانال فقط به کاربرانی که عضو آن نیستند نشان داده می‌شود. IP خروجی سرور باید همان IP ثبت‌شده در ربات باشد.', 'Get a 32-hex tag from @MTProxybot (/newproxy). With the tag on, connections go through Telegram middle proxies; the channel is shown only to users not already subscribed. The server egress IP must match the host registered with the bot.')}</div>
+          {manage && !editing && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" icon="plus" variant={hasTag ? undefined : 'primary'} onClick={openEditor}>{hasTag ? L('ویرایش', 'Edit') : L('افزودن تگ', 'Add tag')}</Button>
+              {hasTag && (
+                <>
+                  <div className="flex items-center gap-2 rounded-xl border border-line px-3 py-1.5">
+                    <Toggle checked={tagOn} disabled={switching} onChange={(v) => void setTagOn(v)} label={L('فعال', 'On')} />
+                  </div>
+                  <Button size="sm" variant="danger" icon="trash" onClick={() => void deleteTag()}>{L('حذف', 'Delete')}</Button>
+                </>
+              )}
+            </div>
+          )}
+          {!editing && (
+            <div className="grid gap-2 rounded-xl border border-line/70 bg-panel2/40 p-3 text-xs sm:grid-cols-2">
+              <div>
+                <div className="text-muted">{L('تگ تبلیغاتی', 'Ad tag')}</div>
+                <div className="ltr truncate font-mono">{hasTag ? storedTag : '—'}</div>
+              </div>
+              <div>
+                <div className="text-muted">{L('نام کانال', 'Channel name')}</div>
+                <div className="truncate">{d.settings.adTagChannel || '—'}</div>
+              </div>
+              <div>
+                <div className="text-muted">{L('آخرین به‌روزرسانی', 'Last updated')}</div>
+                <div>{d.settings.adTagUpdatedAt ? `${ago(d.settings.adTagUpdatedAt)} · ${new Date(d.settings.adTagUpdatedAt).toLocaleString()}` : '—'}</div>
+              </div>
+              <div>
+                <div className="text-muted">{L('مسیر اتصال', 'Connection path')}</div>
+                <div>{active ? L('از میدل‌پروکسی تلگرام (ME)', 'Through Telegram middle proxy (ME)') : L('مستقیم به دیتاسنتر تلگرام', 'Direct to Telegram DCs')}</div>
+              </div>
+            </div>
+          )}
+          {(editing || !hasTag) && manage && (
+            <div className="space-y-2">
+              <div className="text-xs text-muted">{L('تگ ۳۲ کاراکتری هگز', '32-hex ad tag')}</div>
+              <Input className="ltr font-mono text-xs" placeholder="0123456789abcdef0123456789abcdef" value={tagVal} onChange={(e) => setAdTag(e.target.value)} />
+              {!tagOk && <div className="text-xs text-warn">{L('تگ باید دقیقاً ۳۲ کاراکتر هگز باشد.', 'Tag must be exactly 32 hex characters.')}</div>}
+              <div className="text-xs text-muted">{L('نام کانال (اختیاری، فقط برای نمایش در پنل)', 'Channel name (optional, shown in the panel only)')}</div>
+              <Input className="text-xs" maxLength={64} value={channel} onChange={(e) => setChannel(e.target.value)} />
+              <div className="flex gap-2">
+                <Button size="sm" variant="primary" disabled={!tagOk} loading={savingTag} onClick={() => void saveTag()}>{L('ذخیره', 'Save')}</Button>
+                {hasTag && <Button size="sm" variant="ghost" disabled={savingTag} onClick={closeEditor}>{L('انصراف', 'Cancel')}</Button>}
+              </div>
+            </div>
+          )}
           {me && <div className="text-xs space-y-1">
             <div><Badge tone={me.state === 'connected' ? 'ok' : me.state === 'off' || me.state === 'idle' ? 'default' : 'warn'}>{meState[me.state] ?? me.state}</Badge></div>
             {me.enabled && <div className="ltr text-muted">ME: {fa(me.active)} active / {fa(me.total)} total / {fa(me.fallbacks)} fallbacks · {L('میدل‌پروکسی‌ها', 'proxies')}: {fa(me.proxies)}</div>}

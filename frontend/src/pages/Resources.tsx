@@ -207,6 +207,7 @@ export function PortsPanel() {
         <Badge tone={p.tcpSupported ? 'ok' : 'bad'}>TCP {p.tcpSupported ? L('پشتیبانی می‌شود', 'supported') : L('قابل خواندن نیست', 'unreadable')}: {fa(tcp.length)} {L('پورت', 'ports')}</Badge>
         <Badge tone={p.udpSupported ? 'ok' : 'bad'}>UDP {p.udpSupported ? L('پشتیبانی می‌شود', 'supported') : L('قابل خواندن نیست', 'unreadable')}: {fa(udp.length)} {L('سوکت', 'sockets')}</Badge>
         <Badge tone={p.checkerConfigured ? 'ok' : 'warn'}>{p.checkerConfigured ? L('تست خارجی فعال', 'external checker on') : L('تست خارجی تنظیم نشده', 'no external checker')}</Badge>
+        {p.refreshing && <Badge tone="warn">{L('در حال به‌روزرسانی', 'refreshing')}</Badge>}
         {ok > 0 && <Badge tone="ok">{fa(ok)} {L('تأییدشده از اینترنت', 'confirmed from internet')}</Badge>}
       </div>
       <div className="space-y-3">

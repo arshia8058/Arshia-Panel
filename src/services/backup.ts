@@ -103,16 +103,34 @@ export class SnapshotService {
   constructor(private readonly db: DB, private readonly dataDir: string, private readonly dbFile: string) {
     this.dir = path.join(dataDir, 'backups');
   }
-  create(note: string | null): { id: number; file: string; size: number } {
+  /** kind 'snapshot' = created by the admin; 'scheduled' = created by the backup schedule (pruned by it). */
+  create(note: string | null, kind: 'snapshot' | 'scheduled' = 'snapshot'): { id: number; file: string; size: number; checksum: string } {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const name = `snapshot-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.db`;
     const file = path.join(this.dir, name);
+    const tmp = `${file}.tmp`;
     this.db.flush();
-    this.db.backupTo(file);
-    fs.chmodSync(file, 0o600);
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    this.db.backupTo(tmp);
+    fs.chmodSync(tmp, 0o600);
+    const buf = fs.readFileSync(tmp);
+    if (buf.length < 16 || buf.toString('ascii', 0, 16) !== 'SQLite format 3\0') throw new Error('backup produced an invalid database');
+    fs.renameSync(tmp, file);
     const size = fs.statSync(file).size;
-    const info = this.db.prepare('INSERT INTO backups(ts, file, size, kind, note) VALUES (?, ?, ?, ?, ?)').run(Date.now(), name, size, 'snapshot', note);
-    return { id: Number(info.lastInsertRowid), file: name, size };
+    const checksum = this.sha256(file);
+    // store checksum when the column exists (migration 10); older schemas keep working
+    let info: any;
+    try {
+      info = this.db.prepare('INSERT INTO backups(ts, file, size, kind, note, checksum) VALUES (?, ?, ?, ?, ?, ?)').run(Date.now(), name, size, kind, note, checksum);
+    } catch {
+      info = this.db.prepare('INSERT INTO backups(ts, file, size, kind, note) VALUES (?, ?, ?, ?, ?)').run(Date.now(), name, size, kind, note);
+    }
+    return { id: Number(info.lastInsertRowid), file: name, size, checksum };
+  }
+  private sha256(file: string): string {
+    const h = crypto.createHash('sha256');
+    h.update(fs.readFileSync(file));
+    return h.digest('hex');
   }
   list() {
     return (this.db.prepare('SELECT * FROM backups ORDER BY id DESC').all() as any[]).map((b) => ({ ...b, exists: fs.existsSync(path.join(this.dir, b.file)) }));
@@ -123,6 +141,21 @@ export class SnapshotService {
     const p = path.join(this.dir, b.file);
     return fs.existsSync(p) ? p : null;
   }
+  /** Validates a snapshot: file exists, size matches, checksum matches, SQLite header present. */
+  verify(id: number): { ok: boolean; error?: string; file?: string; size?: number; checksum?: string } {
+    const b = this.db.prepare('SELECT * FROM backups WHERE id = ?').get(id) as any;
+    if (!b) return { ok: false, error: 'snapshot not found' };
+    if (!/^snapshot-[\w.-]+\.db$/.test(b.file)) return { ok: false, error: 'bad file name' };
+    const p = path.join(this.dir, b.file);
+    if (!fs.existsSync(p)) return { ok: false, error: 'file missing' };
+    const st = fs.statSync(p);
+    if (b.size && st.size !== Number(b.size)) return { ok: false, error: `size mismatch (${st.size} vs ${b.size})` };
+    const buf = fs.readFileSync(p);
+    if (buf.length < 16 || buf.toString('ascii', 0, 16) !== 'SQLite format 3\0') return { ok: false, error: 'not a SQLite database' };
+    const checksum = this.sha256(p);
+    if (b.checksum && checksum !== String(b.checksum)) return { ok: false, error: 'checksum mismatch' };
+    return { ok: true, file: b.file, size: st.size, checksum };
+  }
   delete(id: number) {
     const p = this.pathOf(id);
     if (p) fs.rmSync(p, { force: true });
@@ -130,9 +163,11 @@ export class SnapshotService {
   }
   /** Marks a snapshot for restore; the swap happens before the database opens on the next start. */
   scheduleRestore(id: number) {
+    const v = this.verify(id);
+    if (!v.ok) throw new Error(v.error || 'snapshot invalid');
     const p = this.pathOf(id);
     if (!p) throw new Error('snapshot not found');
-    fs.writeFileSync(path.join(this.dataDir, 'restore-pending.json'), JSON.stringify({ file: path.basename(p), at: Date.now() }), { mode: 0o600 });
+    fs.writeFileSync(path.join(this.dataDir, 'restore-pending.json'), JSON.stringify({ file: path.basename(p), at: Date.now(), checksum: v.checksum }), { mode: 0o600 });
   }
 }
 
@@ -141,10 +176,18 @@ export function applyPendingRestore(dataDir: string, dbFile: string): string | n
   const marker = path.join(dataDir, 'restore-pending.json');
   if (!fs.existsSync(marker)) return null;
   try {
-    const { file } = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    const file = parsed?.file;
     if (!/^snapshot-[\w.-]+\.db$/.test(file)) throw new Error('bad marker');
     const src = path.join(dataDir, 'backups', file);
     if (!fs.existsSync(src)) throw new Error('snapshot missing');
+    // structural check before replacing the live database
+    const buf = fs.readFileSync(src);
+    if (buf.length < 16 || buf.toString('ascii', 0, 16) !== 'SQLite format 3\0') throw new Error('snapshot is not a valid SQLite database');
+    if (parsed.checksum) {
+      const h = crypto.createHash('sha256'); h.update(buf);
+      if (h.digest('hex') !== parsed.checksum) throw new Error('snapshot checksum mismatch');
+    }
     if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, `${dbFile}.pre-restore`);
     for (const ext of ['-wal', '-shm']) fs.rmSync(dbFile + ext, { force: true });
     fs.copyFileSync(src, dbFile);

@@ -1,13 +1,12 @@
 import { useState } from 'react';
 import { useApi } from '../lib/hooks';
-import { del, post, put, withBase } from '../lib/api';
+import { del, post, put } from '../lib/api';
 import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
-import { ago, bytes, dateTime, fa } from '../lib/format';
-import { UpdatePanel } from './UpdatePanel';
+import { ago, fa } from '../lib/format';
 import type { Can } from '../App';
 
-type Tab = 'general' | 'network' | 'security' | 'admins' | 'backup' | 'maintenance' | 'update';
+type Tab = 'general' | 'network' | 'security' | 'admins' | 'maintenance' | 'notifications';
 
 export function SettingsPage({ can, onChanged }: { can: Can; onChanged: () => void }) {
   const [tab, setTab] = useState<Tab>('general');
@@ -16,8 +15,8 @@ export function SettingsPage({ can, onChanged }: { can: Can; onChanged: () => vo
     { value: 'network', label: L('شبکه و لینک‌ها', 'Network & links') },
     { value: 'security', label: L('امنیت حساب', 'Account security') },
     ...(can('admins.manage') ? [{ value: 'admins' as Tab, label: L('مدیران', 'Admins') }] : []),
-    ...(can('backup.manage') ? [{ value: 'backup' as Tab, label: L('پشتیبان', 'Backup') }] : []),
-    ...(can('system.manage') ? [{ value: 'maintenance' as Tab, label: L('نگهداری', 'Maintenance') }, { value: 'update' as Tab, label: L('به‌روزرسانی', 'Update') }] : [])
+    ...(can('system.manage') ? [{ value: 'maintenance' as Tab, label: L('نگهداری', 'Maintenance') }] : []),
+    ...(can('system.manage') ? [{ value: 'notifications' as Tab, label: L('اعلان‌ها', 'Notifications') }] : [])
   ];
   return (
     <div className="space-y-4">
@@ -27,9 +26,24 @@ export function SettingsPage({ can, onChanged }: { can: Can; onChanged: () => vo
       {tab === 'network' && <SectionForm section="network" can={can} fields={[['publicDomain', L('دامنهٔ HTTPS (Altare: Network → Domains → HTTPS، مثل panel.example.com) — پنل، لینک اشتراک و کانفیگ‌های WS/HU روی https و پورت ۴۴۳', 'HTTPS name (Altare: Network → Domains → HTTPS, e.g. panel.example.com) — panel, subscription and WS/HU configs on https :443'), 'text'], ['xhttpOnEdge', L('XHTTP روی دامنهٔ HTTPS (HTTP/2 + packet-up، پیش‌فرض روشن؛ XHTTP همیشه روی IP:پورت مستقیم هم هست)', 'XHTTP on HTTPS domain (HTTP/2 + packet-up, default on; XHTTP is always on direct IP:port too)'), 'bool'], ['directDomain', L('نام مستقیم (رکورد A، مثل direct.example.com؛ در Altare: <name>.go.tryaltare.ai) — به جای IP برای کانفیگ‌های مستقیم و پروکسی تلگرام', 'Direct name (A record, e.g. direct.example.com; on Altare: <name>.go.tryaltare.ai) — used instead of the IP for direct configs and the Telegram proxy'), 'text'], ['supportUrl', L('لینک پشتیبانی برای اپ‌ها (اختیاری)', 'Support link for client apps (optional)'), 'text'], ['linkHost', L('آدرس عمومی در لینک‌ها (خالی = تشخیص خودکار)', 'Public host in links (empty = auto)'), 'text'], ['linkPort', L('پورت عمومی (۰ = خودکار)', 'Public port (0 = auto)'), 'number'], ['linkTls', L('آدرس عمومی TLS دارد (پشت HTTPS)', 'Public address uses TLS (behind HTTPS)'), 'bool'], ['remarkPrefix', L('پیشوند نام کانفیگ', 'Config name prefix'), 'text'], ['remarkFlag', L('پرچم کشور سرور در ابتدای نام کانفیگ (از روی IP سرور)', 'Server country flag at the start of config names (from the server IP)'), 'bool'], ['smartOrder', L('اتصال هوشمند: مرتب‌سازی کانفیگ‌های اشتراک بر اساس امتیاز بنچمارک (پیش‌فرض خاموش)', 'Smart Connection: order subscription configs by benchmark score (default off)'), 'bool'], ['benchTarget', L('هدف بنچمارک (خالی = https://speed.cloudflare.com)', 'Benchmark target (empty = https://speed.cloudflare.com)'), 'text'], ['subUpdateHours', L('بازهٔ به‌روزرسانی اشتراک در اپ (ساعت)', 'Client refresh interval (hours)'), 'number'], ['fragmentPackets', L('Fragment: بسته‌ها (packets)', 'Fragment packets'), 'text'], ['fragmentLength', L('Fragment: طول (length)', 'Fragment length'), 'text'], ['fragmentInterval', L('Fragment: فاصله (interval)', 'Fragment interval'), 'text']]} />}
       {tab === 'security' && <Security />}
       {tab === 'admins' && <Admins />}
-      {tab === 'backup' && <Backup />}
       {tab === 'maintenance' && <Maintenance />}
-      {tab === 'update' && <UpdatePanel />}
+      {tab === 'notifications' && <SectionForm section="notifications" can={can} onSaved={onChanged} fields={[
+        ['enabled', L('اعلان‌های Owner روشن', 'Owner notifications enabled'), 'bool'],
+        ['ownerBotOnly', L('فقط بات Owner', 'Owner bot only'), 'bool'],
+        ['userExpiry', L('انقضای کاربر', 'User expiry'), 'bool'],
+        ['userQuota', L('سهمیهٔ کاربر', 'User quota'), 'bool'],
+        ['userStatus', L('تغییر وضعیت کاربر', 'User status change'), 'bool'],
+        ['serviceDown', L('توقف سرویس', 'Service down'), 'bool'],
+        ['serviceRecovery', L('بازیابی سرویس', 'Service recovery'), 'bool'],
+        ['resources', L('منابع (CPU/RAM/Disk)', 'Resources (CPU/RAM/Disk)'), 'bool'],
+        ['backup', L('بکاپ', 'Backup'), 'bool'],
+        ['database', L('پایگاه داده', 'Database'), 'bool'],
+        ['ramWarnPercent', L('آستانهٔ RAM (%)', 'RAM threshold (%)'), 'number'],
+        ['cpuWarnPercent', L('آستانهٔ CPU (%)', 'CPU threshold (%)'), 'number'],
+        ['diskWarnPercent', L('آستانهٔ Disk (%)', 'Disk threshold (%)'), 'number'],
+        ['expiryWarnHours', L('هشدار انقضا (ساعت)', 'Expiry warning (hours)'), 'number'],
+        ['cooldownMinutes', L('Cooldown (دقیقه)', 'Cooldown (minutes)'), 'number']
+      ]} />}
     </div>
   );
 }
@@ -201,43 +215,6 @@ function Admins() {
         </Modal>
       )}
     </Card>
-  );
-}
-
-function Backup() {
-  const snaps = useApi<any>('/api/admin/backup/snapshots');
-  const [imp, setImp] = useState<{ file: any; preview: any } | null>(null);
-  const toast = useToast();
-  const confirm = useConfirm();
-  return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <Card title={L('پشتیبان کاربران (JSON)', 'Users backup (JSON)')}>
-        <p className="mb-3 text-xs text-muted">{L('شامل اطلاعات دسترسی کاربران است؛ فایل را خصوصی نگه دارید. در بازیابی، کاربران موجود بدون تأیید شما جایگزین نمی‌شوند.', 'Contains user credentials — keep it private. On restore, existing users are never replaced without your choice.')}</p>
-        <div className="flex flex-wrap gap-2">
-          <a className="inline-flex h-10 items-center gap-2 rounded-xl border border-line bg-panel2 px-3.5 text-sm" href={withBase('/api/admin/backup/users')}>{L('دریافت فایل', 'Download')}</a>
-          <label className="inline-flex h-10 cursor-pointer items-center rounded-xl border border-line bg-panel2 px-3.5 text-sm">{L('بازیابی از فایل…', 'Restore from file…')}<input type="file" accept="application/json" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; try { const file = JSON.parse(await f.text()); setImp({ file, preview: await post('/api/admin/backup/users/preview', file) }); } catch (err) { toast((err as Error).message, 'bad'); } e.target.value = ''; }} /></label>
-        </div>
-      </Card>
-      <Card title={L('نسخه‌های کامل دیتابیس', 'Full database snapshots')} action={<Button size="sm" icon="plus" onClick={async () => { await post('/api/admin/backup/snapshots', {}); snaps.reload(); toast(L('ساخته شد', 'Created')); }}>{L('ساخت نسخه', 'Create snapshot')}</Button>}>
-        <p className="mb-2 text-xs text-muted">{L('کلید رمزگذاری (data/secret.key) را هم جداگانه نگه دارید؛ بدون آن اطلاعات رمزگذاری‌شده روی سرور دیگر قابل خواندن نیست.', 'Also keep data/secret.key; without it the encrypted fields cannot be read on another server.')}</p>
-        {snaps.data?.items.map((s: any) => (
-          <div key={s.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 text-xs last:border-0">
-            <span className="ltr min-w-0 flex-1 truncate">{s.file}</span><span className="text-muted">{bytes(s.size)} · {dateTime(s.ts)}</span>
-            {s.exists && <a className="text-accent" href={withBase(`/api/admin/backup/snapshots/${s.id}/download`)}>{L('دریافت', 'Download')}</a>}
-            {s.exists && <Button size="sm" variant="ghost" onClick={async () => { if (await confirm({ title: L('بازیابی دیتابیس', 'Restore database'), message: L('دیتابیس فعلی با این نسخه جایگزین می‌شود (نسخهٔ فعلی به‌صورت pre-restore نگه داشته می‌شود) و برنامه دوباره راه‌اندازی می‌شود.', 'The current database will be replaced (kept as .pre-restore) and the app restarts.'), danger: true })) { const r = await post<any>(`/api/admin/backup/snapshots/${s.id}/restore`, { confirm: true }); toast(r.restart); } }}>{L('بازیابی', 'Restore')}</Button>}
-            <Button size="sm" variant="ghost" icon="trash" onClick={async () => { await del(`/api/admin/backup/snapshots/${s.id}`); snaps.reload(); }} />
-          </div>
-        ))}
-      </Card>
-      {imp && (
-        <Modal open onClose={() => setImp(null)} title={L('پیش‌نمایش بازیابی', 'Restore preview')} footer={<><Button variant="primary" onClick={async () => { const r = await post<any>('/api/admin/backup/users/import', { backup: imp.file, mode: 'merge', confirm: true }); toast(`+${r.added} · ${r.skipped} skipped`); setImp(null); }}>{L('ادغام (فقط کاربران جدید)', 'Merge (new users only)')}</Button><Button variant="danger" onClick={async () => { const r = await post<any>('/api/admin/backup/users/import', { backup: imp.file, mode: 'overwrite', confirm: true }); toast(`+${r.added} · ${r.replaced} replaced`); setImp(null); }}>{L('جایگزینی تکراری‌ها', 'Also replace duplicates')}</Button></>}>
-          <div className="space-y-2 text-sm">
-            <div>{L('کل', 'Total')}: {imp.preview.total} · {L('جدید', 'new')}: {imp.preview.new.length} · {L('تکراری', 'duplicates')}: {imp.preview.duplicates.length} · {L('نامعتبر', 'invalid')}: {imp.preview.invalid.length}</div>
-            {!!imp.preview.duplicates.length && <div className="ltr text-xs text-muted">{imp.preview.duplicates.map((d: any) => `${d.username}${d.sameCredentials ? ' (same creds)' : ''}`).join(', ')}</div>}
-          </div>
-        </Modal>
-      )}
-    </div>
   );
 }
 

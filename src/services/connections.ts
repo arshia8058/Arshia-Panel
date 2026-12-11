@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { DB } from '../db/database.js';
 import type { UserRow } from '../modules/users/service.js';
 import { parseEmail } from '../adapters/xray/config.js';
-import type { IpInfoService } from './ipinfo.js';
+import type { IpInfo, IpInfoService } from './ipinfo.js';
 
 /**
  * Connection tracking and the simultaneous-connection limit.
@@ -124,6 +124,8 @@ export class ConnectionService {
   private polling = false;
   private lastPollAt = 0;
   private lastPollError: string | null = null;
+  /** session ids waiting for a geo answer, per IP (the answer can arrive after the session ended) */
+  private pendingGeo = new Map<string, Set<string>>();
   /** Incremented when a connection is refused (new tunnels closed) because a user's limit was full. */
   private rejectedSinceBoot = 0;
 
@@ -169,6 +171,7 @@ export class ConnectionService {
 
     // What the core says is online: email → userId/tag, per source IP. It names tunnels, it never counts them.
     const online: Array<{ userId: number; ip: string; protocol: string; tag: string }> = [];
+    let statsOk = true;
     if (this.d.xray.state === 'running') {
       try {
         for (const e of await this.d.xray.onlineDetails()) {
@@ -180,6 +183,7 @@ export class ConnectionService {
       } catch (e) {
         // A core hiccup must not close real tunnels (their sockets are still open). The poll continues with an empty
         // online name list: no tunnel is newly attributed this round, and the header reports the failure honestly.
+        statsOk = false;
         this.lastPollError = `xray online stats: ${(e as Error).message}`;
         this.d.log('warn', `[conn] ${this.lastPollError}`);
       }
@@ -212,6 +216,8 @@ export class ConnectionService {
       if (prev) {
         prev.lastSeenAt = now;
         if (prev.userId == null && u) this.name(prev, u);
+        // the core may become unambiguous later: a shared flag set once must not stick for the whole session
+        if (statsOk && info) prev.shared = info.shared;
         this.enrich(prev);
         continue;
       }
@@ -233,9 +239,9 @@ export class ConnectionService {
         shared: info?.shared ?? false,
         close: () => gw?.closeTunnel(t.id)
       };
+      this.enrich(s);
       this.live.set(s.id, s);
       this.insert(s);
-      this.enrich(s);
     }
 
     // a tunnel the gateway no longer relays is really gone
@@ -272,9 +278,9 @@ export class ConnectionService {
         shared: false,
         close: m.close
       };
+      this.enrich(s);
       this.live.set(s.id, s);
       this.insert(s);
-      this.enrich(s);
     }
     for (const [id, s] of [...this.live]) {
       if (s.source === 'mtproto' && !mtSeen.has(id)) this.end(id, 'normal');
@@ -300,10 +306,52 @@ export class ConnectionService {
   private enrich(s: LiveSession) {
     if (!this.d.geoEnabled() || !s.ip) return;
     const info = this.d.geo.peek(s.ip);
+    this.applyGeo(s, info);
+    if (info.state === 'pending') this.awaitGeo(s);
+  }
+
+  /** Copies geo data onto a session. A pending or failed answer never erases a value that is already known. */
+  private applyGeo(s: LiveSession, info: IpInfo) {
+    if (!info.country && !info.isp && !info.org && !info.asn) return;
     s.country = info.country;
     s.isp = info.isp;
     s.org = info.org;
     s.asn = info.asn;
+  }
+
+  /**
+   * The provider answer usually comes after the poll that saw the IP. Remember the session id and write the answer
+   * into its row when it arrives — even when the session ended meanwhile, so history keeps the IP data.
+   */
+  private awaitGeo(s: LiveSession) {
+    const waiting = this.pendingGeo.get(s.ip);
+    if (waiting) {
+      waiting.add(s.id); // a lookup for this IP is already running; it writes for every id in the set
+      return;
+    }
+    const ids = new Set([s.id]);
+    this.pendingGeo.set(s.ip, ids);
+    const lookup = (this.d.geo as { lookup?: (ip: string) => Promise<IpInfo> }).lookup;
+    if (typeof lookup !== 'function') {
+      this.pendingGeo.delete(s.ip);
+      return;
+    }
+    void lookup
+      .call(this.d.geo, s.ip)
+      .then((info) => {
+        if (info.state !== 'ok') return;
+        for (const live of this.live.values()) if (live.ip === s.ip) this.applyGeo(live, info);
+        try {
+          const upd = this.d.db.prepare('UPDATE connection_sessions SET country = ?, isp = ?, org = ?, asn = ? WHERE id = ? AND country IS NULL');
+          this.d.db.transaction(() => {
+            for (const id of ids) upd.run(info.country, info.isp, info.org, info.asn, id);
+          })();
+        } catch {
+          /* best effort: the live map is already updated */
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => this.pendingGeo.delete(s.ip));
   }
 
   private name(s: LiveSession, u: UserRow) {

@@ -1,0 +1,22 @@
+{
+  "driver": "node",
+  "users": 1000,
+  "sampledUsers": 200,
+  "conc": 20,
+  "config": {
+    "totalMs": 2341,
+    "rps": "85.4",
+    "latencyMs": {
+      "median": "205.8",
+      "p90": "323.7",
+      "max": "390.0"
+    },
+    "ok": 200,
+    "fail": 0
+  },
+  "subscription": {
+    "medianMs": "7.2",
+    "p90Ms": "12.5",
+    "maxMs": "14.2"
+  }
+}

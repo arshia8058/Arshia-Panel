@@ -35,7 +35,7 @@ describe('corrupt rows do not break the panel', () => {
     t.ctx.db.prepare("UPDATE users SET allowed_protocols = '[not json' WHERE id = ?").run(u.id);
     const list = await call('GET', '/api/admin/users?search=corruptproto');
     expect(list.status).toBe(200);
-    expect(list.json.items[0].allowedProtocols.sort()).toEqual(['mtproto', 'shadowsocks', 'trojan', 'vless', 'vmess']);
+    expect(list.json.items[0].allowedProtocols.sort()).toEqual(['mtproto', 'shadowsocks', 'sudoku', 'trojan', 'vless', 'vmess']);
     const cfgs = await call('GET', `/api/admin/users/${u.id}/configs`);
     expect(cfgs.status).toBe(200);
     expect(cfgs.json.items.length).toBeGreaterThan(0); // [] = all, so it still gets its configs

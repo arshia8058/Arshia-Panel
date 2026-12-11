@@ -15,11 +15,12 @@ import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from 
 import { generalSettingsSchema, mtprotoSettingsSchema, networkSettingsSchema } from '../services/settings.js';
 import { ROLES } from '../security/rbac.js';
 import { applyUsersImport, exportUsers, previewUsersImport } from '../services/backup.js';
+import { buildHealth } from '../services/health.js';
 import { availability, getProfile, PROFILES, validateCombo } from '../profiles/registry.js';
 import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XHTTP_MODES, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
 import { singboxOutbound } from '../adapters/singbox/format.js';
 import { schemaVersion } from '../db/database.js';
-import { SCHEME_VALUES, SECURITY_VALUES, TRANSPORT_VALUES, normalizeSelection, selectionOf } from '../services/catalog.js';
+import { SCHEME_VALUES, SECURITY_VALUES, TRANSPORT_VALUES, normalizeSelection, selectionOf, entryProfile } from '../services/catalog.js';
 import { httpGet } from '../utils/net.js';
 import { WS_CHECK_PATH } from '../services/gateway.js';
 
@@ -40,7 +41,12 @@ const userBody = z.object({
   /** Per-user switch for the connection limit (absent on create = the panel default from Settings). */
   connLimitEnabled: z.boolean().optional(),
   note: z.string().max(1000).default(''),
-  resetPeriod: z.enum(RESET_PERIODS).default('none')
+  resetPeriod: z.enum(RESET_PERIODS).default('none'),
+  // the two end-of-service texts; an empty value means "use the owner default"
+  quotaMsgTitle: z.string().max(200).optional(),
+  quotaMsgBody: z.string().max(2000).optional(),
+  expiryMsgTitle: z.string().max(200).optional(),
+  expiryMsgBody: z.string().max(2000).optional()
 });
 
 function actor(req: FastifyRequest) {
@@ -62,6 +68,10 @@ function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
   if (b.connLimitEnabled !== undefined) out.connLimitEnabled = b.connLimitEnabled;
   if (b.note !== undefined) out.note = b.note;
   if (b.resetPeriod !== undefined) out.resetPeriod = b.resetPeriod;
+  if (b.quotaMsgTitle !== undefined) out.quotaMsgTitle = b.quotaMsgTitle;
+  if (b.quotaMsgBody !== undefined) out.quotaMsgBody = b.quotaMsgBody;
+  if (b.expiryMsgTitle !== undefined) out.expiryMsgTitle = b.expiryMsgTitle;
+  if (b.expiryMsgBody !== undefined) out.expiryMsgBody = b.expiryMsgBody;
   return out;
 }
 
@@ -92,6 +102,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
   const { core, activity, db } = ctx;
   const users = core.users;
 
+  const me = (req: FastifyRequest) => req.session!.admin;
+  const isOperator = (req: FastifyRequest) => me(req).role === 'operator';
+  /**
+   * Loads a user the caller may touch. An operator reaches only the users it created; any other id is a
+   * plain 404, so it cannot learn that the user exists (or belongs to another operator / the owner).
+   */
+  const ownedUser = (req: FastifyRequest, id: number) => {
+    const u = users.get(id);
+    if (!u) throw new HttpError(404, 'کاربر یافت نشد / user not found');
+    if (isOperator(req) && u.createdBy !== me(req).id) throw new HttpError(404, 'کاربر یافت نشد / user not found');
+    return u;
+  };
+
   /**
    * Config quota of an operator (PART 4). Usage is the sum of the *real* config counts of the users this
    * admin created, so deleting a user frees exactly the capacity it consumed. Owners are never limited.
@@ -116,6 +139,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.register(async (s) => {
     s.addHook('preHandler', requireSession(ctx));
+    // An operator may use exactly the user APIs below. Hiding the menu is not enough; this gate closes every
+    // other admin route even if a future route forgets its own permission check.
+    s.addHook('preHandler', async (req) => {
+      if (req.session!.admin.role !== 'operator') return;
+      const url = req.url.split('?')[0];
+      const allowed = ['/api/admin/users', '/api/admin/config-catalog', '/api/admin/config-preview', '/api/admin/subscriptions', '/api/admin/qr', '/api/admin/my/', '/api/admin/sudoku'];
+      if (!allowed.some((p) => url === p || url.startsWith(p))) throw new HttpError(403, 'دسترسی کافی ندارید / permission denied');
+    });
 
     // ------------------------------------------------------------ dashboard
     s.get('/api/admin/dashboard', { preHandler: perm('dashboard.read') }, async () => {
@@ -134,15 +165,23 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         system: (() => { const m = core.sys.memory(); const c = core.sys.cpu(); return { uptimeSec: Math.round(process.uptime()), hostUptimeSec: Math.round(os.uptime()), rss: mem.rss, heapUsed: mem.heapUsed, memTotal: m.total, memFree: m.free, memUsed: m.used, memScope: m.scope, load: os.loadavg(), cpus: c.effective, cpuScope: c.scope }; })(),
         health: db.prepare('SELECT ts, cpu_pct, rss_bytes, conns FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 6 * 3600_000),
         recentActivity: db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT 8').all(),
-        notifications: ctx.notifications.list(8),
+        notifications: ctx.notifications.list({ limit: 8 }),
         version: ctx.config.version
       };
     });
 
     // ------------------------------------------------------------ users
     s.get('/api/admin/users', { preHandler: perm('users.read') }, async (req) => {
-      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(64).optional(), status: z.string().max(20).optional(), sort: z.string().max(20).optional() }), req.query);
-      const r = users.list(q);
+      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(64).optional(), status: z.string().max(20).optional(), sort: z.string().max(20).optional(), createdBy: z.string().max(20).optional() }), req.query);
+      // an operator is always pinned to its own users; the owner may filter by creator ('owner' = NULL)
+      let by: number | null | undefined;
+      if (isOperator(req)) by = me(req).id;
+      else if (q.createdBy === 'owner') by = null;
+      else if (q.createdBy !== undefined) {
+        if (!/^\d+$/.test(q.createdBy)) throw new HttpError(400, 'سازندهٔ نامعتبر / invalid creator filter');
+        by = Number(q.createdBy);
+      }
+      const r = users.list({ ...q, createdBy: by });
       // one pass over the live sessions for the whole page (was two scans plus a user-row read per user)
       const summaries = core.conns.summaries(r.items);
       return {
@@ -200,38 +239,56 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const b = parseBody(userBody, req.body);
       if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
       const requested = normalizeSelection({ protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
-      // backend-side validation of the address scheme: https is only kept when an HTTPS name really exists,
-      // whatever the client sent (hiding the option in the UI is not enough)
-      const pv = core.previewSelection(requested, { username: b.username });
-      if (!pv.effectiveSchemes.length) {
-        const a = core.schemeAvailability();
-        throw new HttpError(
-          400,
-          a.https
-            ? 'فقط https انتخاب شده اما آدرس مستقیم در دسترس نیست / only https was selected but the direct address is not available'
-            : 'HTTPS روی این پنل پیکربندی نشده است (Settings → Network)؛ از آدرس مستقیم استفاده کنید / HTTPS is not configured on this panel (Settings → Network); use the direct address'
-        );
+      const hasSudoku = (b.allowedProtocols ?? []).includes('sudoku');
+      const sudokuOnly = hasSudoku && (b.allowedProtocols ?? []).every((p) => p === 'sudoku');
+      let pv: any = null;
+      if (!sudokuOnly) {
+        // backend-side validation of the address scheme: https is only kept when an HTTPS name really exists,
+        // whatever the client sent (hiding the option in the UI is not enough)
+        pv = core.previewSelection(requested, { username: b.username });
+        if (!pv.effectiveSchemes.length) {
+          const a = core.schemeAvailability();
+          throw new HttpError(
+            400,
+            a.https
+              ? 'فقط https انتخاب شده اما آدرس مستقیم در دسترس نیست / only https was selected but the direct address is not available'
+              : 'HTTPS روی این پنل پیکربندی نشده است (Settings → Network)؛ از آدرس مستقیم استفاده کنید / HTTPS is not configured on this panel (Settings → Network); use the direct address'
+          );
+        }
       }
       // the selection is stored as requested (a filter, not a promise): when an HTTPS name is added later the
       // existing user gains the https links without an edit, and today only the links that really exist are served
-      const configCount = pv.count;
-      if (configCount === 0) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند — انتخاب‌ها را اصلاح کنید / this selection produces no valid config');
-      const adminId = req.session!.admin.id;
-      // check + insert in one synchronous block: concurrent requests cannot both pass the same remaining slot
-      assertQuota(adminId, configCount);
+      let configCount = sudokuOnly ? 1 : (pv?.count ?? 0);
+      if (configCount === 0 && !hasSudoku) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند — انتخاب‌ها را اصلاح کنید / this selection produces no valid config');
+      if (configCount === 0 && hasSudoku) configCount = 1;
+      const adminId = me(req).id;
       const input = toInput(b) as UserInput;
+      if (isOperator(req) && (input.quotaBytes ?? 0) <= 0) {
+        throw new HttpError(400, 'حجم کاربر باید بیشتر از صفر باشد / the user quota must be more than zero');
+      }
       if (input.connLimitEnabled === undefined) {
         input.connLimitEnabled = ctx.settings.general.connectionLimitDefaultEnabled;
         if (input.deviceLimit === 0) input.deviceLimit = ctx.settings.general.connectionLimitDefault;
       }
-      const u = users.create({ ...input, createdBy: adminId, configCount } as UserInput);
+      // The credit check and the insert run in one transaction: two concurrent requests cannot spend the same
+      // free credit, and a rejected request leaves no user row behind.
+      const create = () => {
+        assertQuota(adminId, configCount);
+        // users the owner creates directly have no creator: they belong to the panel, not to an operator
+        return users.create({ ...input, createdBy: isOperator(req) ? adminId : null, configCount } as UserInput);
+      };
+      const u = isOperator(req) ? ctx.operators.withReservation(adminId, input.quotaBytes ?? 0, create) : create();
+      if (u.allowedProtocols.includes('sudoku')) {
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      }
+      if (isOperator(req)) ctx.operators.record(adminId, adminId, actor(req), 'user.create', 0, input.quotaBytes ?? 0, u.username);
+      db.flush();
       activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports, configs: configCount }, req.ip);
       return { ...u, configCount };
     });
 
     s.get('/api/admin/users/:id', { preHandler: perm('users.read') }, async (req) => {
-      const u = users.get(idParam(req));
-      if (!u) throw new HttpError(404, 'کاربر یافت نشد / user not found');
+      const u = ownedUser(req, idParam(req));
       const token = users.subToken(u.id);
       const subs = db.prepare('SELECT id, created_at, revoked_at, last_access_at, last_user_agent, access_count FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 10').all(u.id);
       const mt = core.mtproto.activeByUser().get(u.id);
@@ -253,9 +310,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         const ex = users.getByUsername(b.username);
         if (ex && ex.id !== id) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
       }
-      const cur = users.get(id);
-      if (!cur) throw new HttpError(404, 'user not found');
+      const cur = ownedUser(req, id);
       const patch = toInput(b) as Partial<UserInput>;
+      // quota 0 means unlimited in this panel: an operator may not turn a user into an unlimited one this way
+      if (isOperator(req) && patch.quotaBytes !== undefined && patch.quotaBytes <= 0) {
+        throw new HttpError(400, 'حجم کاربر باید بیشتر از صفر باشد / the user quota must be more than zero');
+      }
       const selectionChanged = b.allowedProtocols !== undefined || b.allowedSchemes !== undefined || b.allowedSecurities !== undefined || b.allowedTransports !== undefined;
       if (selectionChanged) {
         const merged = {
@@ -264,55 +324,100 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           securities: b.allowedSecurities ?? cur.allowedSecurities,
           transports: b.allowedTransports ?? cur.allowedTransports
         };
-        const pv = core.previewSelection(normalizeSelection(merged), { username: b.username ?? cur.username, userId: id });
-        if (!pv.effectiveSchemes.length) throw new HttpError(400, 'HTTPS روی این پنل پیکربندی نشده است / HTTPS is not configured on this panel');
-        const next = pv.count;
-        if (next === 0) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند / this selection produces no valid config');
+        const hasSudokuSel = merged.protocols.includes('sudoku');
+        const sudokuOnlySel = hasSudokuSel && merged.protocols.every((p) => p === 'sudoku');
+        let next = 0;
+        if (!sudokuOnlySel) {
+          const pv = core.previewSelection(normalizeSelection(merged), { username: b.username ?? cur.username, userId: id });
+          if (!pv.effectiveSchemes.length) throw new HttpError(400, 'HTTPS روی این پنل پیکربندی نشده است / HTTPS is not configured on this panel');
+          next = pv.count;
+        }
+        if (next === 0 && !hasSudokuSel) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند / this selection produces no valid config');
+        patch.configCount = next === 0 && hasSudokuSel ? 1 : next;
         // the creator's quota absorbs only the difference; deleting/freeing configs returns capacity
-        if (cur.createdBy != null) assertQuota(cur.createdBy, next - cur.configCount);
-        patch.configCount = next;
+        if (cur.createdBy != null) assertQuota(cur.createdBy, (next === 0 && hasSudokuSel ? 1 : next) - cur.configCount);
+        patch.configCount = next === 0 && hasSudokuSel ? 1 : next;
       }
-      const u = users.update(id, patch);
+      // A quota change moves free credit by the difference only. A released (expired) reservation is not
+      // reserved again by an edit; renewal does that. The check and the write stay in one transaction.
+      const nextQuota = patch.quotaBytes;
+      const delta = nextQuota !== undefined && cur.createdBy != null && !cur.quotaReleased ? nextQuota - cur.quotaBytes : 0;
+      const update = () => users.update(id, patch);
+      const u = cur.createdBy != null && delta > 0 ? ctx.operators.withReservation(cur.createdBy, delta, update) : update();
+      const hadSudoku = cur.allowedProtocols.includes('sudoku');
+      const hasSudoku = u.allowedProtocols.includes('sudoku');
+      if (hadSudoku && patch.username !== undefined && cur.username !== u.username) {
+        try { await core.sudoku.syncUser({ username: cur.username, quotaBytes: cur.quotaBytes, expireAt: cur.expireAt, allowed: false, canConnect: false }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      }
+      if (hadSudoku || hasSudoku) {
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: hasSudoku, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      }
+      if (cur.createdBy != null && nextQuota !== undefined && nextQuota !== cur.quotaBytes && !cur.quotaReleased) {
+        ctx.operators.record(cur.createdBy, me(req).id, actor(req), nextQuota > cur.quotaBytes ? 'user.quota_add' : 'user.quota_cut', cur.quotaBytes, nextQuota, u.username);
+      }
+      db.flush();
       activity.log('admin', actor(req), 'users.update', u.username, b, req.ip);
       return u;
     });
 
     s.delete('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
-      const u = users.get(idParam(req));
-      if (!u) throw new HttpError(404, 'user not found');
+      const u = ownedUser(req, idParam(req));
+      const su = core.sudoku.findUserByAlias(u.username);
+      if (su) { try { await core.sudoku.deleteUser(su.id); } catch (e) { ctx.logs.event('error', 'sudoku', `delete failed: ${(e as Error).message}`); } }
       core.conns.revokeUser(u.id, 'user_disabled');
       users.delete(u.id);
+      if (u.createdBy != null) ctx.operators.record(u.createdBy, me(req).id, actor(req), 'user.delete', u.quotaReleased ? 0 : u.quotaBytes, 0, u.username);
+      db.flush();
       activity.log('admin', actor(req), 'users.delete', u.username, null, req.ip);
       return { ok: true };
     });
 
     const userAction = (name: string, fn: (id: number, body: any) => unknown, bodySchema: z.ZodTypeAny = z.object({})) =>
       s.post(`/api/admin/users/:id/${name}`, { preHandler: perm('users.write') }, async (req) => {
-        const u = users.get(idParam(req));
-        if (!u) throw new HttpError(404, 'user not found');
+        const u = ownedUser(req, idParam(req));
         const body = parseBody(bodySchema, req.body);
         const result = await fn(u.id, body);
         activity.log('admin', actor(req), `users.${name.replace(/-/g, '_')}`, u.username, Object.keys(body as object).length ? body : null, req.ip);
         return { ok: true, user: users.get(u.id), ...(result && typeof result === 'object' ? result : {}) };
       });
-    userAction('suspend', (id) => {
+    userAction('suspend', async (id) => {
       users.setStatus(id, 'suspended');
       core.conns.revokeUser(id, 'user_disabled');
+      const u = users.get(id);
+      if (u?.allowedProtocols.includes('sudoku')) {
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: false }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      }
     });
-    userAction('reactivate', (id) => users.setStatus(id, 'active'));
-    userAction('renew', (id, b) => users.renew(id, b.days, b.resetUsage), z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
+    userAction('reactivate', async (id) => {
+      users.setStatus(id, 'active');
+      const u = users.get(id);
+      if (u?.allowedProtocols.includes('sudoku')) {
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      }
+    });
+    userAction('renew', async (id, b) => {
+      const u = users.get(id)!;
+      db.transaction(() => {
+        if (u.createdBy != null) ctx.operators.reserveRenewal(id);
+        users.renew(id, b.days, b.resetUsage);
+      })();
+      db.flush();
+      const nu = users.get(id)!;
+      if (nu.allowedProtocols.includes('sudoku')) {
+        try { await core.sudoku.syncUser({ username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      }
+    }, z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
     userAction('reset-traffic', (id) => users.resetTraffic(id));
     userAction('regenerate-token', (id) => ({ urls: subUrls(ctx, users.regenerateToken(id)) }));
     userAction('regenerate-credentials', (id) => users.regenerateCredentials(id));
 
     s.get('/api/admin/users/:id/configs', { preHandler: perm('users.read') }, async (req) => {
-      const id = idParam(req);
-      if (!users.get(id)) throw new HttpError(404, 'user not found');
-      return { items: core.configsFor(id).map((e) => ({ protocol: e.protocol, transport: e.transport, variant: e.variant ?? null, profileId: e.profileId ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
+      const id = ownedUser(req, idParam(req)).id;
+      return { items: (await core.configsFor(id)).map((e) => ({ protocol: e.protocol, transport: e.transport, security: entryProfile(e).security, variant: e.variant ?? null, profileId: e.profileId ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
     });
 
     s.get('/api/admin/users/:id/traffic', { preHandler: perm('users.read') }, async (req) => {
-      const id = idParam(req);
+      const id = ownedUser(req, idParam(req)).id;
       const days = Math.min(Number((req.query as any).days) || 30, 365);
       const rows = db.prepare('SELECT bucket, protocol, up, down FROM traffic_logs WHERE user_id = ? AND bucket >= ? ORDER BY bucket').all(id, Date.now() - days * 86_400_000) as any[];
       const byDay = new Map<string, { day: string; up: number; down: number }>();
@@ -327,8 +432,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
 
     s.get('/api/admin/users/:id/activity', { preHandler: perm('users.read') }, async (req) => {
-      const u = users.get(idParam(req));
-      if (!u) throw new HttpError(404, 'user not found');
+      const u = ownedUser(req, idParam(req));
       return activity.list({ page: 1, pageSize: 50, target: u.username });
     });
 
@@ -359,8 +463,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
 
     s.post('/api/admin/users/:id/disconnect', { preHandler: perm('users.write') }, async (req) => {
-      const u = users.get(idParam(req));
-      if (!u) throw new HttpError(404, 'user not found');
+      const u = ownedUser(req, idParam(req));
       const closed = core.conns.disconnectUser(u.id);
       activity.log('admin', actor(req), 'connections.disconnect_user', u.username, { closed }, req.ip);
       return { ok: true, closed };
@@ -379,6 +482,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       );
       let done = 0;
       const names: string[] = [];
+      if (b.action === 'renew' && !b.days) throw new HttpError(400, 'days required');
       // set-protocols changes how many configs each user generates: check every creator's quota delta first
       const planned = new Map<number, number>();
       if (b.action === 'set-protocols') {
@@ -394,6 +498,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         for (const [creator, delta] of deltas) assertQuota(creator, delta);
       }
       db.transaction(() => {
+        // renewal re-reserves the credit of users whose expiry released it; inside this transaction a refusal
+        // for one user rolls back every reservation and every renew of the batch
+        if (b.action === 'renew') for (const id of b.ids) if (users.get(id)?.createdBy != null) ctx.operators.reserveRenewal(id);
         for (const id of b.ids) {
           const u = users.get(id);
           if (!u) continue;
@@ -410,9 +517,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
             db.prepare('DELETE FROM users WHERE id = ?').run(id);
           }
           else if (b.action === 'renew') {
-            if (!b.days) throw new HttpError(400, 'days required');
             const base = u.expireAt && u.expireAt > Date.now() ? u.expireAt : Date.now();
-            db.prepare('UPDATE users SET expire_at = ?, updated_at = ? WHERE id = ?').run(base + b.days * 86_400_000, Date.now(), id);
+            db.prepare('UPDATE users SET expire_at = ?, updated_at = ? WHERE id = ?').run(base + b.days! * 86_400_000, Date.now(), id);
           } else if (b.action === 'reset-traffic') db.prepare('UPDATE users SET used_up = 0, used_down = 0, last_reset_at = ? WHERE id = ?').run(Date.now(), id);
           else if (b.action === 'set-protocols') {
             if (!b.protocols) throw new HttpError(400, 'protocols required');
@@ -422,6 +528,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         }
       })();
       if (b.action === 'regenerate-token') for (const id of b.ids) if (users.get(id)) users.regenerateToken(id);
+      db.flush();
       users.changed();
       activity.log('admin', actor(req), `users.bulk_${b.action.replace(/-/g, '_')}`, `${done} users`, { users: names.slice(0, 100), days: b.days, protocols: b.protocols }, req.ip);
       return { ok: true, affected: done };
@@ -433,13 +540,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
 
     // ------------------------------------------------------------ subscriptions
-    s.get('/api/admin/subscriptions', { preHandler: perm('users.read') }, async () => {
+    s.get('/api/admin/subscriptions', { preHandler: perm('users.read') }, async (req) => {
       const rows = db.prepare('SELECT user_id, MAX(last_access_at) last_access_at, SUM(access_count) access_count FROM subscriptions WHERE revoked_at IS NULL GROUP BY user_id').all() as any[];
       const m = new Map(rows.map((r) => [r.user_id, r]));
       const ua = db.prepare('SELECT user_id, last_user_agent FROM subscriptions WHERE revoked_at IS NULL AND last_user_agent IS NOT NULL').all() as any[];
       const uam = new Map(ua.map((r) => [r.user_id, r.last_user_agent]));
       return {
-        items: users.all().map((u) => ({
+        items: users.all().filter((u) => !isOperator(req) || u.createdBy === me(req).id).map((u) => ({
           id: u.id, username: u.username, effectiveStatus: u.effectiveStatus, urls: subUrls(ctx, users.subToken(u.id)),
           lastAccessAt: m.get(u.id)?.last_access_at ?? null, accessCount: m.get(u.id)?.access_count ?? 0, lastUserAgent: uam.get(u.id) ?? null
         }))
@@ -475,7 +582,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const p = paramsFor(u, ib, ep, b.name);
       return { link: shareLink(p), xray: outboundFromParams(p, b.name), singbox: singboxOutbound({ protocol: p.protocol, transport: p.transport, inboundTag: ib.tag, remark: b.name, link: '', endpoint: ep, params: p as any }, b.name) };
     };
-    s.get('/api/admin/configurations', { preHandler: perm('users.read') }, async () => ({ items: (db.prepare('SELECT * FROM configurations ORDER BY id DESC').all() as any[]).map(mapCfg) }));
+    s.get('/api/admin/configurations', { preHandler: perm('configs.write') }, async () => ({ items: (db.prepare('SELECT * FROM configurations ORDER BY id DESC').all() as any[]).map(mapCfg) }));
     s.post('/api/admin/configurations/preview', { preHandler: perm('configs.write') }, async (req) => previewCfg(parseBody(cfgBody, req.body)));
     s.post('/api/admin/configurations', { preHandler: perm('configs.write') }, async (req) => {
       const b = parseBody(cfgBody, req.body);
@@ -501,7 +608,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       activity.log('admin', actor(req), 'configs.delete', String(id), null, req.ip);
       return { ok: true };
     });
-    s.get('/api/admin/configurations/:id/export', { preHandler: perm('users.read') }, async (req) => {
+    s.get('/api/admin/configurations/:id/export', { preHandler: perm('configs.write') }, async (req) => {
       const cur = db.prepare('SELECT * FROM configurations WHERE id = ?').get(idParam(req)) as any;
       if (!cur) throw new HttpError(404, 'not found');
       return previewCfg(parseBody(cfgBody, mapCfg(cur)));
@@ -523,12 +630,15 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     s.put('/api/admin/protocols/:name', { preHandler: perm('protocols.manage') }, async (req) => {
       const name = (req.params as any).name;
-      if (!['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto'].includes(name)) throw new HttpError(404, 'unknown protocol');
+      if (!['xray', 'vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto', 'sudoku'].includes(name)) throw new HttpError(404, 'unknown protocol');
       const { enabled } = parseBody(z.object({ enabled: z.boolean() }), req.body);
       db.prepare('UPDATE protocols SET enabled = ? WHERE name = ?').run(enabled ? 1 : 0, name);
       if (name === 'xray') {
         if (enabled) await core.xray.start().catch((e) => ctx.logs.event('error', 'protocol', `xray start failed: ${(e as Error).message}`));
         else await core.xray.stop();
+      } else if (name === 'sudoku') {
+        if (enabled) await core.sudoku.start().catch((e) => ctx.logs.event('error', 'protocol', `sudoku start failed: ${(e as Error).message}`));
+        else await core.sudoku.stop();
       } else await core.syncAdapters();
       if (name === 'mtproto') await core.mtproto.sync(users.adapterUsers());
       activity.log('admin', actor(req), 'protocols.toggle', name, { enabled }, req.ip);
@@ -723,11 +833,110 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
     s.put('/api/admin/mtproto/settings', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(patchOf(mtprotoSettingsSchema), req.body);
+      // stamp the sponsored-channel changes so the UI can show when they were last edited
+      if (b.adTag !== undefined || b.adTagEnabled !== undefined || b.adTagChannel !== undefined) b.adTagUpdatedAt = Date.now();
       const next = ctx.settings.update('mtproto', b as any);
       core.invalidatePreview();
       await core.mtproto.sync(users.adapterUsers());
       activity.log('admin', actor(req), 'mtproto.settings', null, b, req.ip);
       return next;
+    });
+
+    // ------------------------------------------------------------ Sudoku
+    s.get('/api/admin/sudoku', { preHandler: perm('dashboard.read') }, async () => core.sudoku.status());
+    s.post('/api/admin/sudoku/install', { preHandler: perm('protocols.manage') }, async (req) => {
+      try {
+        const r = await core.sudoku.install();
+        activity.log('admin', actor(req), 'sudoku.install', null, null, req.ip);
+        return r;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.post('/api/admin/sudoku/start', { preHandler: perm('protocols.manage') }, async (req) => {
+      try {
+        await core.sudoku.start();
+        activity.log('admin', actor(req), 'sudoku.start', null, null, req.ip);
+        return await core.sudoku.status();
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.post('/api/admin/sudoku/stop', { preHandler: perm('protocols.manage') }, async (req) => {
+      await core.sudoku.stop();
+      activity.log('admin', actor(req), 'sudoku.stop', null, null, req.ip);
+      return await core.sudoku.status();
+    });
+    s.post('/api/admin/sudoku/restart', { preHandler: perm('protocols.manage') }, async (req) => {
+      try {
+        await core.sudoku.restart();
+        activity.log('admin', actor(req), 'sudoku.restart', null, null, req.ip);
+        return await core.sudoku.status();
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.put('/api/admin/sudoku/settings', { preHandler: perm('protocols.manage') }, async (req) => {
+      const b = parseBody(z.object({ port: z.number().int().min(1).max(65535).optional(), controllerPort: z.number().int().min(1).max(65535).optional() }), req.body);
+      if (b.port !== undefined) core.sudoku.setPort(b.port);
+      if (b.controllerPort !== undefined) core.sudoku.setControllerPort(b.controllerPort);
+      // rewrite config if installed
+      try { core.sudoku.writeConfig(); } catch { /* ignore */ }
+      activity.log('admin', actor(req), 'sudoku.settings', null, b, req.ip);
+      return await core.sudoku.status();
+    });
+    s.get('/api/admin/sudoku/users', { preHandler: perm('users.read') }, async () => ({ items: core.sudoku.listUsers(), live: await (async () => { try { return await core.sudoku.fetchUsers(); } catch { return null; } })() }));
+    s.post('/api/admin/sudoku/users', { preHandler: perm('users.write') }, async (req) => {
+      const b = parseBody(z.object({ alias: z.string().trim().min(1).max(64), bandwidthUp: z.number().min(0).max(10000).default(0), bandwidthDown: z.number().min(0).max(10000).default(0), data: z.number().min(0).max(1_000_000).default(0), blocked: z.boolean().default(false), expiresAt: z.number().min(0).default(0) }), req.body);
+      try {
+        const u = await core.sudoku.createUser({ ...b, expiresAt: b.expiresAt });
+        activity.log('admin', actor(req), 'sudoku.user.create', u.alias, b, req.ip);
+        return u;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.put('/api/admin/sudoku/users/:id', { preHandler: perm('users.write') }, async (req) => {
+      const id = String((req.params as any).id);
+      const b = parseBody(z.object({ alias: z.string().trim().min(1).max(64).optional(), bandwidthUp: z.number().min(0).max(10000).optional(), bandwidthDown: z.number().min(0).max(10000).optional(), data: z.number().min(0).max(1_000_000).optional(), blocked: z.boolean().optional(), expiresAt: z.number().min(0).optional() }), req.body);
+      try {
+        const u = await core.sudoku.updateUser(id, { alias: b.alias, bandwidthUp: b.bandwidthUp, bandwidthDown: b.bandwidthDown, data: b.data, blocked: b.blocked, expiresAt: b.expiresAt });
+        activity.log('admin', actor(req), 'sudoku.user.update', u.alias, b, req.ip);
+        return u;
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.delete('/api/admin/sudoku/users/:id', { preHandler: perm('users.write') }, async (req) => {
+      const id = String((req.params as any).id);
+      await core.sudoku.deleteUser(id);
+      activity.log('admin', actor(req), 'sudoku.user.delete', id, null, req.ip);
+      return { ok: true };
+    });
+    s.post('/api/admin/sudoku/users/:id/export-link', { preHandler: perm('protocols.manage') }, async (req) => {
+      const id = String((req.params as any).id);
+      const b = parseBody(z.object({ publicHost: z.string().trim().max(253).default('') }), req.body ?? {});
+      try {
+        const host = b.publicHost || core.httpsName()?.name || core.directName() || '';
+        const port = core.sudoku.port();
+        const ph = host ? `${host}:${port}` : '';
+        const link = await core.sudoku.exportUserLink(id, ph);
+        return { link };
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    });
+    s.post('/api/admin/sudoku/export-link', { preHandler: perm('protocols.manage') }, async (req) => {
+      const b = parseBody(z.object({ publicHost: z.string().trim().max(253).default('') }), req.body ?? {});
+      try {
+        const host = b.publicHost || core.httpsName()?.name || core.directName() || '';
+        const port = core.sudoku.port();
+        const ph = host ? `${host}:${port}` : '';
+        const link = await core.sudoku.exportLink(ph);
+        return { link };
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
     });
 
     // ------------------------------------------------------------ servers
@@ -875,10 +1084,21 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         total: (db.prepare(`SELECT COUNT(*) c FROM events ${w}`).get(...args) as { c: number }).c
       };
     });
-    s.get('/api/admin/notifications', { preHandler: perm('dashboard.read') }, async () => ctx.notifications.list(50));
+    s.get('/api/admin/notifications', { preHandler: perm('dashboard.read') }, async (req) => {
+      const q = parseBody(z.object({ level: z.enum(['info', 'warn', 'error']).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }), req.query);
+      return ctx.notifications.list(q);
+    });
     s.post('/api/admin/notifications/read', { preHandler: perm('dashboard.read') }, async () => {
       ctx.notifications.markAllRead();
       return { ok: true };
+    });
+    s.post('/api/admin/notifications/:id/read', { preHandler: perm('dashboard.read') }, async (req) => {
+      const { id } = parseBody(z.object({ id: z.coerce.number().int().min(1) }), req.params);
+      return { ok: ctx.notifications.markRead(id) };
+    });
+    s.post('/api/admin/notifications/:id/retry', { preHandler: perm('dashboard.read') }, async (req) => {
+      const { id } = parseBody(z.object({ id: z.coerce.number().int().min(1) }), req.params);
+      return { ok: ctx.notifications.retry(id) };
     });
 
     // ------------------------------------------------------------ telegram bot
@@ -1017,12 +1237,23 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         throw new HttpError(400, (e as Error).message);
       }
     });
+    s.get('/api/admin/backup/schedule', { preHandler: perm('backup.manage') }, async () => ctx.backupSchedule.status());
+    s.put('/api/admin/backup/schedule', { preHandler: perm('backup.manage') }, async (req) => {
+      const b = parseBody(z.object({ enabled: z.boolean().optional(), everyHours: z.number().int().min(1).max(720).optional(), keep: z.number().int().min(1).max(100).optional() }), req.body);
+      const r = ctx.backupSchedule.save(b);
+      activity.log('admin', actor(req), 'backup.schedule', null, r, req.ip);
+      return r;
+    });
     s.get('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async () => ({ items: ctx.snapshots.list() }));
     s.post('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async (req) => {
       const { note } = parseBody(z.object({ note: z.string().max(200).optional() }), req.body);
       const r = ctx.snapshots.create(note ?? null);
       activity.log('admin', actor(req), 'backup.snapshot', r.file, null, req.ip);
       return r;
+    });
+    s.get('/api/admin/backup/snapshots/:id/verify', { preHandler: perm('backup.manage') }, async (req) => {
+      const id = idParam(req);
+      return ctx.snapshots.verify(id);
     });
     s.get('/api/admin/backup/snapshots/:id/download', { preHandler: perm('backup.manage') }, async (req, reply) => {
       const p = ctx.snapshots.pathOf(idParam(req));
@@ -1037,7 +1268,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       return { ok: true };
     });
     s.post('/api/admin/backup/snapshots/:id/restore', { preHandler: perm('backup.manage') }, async (req) => {
+      if (me(req).role !== 'owner') throw new HttpError(403, 'owner only');
       const { confirm } = parseBody(z.object({ confirm: z.literal(true) }), req.body);
+      try { ctx.snapshots.create('pre-restore', 'snapshot'); } catch { /* best-effort */ }
       void confirm;
       try {
         ctx.snapshots.scheduleRestore(idParam(req));
@@ -1148,28 +1381,63 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       return value;
     });
 
-    s.get('/api/admin/system', { preHandler: perm('dashboard.read') }, async () => ({
-      version: ctx.config.version,
-      node: process.version,
-      dbDriver: ctx.db.driver,
-      schemaVersion: schemaVersion(),
-      dataDir: ctx.config.dataDir,
-      keySource: ctx.keySource,
-      startedAt: ctx.startedAt,
-      publicPort: core.publicPort,
-      panelUrl: ctx.publicUrl.value?.panelUrl ?? null,
-      capabilities: core.capabilities,
-      services: {
-        xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, restarts: core.xray.restarts },
-        mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
-        publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort, learned: ctx.publicUrl.savedOrigin || null, httpsName: core.httpsName()?.name ?? null },
-        gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
-      },
-      memory: process.memoryUsage(),
-      os: (() => { const m = core.sys.memory(); const c = core.sys.cpu(); return { total: m.total, free: m.free, used: m.used, memScope: m.scope, hostTotal: m.hostTotal, load: os.loadavg(), uptime: os.uptime(), cpus: c.effective, hostCpus: c.hostCores, cpuScope: c.scope, platform: `${process.platform}/${process.arch}` }; })(),
-      specs: core.serverSpecs(),
-      health: db.prepare('SELECT * FROM system_health WHERE ts > ? ORDER BY ts').all(Date.now() - 24 * 3600_000)
-    }));
+    s.get('/api/admin/system', { preHandler: perm('dashboard.read') }, async (req) => {
+      // chart window: 1 h .. 7 d. Up to 24 h every one-minute sample is returned; longer windows are averaged into
+      // at most 480 buckets so the answer stays small and the chart stays readable.
+      const rawHours = Number((req.query as { hours?: string }).hours);
+      const hours = Number.isFinite(rawHours) && rawHours >= 1 ? Math.min(168, Math.round(rawHours)) : 24;
+      const since = Date.now() - hours * 3_600_000;
+      const bucket = hours <= 24 ? 0 : Math.ceil((hours * 3_600_000) / 480);
+      const health = bucket
+        ? db
+            .prepare(
+              `SELECT CAST(ts / ? AS INTEGER) * ? AS ts, AVG(cpu_pct) AS cpu_pct, MAX(rss_bytes) AS rss_bytes,
+                      AVG(mem_total) AS mem_total, AVG(mem_free) AS mem_free, AVG(load1) AS load1,
+                      MAX(xray_up) AS xray_up, MAX(mtproto_up) AS mtproto_up, MAX(conns) AS conns
+                 FROM system_health WHERE ts > ? GROUP BY CAST(ts / ? AS INTEGER) ORDER BY ts`
+            )
+            .all(bucket, bucket, since, bucket)
+        : db.prepare('SELECT * FROM system_health WHERE ts > ? ORDER BY ts').all(since);
+      const mem = core.sys.memory();
+      const disk = core.sys.disk(ctx.config.dataDir);
+      const backup = ctx.backupSchedule.status();
+      const errorsLastHour = (db.prepare("SELECT COUNT(*) AS n FROM events WHERE ts > ? AND level = 'error'").get(Date.now() - 3_600_000) as { n: number }).n;
+      const verdict = buildHealth({
+        memory: { used: mem.used, total: mem.total },
+        disk: disk ? { used: disk.used, total: disk.total } : null,
+        xray: { enabled: core.protocolEnabled('xray'), state: core.xray.state },
+        mtproto: { enabled: ctx.settings.mtproto.enabled, running: core.mtproto.health().running },
+        errorsLastHour,
+        backup: { enabled: backup.enabled, lastRunAt: backup.lastRunAt, everyHours: backup.everyHours, lastError: backup.lastError },
+        now: Date.now()
+      });
+      return {
+        version: ctx.config.version,
+        node: process.version,
+        dbDriver: ctx.db.driver,
+        schemaVersion: schemaVersion(),
+        dataDir: ctx.config.dataDir,
+        keySource: ctx.keySource,
+        startedAt: ctx.startedAt,
+        publicPort: core.publicPort,
+        panelUrl: ctx.publicUrl.value?.panelUrl ?? null,
+        capabilities: core.capabilities,
+        services: {
+          xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, restarts: core.xray.restarts },
+          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+          publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort, learned: ctx.publicUrl.savedOrigin || null, httpsName: core.httpsName()?.name ?? null },
+          gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
+        },
+        memory: process.memoryUsage(),
+        os: (() => { const m = core.sys.memory(); const c = core.sys.cpu(); return { total: m.total, free: m.free, used: m.used, memScope: m.scope, hostTotal: m.hostTotal, load: os.loadavg(), uptime: os.uptime(), cpus: c.effective, hostCpus: c.hostCores, cpuScope: c.scope, platform: `${process.platform}/${process.arch}` }; })(),
+        specs: core.serverSpecs(),
+        healthStatus: verdict.status,
+        checks: verdict.checks,
+        backup,
+        healthWindow: { hours, bucketMs: bucket || 60_000 },
+        health
+      };
+    });
     s.post('/api/admin/system/capabilities', { preHandler: perm('system.manage') }, async () => {
       const { detectCapabilities } = await import('../services/capabilities.js');
       core.capabilities = await detectCapabilities(ctx.config.dataDir);

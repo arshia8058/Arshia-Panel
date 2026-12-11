@@ -1,0 +1,10 @@
+{
+  "driver": "node",
+  "users": 1000,
+  "durationMs": 12477,
+  "requests": 970,
+  "ok": 609,
+  "fail": 361,
+  "restarts": 0,
+  "errorsSample": []
+}

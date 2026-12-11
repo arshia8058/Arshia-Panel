@@ -11,6 +11,7 @@ export function mtprotoProbe(host: string, port: number, secretHex: string, dc =
   return new Promise((resolve) => {
     const secret = Buffer.from(secretHex.replace(/^dd/, '').slice(0, 32), 'hex');
     const s = net.connect({ host, port });
+    try { (s as any).setKeepAlive(true, 60_000, 30_000, 3); } catch { try { (s as any).setKeepAlive(true, 60_000); } catch { /* best-effort */ } }
     const nonce = crypto.randomBytes(16);
     let enc: Ctr, dec: Ctr;
     let buf = Buffer.alloc(0);

@@ -12,6 +12,22 @@ interface Conn {
   ip: string;
   client: net.Socket;
   upstream: net.Socket | null;
+  route: 'direct' | 'middle' | 'pending';
+  closed: boolean;
+  closeReason?: string;
+}
+
+const KEEPALIVE_IDLE_MS = 60_000;
+const KEEPALIVE_INTERVAL_MS = 30_000;
+const KEEPALIVE_COUNT = 3;
+
+function applyTcpKeepAlive(sock: net.Socket | null | undefined) {
+  if (!sock) return;
+  try {
+    (sock as any).setKeepAlive(true, KEEPALIVE_IDLE_MS, KEEPALIVE_INTERVAL_MS, KEEPALIVE_COUNT);
+  } catch {
+    try { (sock as any).setKeepAlive(true, KEEPALIVE_IDLE_MS); } catch { /* best-effort */ }
+  }
 }
 
 export interface MtprotoDeps {
@@ -208,15 +224,21 @@ export class MtprotoAdapter implements ProtocolAdapter {
     this.counters.set(userId, e);
   }
 
-  private close(c: Conn) {
+  private close(c: Conn, reason?: string) {
+    if (c.closed) return;
+    c.closed = true;
+    if (reason) c.closeReason = reason;
     this.conns.delete(c);
-    c.client.destroy();
-    c.upstream?.destroy();
+    try { c.client.destroy(); } catch { /* ignore */ }
+    try { c.upstream?.destroy(); } catch { /* ignore */ }
+    const dur = Date.now() - c.startedAt;
+    this.d.log('info', `[mtproto] ${c.route} connection closed: user=${c.userId} duration=${dur}ms reason=${c.closeReason || 'normal'} at=${new Date().toISOString()}`);
   }
 
   /** Handle a raw TCP connection whose first bytes (`head`, ≥ 64 bytes) are not HTTP. */
   handle(sock: net.Socket, head: Buffer) {
     sock.setNoDelay(true);
+    applyTcpKeepAlive(sock);
     if (!this.d.enabled()) return sock.destroy();
     const ip = (sock.remoteAddress || '').replace(/^::ffff:/, '');
     // replay protection against active probing
@@ -256,10 +278,12 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const dcAddr = this.d.dcs()[String(dcId)];
     if (!dcAddr) return sock.destroy();
     this.totalConnections++;
-    const conn: Conn = { id: crypto.randomUUID(), startedAt: Date.now(), userId, ip, client: sock, upstream: null };
-    this.conns.add(conn);
     const tag = this.adTag();
-    if (tag && this.me?.ready) return this.viaMiddle(conn, hs, head, dcId, dcAddr, tag);
+    const route: 'direct' | 'middle' = (tag && this.me?.ready) ? 'middle' : 'direct';
+    const conn: Conn = { id: crypto.randomUUID(), startedAt: Date.now(), userId, ip, client: sock, upstream: null, route, closed: false };
+    this.conns.add(conn);
+    this.d.log('info', `[mtproto] ${route} connection opened: user=${userId} at=${new Date(conn.startedAt).toISOString()}`);
+    if (route === 'middle') return this.viaMiddle(conn, hs, head, dcId, dcAddr, tag as Buffer);
     this.direct(conn, hs, head, dcId, dcAddr, []);
   }
 
@@ -270,6 +294,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const port = this.d.dcPort?.() ?? 443;
     const up = this.d.connectDc ? this.d.connectDc(dcAddr, port, this.d.connectTimeoutMs()) : net.connect({ host: dcAddr, port, timeout: this.d.connectTimeoutMs() });
     conn.upstream = up;
+    applyTcpKeepAlive(up);
     const dcHs = makeClientHandshake(hs.tag, hs.dc, null);
     const cDec: Ctr = hs.dec;
     const cEnc: Ctr = hs.enc;
@@ -296,6 +321,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
     up.on('connect', () => {
       up.setTimeout(0);
       up.setNoDelay(true);
+      applyTcpKeepAlive(up);
       connected = true;
       up.write(dcHs.packet);
       for (const b of pending.splice(0)) up.write(b);
@@ -305,18 +331,18 @@ export class MtprotoAdapter implements ProtocolAdapter {
       this.count(userId, 0, out.length);
       sock.write(out);
     });
-    const end = () => this.close(conn);
+    const end = (reason?: string) => this.close(conn, reason);
     up.on('timeout', () => {
       this.lastError = `timeout connecting to DC ${dcId} (${dcAddr})`;
-      end();
+      end('upstream timeout');
     });
     up.on('error', (e) => {
       this.lastError = `DC ${dcId}: ${e.message}`;
-      end();
+      end(`upstream error: ${e.message}`);
     });
-    up.on('close', end);
-    sock.on('error', end);
-    sock.on('close', end);
+    up.on('close', () => end('upstream closed'));
+    sock.on('error', (e) => end(`client error: ${e.message}`));
+    sock.on('close', () => end('client closed'));
     sock.resume();
   }
 
@@ -349,13 +375,14 @@ export class MtprotoAdapter implements ProtocolAdapter {
     };
     if (head.length > 64) onClient(head.subarray(64));
     sock.on('data', onClient);
-    const end = () => {
+    const end = (reason?: string) => {
       if (done) return;
       done = true;
-      this.close(conn);
+      if (reason) conn.closeReason = reason;
+      this.close(conn, reason);
     };
-    sock.on('error', end);
-    sock.on('close', end);
+    sock.on('error', (e) => end(`client error: ${e.message}`));
+    sock.on('close', () => end('client closed'));
     sock.resume();
     const addr = this.me!.pick(hs.dc);
     if (!addr) {
@@ -363,6 +390,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
       sock.removeListener('error', end);
       sock.removeListener('close', end);
       this.meFail(`no middle proxy for DC ${hs.dc}`);
+      conn.route = 'direct';
       return this.direct(conn, hs, Buffer.alloc(0), dcId, dcAddr, plainBuf.splice(0));
     }
     meConnect(addr, this.me!.secret!, this.d.connectTimeoutMs(), ourIp).then(
@@ -370,14 +398,15 @@ export class MtprotoAdapter implements ProtocolAdapter {
         if (done || !this.conns.has(conn)) return void s.sock.destroy();
         session = s;
         conn.upstream = s.sock;
+        applyTcpKeepAlive(s.sock);
         this.meActive++;
         this.meTotal++;
         this.meLastOkAt = Date.now();
         let counted = true;
-        const release = () => {
+        const release = (reason?: string) => {
           if (counted) this.meActive--;
           counted = false;
-          end();
+          end(reason);
         };
         s.sock.on('data', (d: Buffer) => {
           try {
@@ -390,7 +419,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
               } else if (t === RPC_SIMPLE_ACK) {
                 sock.write(hs.enc.update(framer.ack(p.subarray(12, 16))));
               } else if (t === RPC_CLOSE_EXT || t === RPC_CLOSE_CONN) {
-                return release();
+                return release('middle proxy closed connection');
               } else if (t === RPC_PING) {
                 const pong = Buffer.alloc(12);
                 pong.writeUInt32LE(RPC_PONG, 0);
@@ -400,16 +429,16 @@ export class MtprotoAdapter implements ProtocolAdapter {
             }
           } catch (e) {
             this.lastError = `middle proxy: ${(e as Error).message}`;
-            release();
+            release(`middle proxy error: ${(e as Error).message}`);
           }
         });
-        s.sock.on('error', release);
-        s.sock.on('close', release);
-        sock.on('close', release);
+        s.sock.on('error', (e) => release(`middle upstream error: ${e.message}`));
+        s.sock.on('close', () => release('middle upstream closed'));
+        sock.on('close', () => release('client closed'));
         try {
           for (const p of plainBuf.splice(0)) send(p);
-        } catch {
-          release();
+        } catch (e) {
+          release(`middle send error: ${(e as Error).message}`);
         }
       },
       (e: Error) => {
@@ -418,6 +447,8 @@ export class MtprotoAdapter implements ProtocolAdapter {
         sock.removeListener('data', onClient);
         sock.removeListener('error', end);
         sock.removeListener('close', end);
+        conn.route = 'direct';
+        this.d.log('warn', `[mtproto] middle proxy unavailable, falling back to direct DC: ${addr.host}:${addr.port}: ${e.message}`);
         this.direct(conn, hs, Buffer.alloc(0), dcId, dcAddr, plainBuf.splice(0));
       }
     );

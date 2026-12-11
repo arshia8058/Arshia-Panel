@@ -66,20 +66,48 @@ export const mtprotoSettingsSchema = z.object({
     '4': '149.154.167.91',
     '5': '91.108.56.100'
   }),
-  /** Sponsored-channel ad tag from @MTProxybot (32 hex). Empty = off (direct to DCs, no middle proxy). */
+  /** Sponsored-channel ad tag from @MTProxybot (32 hex). Empty = no tag stored (direct to DCs, no middle proxy). */
   adTag: z.string().trim().toLowerCase().regex(/^([0-9a-f]{32})?$/, 'ad tag must be 32 hex characters (from @MTProxybot) or empty').default(''),
+  /** Explicit on/off switch for the sponsored channel; off keeps the tag stored but sends traffic direct. */
+  adTagEnabled: z.boolean().default(true),
+  /** Channel name shown to the admin next to the tag (optional, display only; the promoted channel is set in @MTProxybot). */
+  adTagChannel: z.string().trim().max(64).default(''),
+  /** Last time the tag, its switch or the channel name changed (0 = never set). */
+  adTagUpdatedAt: z.number().int().nonnegative().default(0),
   connectTimeoutMs: z.number().int().min(1000).max(60000).default(10000)
+});
+
+export const notificationSettingsSchema = z.object({
+  enabled: z.boolean().default(true),
+  ownerBotOnly: z.boolean().default(true),
+  userExpiry: z.boolean().default(true),
+  userQuota: z.boolean().default(true),
+  userStatus: z.boolean().default(true),
+  serviceDown: z.boolean().default(true),
+  serviceRecovery: z.boolean().default(true),
+  resources: z.boolean().default(true),
+  backup: z.boolean().default(true),
+  database: z.boolean().default(true),
+  volumeWarnPercent: z.number().int().min(50).max(99).default(90),
+  cpuWarnPercent: z.number().int().min(50).max(99).default(90),
+  ramWarnPercent: z.number().int().min(50).max(99).default(90),
+  diskWarnPercent: z.number().int().min(50).max(99).default(95),
+  expiryWarnHours: z.number().int().min(1).max(720).default(24),
+  volumeWarnPercentUser: z.number().int().min(50).max(99).default(90),
+  cooldownMinutes: z.number().int().min(1).max(1440).default(60)
 });
 
 export type GeneralSettings = z.infer<typeof generalSettingsSchema>;
 export type NetworkSettings = z.infer<typeof networkSettingsSchema>;
 export type MtprotoSettings = z.infer<typeof mtprotoSettingsSchema>;
+export type NotificationSettings = z.infer<typeof notificationSettingsSchema>;
 export interface AllSettings {
   general: GeneralSettings;
   network: NetworkSettings;
   mtproto: MtprotoSettings;
+  notifications: NotificationSettings;
 }
-const SCHEMAS = { general: generalSettingsSchema, network: networkSettingsSchema, mtproto: mtprotoSettingsSchema } as const;
+const SCHEMAS = { general: generalSettingsSchema, network: networkSettingsSchema, mtproto: mtprotoSettingsSchema, notifications: notificationSettingsSchema } as const;
 type Section = keyof typeof SCHEMAS;
 
 export class SettingsService {

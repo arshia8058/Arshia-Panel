@@ -74,7 +74,7 @@ class FakeMtproto {
   }
 }
 
-async function setup(opts: { users: UserRow[]; historyDays?: number; geo?: boolean } = { users: [] }) {
+async function setup(opts: { users: UserRow[]; historyDays?: number; geo?: boolean; geoService?: any } = { users: [] }) {
   const db: DB = await openDatabase(':memory:', { driver: 'sqljs' });
   const gw = new FakeGateway();
   const xray = new FakeXray();
@@ -87,7 +87,7 @@ async function setup(opts: { users: UserRow[]; historyDays?: number; geo?: boole
     mtproto: mt,
     users: () => ({ get: (id: number) => users.get(id) ?? null, all: () => [...users.values()] }),
     inbounds: () => [{ tag: 'vless-ws', protocol: 'vless' }],
-    geo: { peek: () => ({ ip: '', country: null, isp: null, org: null, asn: null, state: 'unknown', at: null }) } as any,
+    geo: opts.geoService ?? ({ peek: () => ({ ip: '', country: null, isp: null, org: null, asn: null, state: 'unknown', at: null }) } as any),
     geoEnabled: () => opts.geo ?? false,
     historyDays: () => opts.historyDays ?? 90,
     log: () => undefined
@@ -174,6 +174,77 @@ describe('mobile IP change in Iran', () => {
     expect(s.shared).toBe(2);
     expect(s.unattributed).toBe(2);
     expect(s.activeUsers).toBe(0);
+  });
+});
+
+describe('IP data stability', () => {
+  class DeferredGeo {
+    private answers = new Map<string, { country: string | null; isp: string | null; org: string | null; asn: string | null }>();
+    private resolvers = new Map<string, (v: any) => void>();
+    pending: string[] = [];
+    peek(ip: string) {
+      const a = this.answers.get(ip);
+      if (a) return { ip, ...a, state: 'ok', at: 1 };
+      if (!this.pending.includes(ip)) this.pending.push(ip);
+      return { ip, country: null, isp: null, org: null, asn: null, state: 'pending', at: null };
+    }
+    lookup(ip: string) {
+      return new Promise((resolve) => this.resolvers.set(ip, resolve));
+    }
+    resolve(ip: string, a: { country: string | null; isp: string | null; org: string | null; asn: string | null }) {
+      this.answers.set(ip, a);
+      this.resolvers.get(ip)?.({ ip, ...a, state: 'ok', at: Date.now() });
+    }
+  }
+
+  it('writes a geo answer that arrives after the session ended into its history row', async () => {
+    const geo = new DeferredGeo();
+    const { db, gw, xray, svc } = await setup({ users: [userRow(1, 'ali')], geo: true, geoService: geo });
+    gw.add('short', '5.90.0.1', 'vless', 'vless-ws', 1000);
+    xray.online = [{ email: 'u1.vless-ws', ips: [{ ip: '5.90.0.1', lastSeen: 1 }] }];
+    await svc.poll();
+    expect(geo.pending).toEqual(['5.90.0.1']);
+    gw.drop('short');
+    await svc.poll();
+    const before = db.prepare('SELECT ended_at, country, isp FROM connection_sessions WHERE id = ?').get('short') as any;
+    expect(before.ended_at).toBeTruthy();
+    expect(before.country).toBeNull();
+
+    geo.resolve('5.90.0.1', { country: 'de', isp: 'Deutsche Telekom', org: 'DT', asn: 'AS3320' });
+    await new Promise((r) => setTimeout(r, 0));
+    const after = db.prepare('SELECT country, isp, asn FROM connection_sessions WHERE id = ?').get('short') as any;
+    expect(after).toEqual({ country: 'de', isp: 'Deutsche Telekom', asn: 'AS3320' });
+    expect(svc.history({ userId: 1 }).items[0]).toMatchObject({ source_ip: '5.90.0.1', country: 'de' });
+  });
+
+  it('puts known geo data on the row from the first poll', async () => {
+    const geo = {
+      peek: (ip: string) => ({ ip, country: 'ir', isp: 'MCI', org: 'MCI', asn: 'AS197207', state: 'ok', at: 1 })
+    } as any;
+    const { db, gw, xray, svc } = await setup({ users: [userRow(1, 'ali')], geo: true, geoService: geo });
+    gw.add('a', '5.91.0.1', 'vless', 'vless-ws', 1000);
+    xray.online = [{ email: 'u1.vless-ws', ips: [{ ip: '5.91.0.1', lastSeen: 1 }] }];
+    await svc.poll();
+    const row = db.prepare('SELECT country, isp, asn FROM connection_sessions WHERE id = ?').get('a') as any;
+    expect(row).toEqual({ country: 'ir', isp: 'MCI', asn: 'AS197207' });
+  });
+
+  it('clears the shared flag when the core becomes unambiguous about the IP', async () => {
+    const { gw, xray, svc } = await setup({ users: [userRow(1, 'ali'), userRow(2, 'sara')], geo: false });
+    gw.add('a', '5.92.0.1', 'vless', 'vless-ws', 1000);
+    xray.online = [
+      { email: 'u1.vless-ws', ips: [{ ip: '5.92.0.1', lastSeen: 1 }] },
+      { email: 'u2.vless-ws', ips: [{ ip: '5.92.0.1', lastSeen: 1 }] }
+    ];
+    await svc.poll();
+    expect(svc.stats().shared).toBe(1);
+    expect(svc.stats().activeUsers).toBe(0);
+
+    xray.online = [{ email: 'u1.vless-ws', ips: [{ ip: '5.92.0.1', lastSeen: 1 }] }];
+    await svc.poll();
+    expect(svc.stats().shared).toBe(0);
+    expect(svc.stats().activeUsers).toBe(1);
+    expect(svc.userSummary(1).active).toBe(1);
   });
 });
 

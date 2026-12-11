@@ -216,6 +216,14 @@ describe('MTProto middle proxy (ad tag)', () => {
     expect(p.proxies.has(3)).toBe(false);
   });
 
+  it('stores an explicit sponsored-channel switch, channel name and last update', () => {
+    const s = mtprotoSettingsSchema.parse({});
+    expect(s.adTagEnabled).toBe(true);
+    expect(s.adTagChannel).toBe('');
+    expect(s.adTagUpdatedAt).toBe(0);
+    expect(mtprotoSettingsSchema.parse({ adTag: AD_TAG, adTagEnabled: false }).adTagEnabled).toBe(false);
+  });
+
   it('validates the ad tag setting (32 hex or empty)', () => {
     expect(mtprotoSettingsSchema.parse({}).adTag).toBe('');
     expect(mtprotoSettingsSchema.parse({ adTag: 'AB'.repeat(16) }).adTag).toBe('ab'.repeat(16));
