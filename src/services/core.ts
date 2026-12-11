@@ -748,7 +748,13 @@ export class PanelCore {
           const ph = host ? `${host}:${port}` : '';
           const link = this.sudoku.exportUserLink(su.id, ph);
           const ep: Endpoint = { serverId: null, name: 'sudoku', address: host || '127.0.0.1', port, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: '' };
-          list.push({ protocol: 'sudoku', transport: 'raw', variant: 'Sudoku', inboundTag: 'sudoku', remark: `Sudoku · ${row.username}`, link, endpoint: ep, params: {} });
+          const remainingBytes = row.quotaBytes > 0 ? Math.max(0, row.quotaBytes - row.used) : null;
+          const remainingDays = row.expireAt ? Math.max(0, Math.ceil((row.expireAt - Date.now()) / 86_400_000)) : null;
+          const parts: string[] = [];
+          if (remainingBytes !== null) parts.push(`${(remainingBytes / 1e9).toFixed(2)} GB left`);
+          if (remainingDays !== null) parts.push(`${remainingDays} d left`);
+          const remark = `Sudoku · ${row.username}${parts.length ? ` · ${parts.join(' · ')}` : ''}`;
+          list.push({ protocol: 'sudoku', transport: 'raw', variant: 'Sudoku', inboundTag: 'sudoku', remark, link, endpoint: ep, params: {} });
         }
       } catch (e) {
         this.logs?.event?.('error', 'sudoku', `subscription link failed: ${(e as Error).message}`);
