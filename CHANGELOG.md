@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.6] - 2026-12-11
+Service stability tests and health checks.
+
 ## [1.12.5] - 2026-12-11
 Crash recovery tests and restore safety checks.
 
