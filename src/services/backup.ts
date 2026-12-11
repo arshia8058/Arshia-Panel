@@ -116,6 +116,12 @@ export class SnapshotService {
     const buf = fs.readFileSync(tmp);
     if (buf.length < 16 || buf.toString('ascii', 0, 16) !== 'SQLite format 3\0') throw new Error('backup produced an invalid database');
     fs.renameSync(tmp, file);
+    // keep Sudoku users alongside the database snapshot when they exist
+    const sudokuUsers = path.join(this.dataDir, 'sudoku', 'users.json');
+    if (fs.existsSync(sudokuUsers)) {
+      fs.copyFileSync(sudokuUsers, `${file}.sudoku-users.json`);
+      fs.chmodSync(`${file}.sudoku-users.json`, 0o600);
+    }
     const size = fs.statSync(file).size;
     const checksum = this.sha256(file);
     // store checksum when the column exists (migration 10); older schemas keep working
@@ -188,9 +194,24 @@ export function applyPendingRestore(dataDir: string, dbFile: string): string | n
       const h = crypto.createHash('sha256'); h.update(buf);
       if (h.digest('hex') !== parsed.checksum) throw new Error('snapshot checksum mismatch');
     }
+    // Sudoku users are stored outside the database; restore them atomically with it when present
+    const sudokuSidecar = path.join(dataDir, 'backups', `${file}.sudoku-users.json`);
+    let sudokuBackup: string | null = null;
+    if (fs.existsSync(sudokuSidecar)) {
+      const raw = fs.readFileSync(sudokuSidecar, 'utf8');
+      const parsedUsers = JSON.parse(raw);
+      if (!Array.isArray(parsedUsers)) throw new Error('invalid sudoku users backup');
+      sudokuBackup = raw;
+    }
     if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, `${dbFile}.pre-restore`);
+    const sudokuUsers = path.join(dataDir, 'sudoku', 'users.json');
+    if (fs.existsSync(sudokuUsers)) fs.copyFileSync(sudokuUsers, `${sudokuUsers}.pre-restore`);
     for (const ext of ['-wal', '-shm']) fs.rmSync(dbFile + ext, { force: true });
     fs.copyFileSync(src, dbFile);
+    if (sudokuBackup) {
+      fs.mkdirSync(path.join(dataDir, 'sudoku'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(sudokuUsers, sudokuBackup, { mode: 0o600 });
+    }
     return file;
   } finally {
     fs.rmSync(marker, { force: true });
