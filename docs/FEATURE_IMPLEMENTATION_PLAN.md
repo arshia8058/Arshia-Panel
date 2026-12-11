@@ -76,9 +76,9 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 - Remaining: client compatibility checks.
 
 14. Frontend/mobile
-- Status: PARTIAL
-- Files: frontend/src
-- Remaining: responsive verification.
+- Status: TESTING
+- Files: frontend/src, docs/BROWSER-E2E.md
+- Remaining: soft-keyboard and touch-gesture checks; all checked pages passed 320-430 px overflow checks.
 
 15. Security
 - Status: PARTIAL

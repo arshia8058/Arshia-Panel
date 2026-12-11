@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.10] - 2026-12-11
+Browser E2E and mobile viewport checks.
+
 ## [1.12.9] - 2026-12-11
 High-load HTTP tests with measured latency, memory, CPU and event loop lag.
 
