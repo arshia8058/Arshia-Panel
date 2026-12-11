@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.4] - 2026-12-11
+Expired access tests for Sudoku.
+
 ## [1.12.3] - 2026-12-11
 Sudoku backup/restore tests and atomic snapshot sidecar for Sudoku users.
 
