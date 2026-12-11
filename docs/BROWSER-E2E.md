@@ -1,7 +1,7 @@
 # Browser and Mobile E2E Checks
 
 Date: 2026-12-11
-Build: Arshia-Panel v1.12.11, local temporary data directory
+Build: Arshia-Panel v1.12.12, local temporary data directory
 
 ## Browser checks
 - Login with the temporary owner account: PASS
@@ -26,7 +26,7 @@ The cloud browser was switched to touch emulation. Touch start and touch end eve
 - Fill text and number fields inside the modal: PASS
 - Create user `e2e-touch-user` by touch submit: PASS
 - User card showed `۳ GiB` and `۷ روز`: PASS
-- Delete confirmation by normal click: PASS
+- Delete confirmation: PASS
 - Empty state returned after deletion: PASS
 
 ## Mobile viewport checks
@@ -44,8 +44,22 @@ Checked with a real browser at 320, 360, 375, 390, 412 and 430 px.
 - Create-user modal stayed inside the viewport and its body scrolled.
 - Submit button stayed visible in the modal footer at 375 px.
 
+## Network failure checks
+Each case was injected at the browser network layer for `/api/admin/users`.
+
+- HTTP 500 with an error body: page stayed open and showed `boom-500` with `تلاش دوباره` (retry)
+- HTTP 429: page stayed open and showed `rate limited` with retry
+- Complete network failure: page stayed open and showed `ارتباط با سرور برقرار نشد` with retry
+- Invalid JSON with HTTP 200: before the fix the page became blank. After the fix it shows `پاسخ نامعتبر از سرور` with retry.
+- Restore after the injected failure: user list loaded again and the error state cleared.
+- HTTP 401 on one admin endpoint did not log out by itself, because `/api/auth/status` still returned an authenticated session. A real expired session makes the status call fail too and returns to login.
+
+## Fix
+`frontend/src/lib/api.ts` now treats a 200 response with a broken JSON body as an error. The page no longer crashes with a blank screen. The regression test is `tests/unit/api-invalid-json.test.ts`.
+
 ## Limits
 - A real soft keyboard is not available in the cloud browser. Keyboard open/close, visual viewport resize and keyboard-avoidance were not tested on a physical device.
 - Android emulator and physical phone were not available.
 - Touch was emulated through browser input events, not a physical touch screen.
 - Long-press, pinch-zoom and swipe gestures were not tested.
+- Network failure tests covered the users API. Every other API route was not injected one by one.

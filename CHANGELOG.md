@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.12] - 2026-12-11
+Network failure handling and invalid JSON guard.
+
 ## [1.12.11] - 2026-12-11
 Mobile touch interaction checks.
 

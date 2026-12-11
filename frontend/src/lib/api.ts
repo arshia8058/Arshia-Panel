@@ -43,11 +43,15 @@ export async function api<T = any>(method: string, url: string, body?: unknown, 
   }
   const text = await res.text();
   let data: any = null;
+  let validJson = true;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
+    validJson = false;
     data = text;
   }
+  // A 200 response with a broken JSON body must be an error, not data: pages expect an object.
+  if (res.ok && text && !validJson) throw new ApiError(res.status, 'پاسخ نامعتبر از سرور');
   if (!res.ok) {
     if (res.status === 401 && url.startsWith('/api/admin')) unauthorizedListeners.forEach((l) => l());
     const msg = (data && (data.error?.message ?? data.error)) || `خطای ${res.status}`;

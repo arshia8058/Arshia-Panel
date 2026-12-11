@@ -77,8 +77,8 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 
 14. Frontend/mobile
 - Status: TESTING
-- Files: frontend/src, docs/BROWSER-E2E.md
-- Remaining: real soft-keyboard, physical touch device, pinch-zoom and swipe checks; touch emulation and 320-430 px checks passed.
+- Files: frontend/src, docs/BROWSER-E2E.md, tests/unit/api-invalid-json.test.ts
+- Remaining: real soft-keyboard, physical touch device, pinch-zoom and swipe checks; touch emulation, network-failure handling and 320-430 px checks passed.
 
 15. Security
 - Status: PARTIAL
