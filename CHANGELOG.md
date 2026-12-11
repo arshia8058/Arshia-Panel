@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.2.1] - 2026-12-11
+Release v1.2.0: version bump and release packaging. Profiling/capacity diagnostics added under `scripts/diagnostics/` (no production code changes).
+
 ## [1.11.0] - 2026-12-10
 Faster panel with measured numbers, and a cleaner cache: the expensive work is paid once, nothing is cached blindly.
 - **Users list: filtering, sorting and paging moved into SQL.** It used to read every row (with the encrypted tokens) and
