@@ -76,6 +76,12 @@ export class SudokuService {
   private readonly maxRestartAttempts = 5;
   private restartTimer: NodeJS.Timeout | null = null;
   private stabilityTimer: NodeJS.Timeout | null = null;
+  private opQueue: Promise<unknown> = Promise.resolve();
+  private withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opQueue.then(fn, fn);
+    this.opQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   constructor(
     private readonly dataDir: string,
@@ -511,7 +517,8 @@ export class SudokuService {
   }
 
   async createUser(input: { alias: string; bandwidthUp?: number; bandwidthDown?: number; data?: number; blocked?: boolean; expiresAt?: number }): Promise<SudokuUser> {
-    if (!this.masterPrivateKey()) await this.ensureKeys();
+    return this.withLock(async () => {
+      if (!this.masterPrivateKey()) await this.ensureKeys();
     const priv = this.masterPrivateKey()!;
     const out = execFileSync(this.binaryPath, ['-keygen', '-more', priv], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
     const m = /Split Private Key:\s*([0-9a-fA-F]+)/.exec(out);
@@ -535,10 +542,12 @@ export class SudokuService {
     const cfgChanged = this.writeConfig();
     if (cfgChanged && this.state === 'running') await this.restart();
     return user;
+    });
   }
 
   async updateUser(id: string, patch: Partial<{ alias: string; bandwidthUp: number; bandwidthDown: number; data: number; blocked: boolean; expiresAt: number }>): Promise<SudokuUser> {
-    const users = this.readUsers();
+    return this.withLock(async () => {
+      const users = this.readUsers();
     const idx = users.findIndex((u) => u.id === id);
     if (idx < 0) throw new Error('user not found');
     const u = users[idx];
@@ -561,13 +570,16 @@ export class SudokuService {
     const cfgChanged = this.writeConfig();
     if (cfgChanged && this.state === 'running') await this.restart();
     return u;
+    });
   }
 
   async deleteUser(id: string): Promise<void> {
-    const users = this.readUsers().filter((u) => u.id !== id);
+    return this.withLock(async () => {
+      const users = this.readUsers().filter((u) => u.id !== id);
     this.writeUsers(users);
     const cfgChanged = this.writeConfig();
     if (cfgChanged && this.state === 'running') await this.restart();
+    });
   }
 
   findUserByAlias(alias: string): SudokuUser | undefined {
@@ -579,7 +591,8 @@ export class SudokuService {
   }
 
   async syncUser(input: { username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }): Promise<SudokuUser | null> {
-    const users = this.readUsers();
+    return this.withLock(async () => {
+      const users = this.readUsers();
     const idx = users.findIndex((u) => u.alias === input.username);
     const data = input.quotaBytes > 0 ? input.quotaBytes / 1e9 : 0;
     const expiresAt = input.expireAt ?? 0;
@@ -628,6 +641,7 @@ export class SudokuService {
     const cfgChanged = this.writeConfig();
     if (cfgChanged && this.state === 'running') await this.restart();
     return user;
+    });
   }
 
   async status(): Promise<SudokuStatus> {
