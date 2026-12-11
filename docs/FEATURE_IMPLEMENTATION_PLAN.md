@@ -10,13 +10,13 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 ## Feature list
 
 1. Sudoku integration
-- Status: IMPLEMENTING
+- Status: TESTING
 - Files: src/services/sudoku.ts, src/services/core.ts, src/admin/routes.ts, tests/services/sudoku.test.ts
 - Remaining: show remaining volume/time in subscription/config output where supported; verify real usage sync.
 - Tests: unit/integration for configsFor and subscription JSON.
 
 2. Config volume/time display
-- Status: IMPLEMENTING
+- Status: TESTING
 - Files: src/modules/subscriptions/routes.ts, src/services/core.ts
 - Remaining: expose remaining volume/time in Sudoku remark and JSON entries.
 
