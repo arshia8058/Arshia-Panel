@@ -21,9 +21,9 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 - Remaining: expose remaining volume/time in Sudoku remark and JSON entries.
 
 3. Proxy performance optimization
-- Status: PARTIAL
-- Files: src/services/core.ts, src/services/sysres.ts, scripts/bench-api.mjs
-- Remaining: measure before/after, document real numbers.
+- Status: TESTING
+- Files: src/services/core.ts, src/services/sysres.ts, scripts/bench-api.mjs, tests/integration/high-load.test.ts
+- Remaining: no production tuning done; local high-load results are recorded in the release notes.
 
 4. Telegram proxy stability
 - Status: PARTIAL
@@ -86,9 +86,9 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 - Remaining: audit and tests.
 
 16. Performance
-- Status: PARTIAL
-- Files: src/services/core.ts, src/services/sysres.ts
-- Remaining: measured benchmarks.
+- Status: TESTING
+- Files: src/services/core.ts, src/services/sysres.ts, tests/integration/high-load.test.ts
+- Remaining: repeat high-load tests on target hardware; no bottleneck was found in the local 1000-request run.
 
 ## Current phase
 Phase 1: Sudoku (in progress)

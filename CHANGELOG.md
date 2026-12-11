@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.9] - 2026-12-11
+High-load HTTP tests with measured latency, memory, CPU and event loop lag.
+
 ## [1.12.8] - 2026-12-11
 Usage remaining tests.
 
