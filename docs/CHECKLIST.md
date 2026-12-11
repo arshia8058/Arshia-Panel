@@ -24,7 +24,7 @@ Status: ✅ done & verified · 🟡 done with documented limitation · ⏳ waiti
 ## Phase 5 — Frontend
 - ✅ React + TS + Tailwind + Recharts, dark/neon-green, collapsible sidebar, mobile bottom nav, Persian RTL / English LTR
 - ✅ Pages: Dashboard, Users, Configurations, Subscriptions, Protocols, Telegram Proxy, Servers, Traffic Analytics, Activity Logs, Telegram Bot, Settings, System Health
-- 🟡 Update panel (reused from ArshiaRouter) is Persian-only text
+- 🟡 Update panel (reused from Arshia-Panel) is Persian-only text
 
 ## Phase 6 — Amyrax equivalents
 - ✅ Users/quota/expiry/first-use/periodic reset/protocols/note, smart subscription + user page, formats, custom configs, outbound export, egress, backup/restore merge, in-panel update, connectivity check, live stats

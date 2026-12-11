@@ -253,7 +253,7 @@ export function UpdatePanel() {
               {s.newer ? <Badge tone="accent">جدیدتر از نسخهٔ شما</Badge> : <Badge tone="ok">شما آخرین نسخه را دارید</Badge>}
             </div>
             {s.latest.notes && <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-panel2 p-3 font-sans text-xs leading-6 text-muted">{s.latest.notes}</pre>}
-            {!s.installable && <div className="mt-2 text-xs text-warn">فایل ArshiaRouter-v{s.latest.version}.zip در این ریلیز پیدا نشد.</div>}
+            {!s.installable && <div className="mt-2 text-xs text-warn">فایل Arshia-Panel-v{s.latest.version}.zip در این ریلیز پیدا نشد.</div>}
             <div className="mt-3 flex flex-wrap items-center gap-3">
               {(s.newer || force) && (
                 <Button variant="primary" icon="download" loading={busy && !file} disabled={!canAct || !s.installable} onClick={install}>
@@ -269,7 +269,7 @@ export function UpdatePanel() {
           <UpdateSource config={s.config} onSaved={reload} />
           <div className="space-y-3 rounded-xl border border-line p-4">
             <div className="text-sm font-semibold">نصب از فایل ZIP (روش جایگزین)</div>
-            <p className="text-xs leading-6 text-muted">اگر سرور به GitHub دسترسی ندارد، فایل <span className="ltr">ArshiaRouter-vX.Y.Z.zip</span> را از صفحهٔ Releases دانلود و اینجا بارگذاری کنید (حداکثر {s.maxUploadMb}MB). همان بررسی‌ها و پشتیبان‌گیری انجام می‌شود.</p>
+            <p className="text-xs leading-6 text-muted">اگر سرور به GitHub دسترسی ندارد، فایل <span className="ltr">Arshia-Panel-vX.Y.Z.zip</span> را از صفحهٔ Releases دانلود و اینجا بارگذاری کنید (حداکثر {s.maxUploadMb}MB). همان بررسی‌ها و پشتیبان‌گیری انجام می‌شود.</p>
             <input ref={fileRef} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
             <div className="flex flex-wrap items-center gap-2">
               <Button icon="upload" disabled={!canAct} onClick={() => fileRef.current?.click()}>انتخاب فایل ZIP</Button>
@@ -352,7 +352,7 @@ function UpdateSource({ config, onSaved }: { config: any; onSaved: () => void })
     <div className="space-y-3 rounded-xl border border-line p-4">
       <div className="text-sm font-semibold">منبع به‌روزرسانی (GitHub Releases)</div>
       <Field label="مخزن (owner/repo)" hint={repoEnv ? 'از متغیر محیطی UPDATE_REPO خوانده می‌شود' : undefined}>
-        <Input className="ltr" value={repo} disabled={repoEnv} onChange={(e) => setRepo(e.target.value)} placeholder="arshia8058/ArshiaRouter" />
+        <Input className="ltr" value={repo} disabled={repoEnv} onChange={(e) => setRepo(e.target.value)} placeholder="arshia8058/Arshia-Panel" />
       </Field>
       <Field
         label="توکن GitHub (اختیاری)"
