@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.7] - 2026-12-11
+Sudoku concurrency tests.
+
 ## [1.12.6] - 2026-12-11
 Service stability tests and health checks.
 
