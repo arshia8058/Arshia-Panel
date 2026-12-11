@@ -78,7 +78,7 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 14. Frontend/mobile
 - Status: TESTING
 - Files: frontend/src, docs/BROWSER-E2E.md
-- Remaining: soft-keyboard and touch-gesture checks; all checked pages passed 320-430 px overflow checks.
+- Remaining: real soft-keyboard, physical touch device, pinch-zoom and swipe checks; touch emulation and 320-430 px checks passed.
 
 15. Security
 - Status: PARTIAL

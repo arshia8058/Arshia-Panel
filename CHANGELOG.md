@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.11] - 2026-12-11
+Mobile touch interaction checks.
+
 ## [1.12.10] - 2026-12-11
 Browser E2E and mobile viewport checks.
 

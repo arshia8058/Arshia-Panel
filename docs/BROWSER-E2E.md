@@ -1,7 +1,7 @@
 # Browser and Mobile E2E Checks
 
 Date: 2026-12-11
-Build: Arshia-Panel v1.12.9, local temporary data directory
+Build: Arshia-Panel v1.12.11, local temporary data directory
 
 ## Browser checks
 - Login with the temporary owner account: PASS
@@ -18,6 +18,17 @@ Build: Arshia-Panel v1.12.9, local temporary data directory
 - Logout returned to the login form after reload: PASS
 - Protected users page was not available after logout: PASS
 
+## Touch checks
+The cloud browser was switched to touch emulation. Touch start and touch end events were sent through the browser input API.
+
+- Login button by touch: PASS
+- Open create-user modal by touch: PASS
+- Fill text and number fields inside the modal: PASS
+- Create user `e2e-touch-user` by touch submit: PASS
+- User card showed `۳ GiB` and `۷ روز`: PASS
+- Delete confirmation by normal click: PASS
+- Empty state returned after deletion: PASS
+
 ## Mobile viewport checks
 Checked with a real browser at 320, 360, 375, 390, 412 and 430 px.
 
@@ -30,8 +41,11 @@ Checked with a real browser at 320, 360, 375, 390, 412 and 430 px.
 - Subscription page: no horizontal overflow at 320, 375 and 430 px
 - User card and remaining volume/time text stayed visible
 - No layout overlap was seen in the checked pages
+- Create-user modal stayed inside the viewport and its body scrolled.
+- Submit button stayed visible in the modal footer at 375 px.
 
 ## Limits
-- Keyboard open/close was not tested. The cloud browser does not expose a mobile soft keyboard.
-- Touch gestures were not tested. The checks used mouse and browser viewport emulation.
-- Charts and very long tables were checked only for horizontal overflow.
+- A real soft keyboard is not available in the cloud browser. Keyboard open/close, visual viewport resize and keyboard-avoidance were not tested on a physical device.
+- Android emulator and physical phone were not available.
+- Touch was emulated through browser input events, not a physical touch screen.
+- Long-press, pinch-zoom and swipe gestures were not tested.
