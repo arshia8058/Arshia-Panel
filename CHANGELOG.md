@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.12.8] - 2026-12-11
+Usage remaining tests.
+
 ## [1.12.7] - 2026-12-11
 Sudoku concurrency tests.
 
