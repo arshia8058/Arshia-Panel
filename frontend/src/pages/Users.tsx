@@ -269,8 +269,12 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
     note: user.note ?? '',
     resetPeriod: user.resetPeriod ?? 'none',
     quotaMsgTitle: user.quotaMsgTitle ?? '',
-    quotaMsgBody: user.quotaMsgBody ?? ''
+    quotaMsgBody: user.quotaMsgBody ?? '',
+    // the Telegram proxy switch mirrors the 'mtproto' membership, so the chips and this toggle never disagree
+    telegramProxy: Array.isArray(user.allowedProtocols) ? user.allowedProtocols.includes('mtproto') : false,
+    telegramProxySecret: ''
   }));
+  const setProtocols = (v: string[]) => setF((x) => ({ ...x, allowedProtocols: v, telegramProxy: v.includes('mtproto') }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<any>(null);
@@ -360,7 +364,11 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         expiryMsgTitle: '',
         expiryMsgBody: '',
         startOnFirstUse: f.startOnFirstUse,
-        days: f.days || 0
+        days: f.days || 0,
+        // optional Telegram proxy block: the toggle decides 'mtproto' membership, the secret (when typed)
+        // replaces the generated one; an empty secret keeps/creates the random 16-byte one
+        telegramProxy: f.telegramProxy,
+        ...(f.telegramProxy && f.telegramProxySecret.trim() ? { telegramProxySecret: f.telegramProxySecret.trim() } : {})
       };
       if (!isNew) body.expireAt = f.expireAt ? new Date(f.expireAt + 'T23:59:59').getTime() : null;
       const saved = isNew ? await post<any>('/api/admin/users', body) : await put<any>(`/api/admin/users/${user.id}`, body);
@@ -424,12 +432,36 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
             </div>
             <div className="mt-2 text-[11px] text-muted">{L('این پیام هم برای اتمام حجم و هم برای اتمام تاریخ نمایش داده می‌شود.', 'This message shows for both a used-up quota and a reached expiry date.')}</div>
           </details>
+          <details className="rounded-xl border border-line bg-panel2/30 p-3 sm:col-span-2" open={f.telegramProxy}>
+            <summary className="flex cursor-pointer items-center justify-between gap-2 text-sm font-medium">
+              <span>{L('پروکسی تلگرام (اختیاری)', 'Telegram Proxy (optional)')}</span>
+              <Badge tone={f.telegramProxy ? 'accent' : undefined}>{f.telegramProxy ? L('فعال', 'On') : L('خاموش', 'Off')}</Badge>
+            </summary>
+            <div className="mt-3 space-y-3">
+              <Toggle
+                checked={f.telegramProxy}
+                onChange={(v) => setProtocols(v ? Array.from(new Set([...f.allowedProtocols, 'mtproto'])) : f.allowedProtocols.filter((p: string) => p !== 'mtproto'))}
+                label={L('فعال کردن پروکسی تلگرام برای این کاربر', 'Enable Telegram Proxy for this user')}
+              />
+              {f.telegramProxy && (
+                <Field
+                  label={L('Secret سفارشی (اختیاری)', 'Custom secret (optional)')}
+                  hint={L('۳۲ کاراکتر hex (۱۶ بایت)؛ پیشوند dd اختیاری است. خالی = ساخت خودکار و اختصاص به همین کاربر.', '32 hex chars (16 bytes); the dd prefix is optional. Empty = generate one and assign it to this user.')}
+                >
+                  <Input className="ltr" dir="ltr" value={f.telegramProxySecret} onChange={(e) => set('telegramProxySecret', e.target.value)} placeholder="dd… / 32 hex" />
+                </Field>
+              )}
+              <div className="text-[11px] text-muted">
+                {L('پروکسی روی همان پورت پنل سرو می‌شود؛ لینک tg:// در برگهٔ کانفیگ‌ها و همین کاربر دیده می‌شود.', 'The proxy is served on the panel port; its tg:// link appears on the configs tab and the user page.')}
+              </div>
+            </div>
+          </details>
         </div>
 
         {/* 2–5. independent selection sections */}
         {!cat.data ? <Loading /> : (
           <div className="grid gap-3 lg:grid-cols-2">
-            <SelectSection title={L('۱. پروتکل', '1. Protocol')} hint={L('هر ترکیبی از پروتکل‌ها؛ All همهٔ پروتکل‌های واقعاً قابل سرو را انتخاب می‌کند.', 'Any combination; All selects every protocol the server really serves.')} options={cat.data.protocols} selected={f.allowedProtocols} onChange={(v) => set('allowedProtocols', v)} allLabel={L('همه', 'All')} />
+            <SelectSection title={L('۱. پروتکل', '1. Protocol')} hint={L('هر ترکیبی از پروتکل‌ها؛ All همهٔ پروتکل‌های واقعاً قابل سرو را انتخاب می‌کند.', 'Any combination; All selects every protocol the server really serves.')} options={cat.data.protocols} selected={f.allowedProtocols} onChange={setProtocols} allLabel={L('همه', 'All')} />
             {schemeMode === 'both' && (
               <SelectSection title={L('۲. Scheme دامنه', '2. Domain scheme')} hint={L('http = آدرس مستقیم IP:port · https = نام HTTPS. این گزینه با TLS/REALITY یکی نیست.', 'http = direct IP:port · https = the HTTPS name. Not the same as TLS/REALITY.')} options={cat.data.schemes} selected={f.allowedSchemes} onChange={(v) => set('allowedSchemes', v)} allLabel={L('همه', 'All')} />
             )}
@@ -574,6 +606,32 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
                 </div>
               ))}
               {!u.subscription.urls.length && <div className="text-xs text-warn">{L('آدرس عمومی هنوز مشخص نیست؛ در تنظیمات شبکه آن را تعیین کنید.', 'No public address yet — set it under Settings → Network.')}</div>}
+            </Card>
+            <Card title={L('پروکسی تلگرام', 'Telegram Proxy')}>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Badge tone={u.telegramProxy?.enabled ? 'accent' : undefined}>{u.telegramProxy?.enabled ? L('فعال', 'Enabled') : L('خاموش', 'Disabled')}</Badge>
+                {u.telegramProxy?.enabled && (
+                  <>
+                    <code className="ltr min-w-0 flex-1 truncate text-xs" dir="ltr">dd{u.telegramProxy.secret}</code>
+                    <CopyButton text={`dd${u.telegramProxy.secret}`} />
+                  </>
+                )}
+                {write && (
+                  <>
+                    <Button size="sm" onClick={() => action('telegram-proxy', { enabled: !u.telegramProxy?.enabled })}>
+                      {u.telegramProxy?.enabled ? L('خاموش کردن', 'Disable') : L('فعال کردن', 'Enable')}
+                    </Button>
+                    {u.telegramProxy?.enabled && (
+                      <Button size="sm" onClick={async () => {
+                        const s = prompt(L('Secret جدید (۳۲ hex) — خالی = تصادفی:', 'New secret (32 hex) — empty = random:'), '');
+                        if (s === null) return;
+                        action('telegram-proxy', { enabled: true, secret: s.trim() }, true, L('Secret فعلی باطل می‌شود و کلاینت‌ها باید لینک جدید بگیرند.', 'The current secret stops working; clients must use the new link.'));
+                      }}>{L('تغییر Secret', 'Change secret')}</Button>
+                    )}
+                  </>
+                )}
+              </div>
+              <div className="mt-2 text-[11px] text-muted">{L('لینک tg:// این پروکسی در برگهٔ کانفیگ‌ها آمده است.', 'The tg:// link of this proxy is on the configs tab.')}</div>
             </Card>
             {write && (
               <div className="flex flex-wrap gap-2">

@@ -76,10 +76,39 @@ export interface UserInput {
   quotaMsgBody?: string;
   expiryMsgTitle?: string;
   expiryMsgBody?: string;
+  /**
+   * Optional Telegram (MTProto) proxy for this user, set from the normal create/edit form.
+   * enabled=false removes 'mtproto' from the user's protocols; true adds it. A secret is only
+   * meaningful when enabled: an empty one keeps/generates the random 16-byte "dd" secret.
+   */
+  telegramProxy?: { enabled: boolean; secret?: string | null };
 }
 
-function genCreds(): CredentialSet {
-  return { uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: newSecret() };
+/**
+ * A Telegram proxy secret is 16 bytes of hex, optionally written with the "dd" prefix clients show
+ * (dd<32 hex>). Anything else is not a usable obfuscated2 secret, so the caller gets null.
+ */
+export function normalizeMtSecret(input?: string | null): string | null {
+  if (!input) return null;
+  const raw = String(input).trim().toLowerCase();
+  const body = raw.length === 34 && raw.startsWith('dd') ? raw.slice(2) : raw;
+  return /^[0-9a-f]{32}$/.test(body) ? body : null;
+}
+
+function genCreds(mtSecret?: string | null): CredentialSet {
+  return { uuid: crypto.randomUUID(), password: randomToken(18), mtSecret: normalizeMtSecret(mtSecret) ?? newSecret() };
+}
+
+/**
+ * The Telegram proxy toggle only decides whether 'mtproto' is in the user's protocol list; every
+ * other protocol keeps its place and order, so a user created before this feature is unaffected.
+ */
+export function withTelegramProxy(protocols: string[], telegramProxy?: { enabled: boolean } | null): string[] {
+  if (!telegramProxy) return [...protocols];
+  const list = new Set(protocols);
+  if (telegramProxy.enabled) list.add('mtproto');
+  else list.delete('mtproto');
+  return [...list];
 }
 
 export function effectiveStatus(r: { status: string; expire_at: number | null; quota_bytes: number; used_up: number; used_down: number; start_on_first_use: number; activated_at: number | null }, now = Date.now()): EffectiveStatus {
@@ -280,6 +309,10 @@ export class UserService {
     const now = Date.now();
     const token = randomToken(24);
     const expireAt = i.expireAt ?? (i.durationDays > 0 && !i.startOnFirstUse ? now + i.durationDays * 86_400_000 : null);
+    // Telegram proxy is part of the same user record: it only changes the protocol list and,
+    // when a custom secret is given, the MTProto secret inside the credentials blob.
+    const protocols = withTelegramProxy(i.allowedProtocols, i.telegramProxy);
+    const creds = genCreds(i.telegramProxy?.enabled ? i.telegramProxy.secret : null);
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
@@ -287,8 +320,8 @@ export class UserService {
           quota_msg_title, quota_msg_body, expiry_msg_title, expiry_msg_body, sub_token_hash, sub_token_enc)
          VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(i.username, this.box.encrypt(JSON.stringify(genCreds())), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
-        JSON.stringify(i.allowedProtocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
+      .run(i.username, this.box.encrypt(JSON.stringify(creds)), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
+        JSON.stringify(protocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
         i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note,
         i.quotaMsgTitle ?? '', i.quotaMsgBody ?? '', i.expiryMsgTitle ?? '', i.expiryMsgBody ?? '', sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
@@ -330,6 +363,10 @@ export class UserService {
     if (patch.durationDays !== undefined) set('duration_days', patch.durationDays);
     if (patch.startOnFirstUse !== undefined) set('start_on_first_use', patch.startOnFirstUse ? 1 : 0);
     if (patch.allowedProtocols !== undefined) set('allowed_protocols', JSON.stringify(patch.allowedProtocols));
+    if (patch.telegramProxy !== undefined) {
+      // the toggle owns the 'mtproto' membership; a chip selection sent in the same request is the base
+      set('allowed_protocols', JSON.stringify(withTelegramProxy(patch.allowedProtocols ?? cur.allowedProtocols, patch.telegramProxy)));
+    }
     if (patch.allowedSchemes !== undefined) set('allowed_schemes', JSON.stringify(patch.allowedSchemes));
     if (patch.allowedSecurities !== undefined) set('allowed_securities', JSON.stringify(patch.allowedSecurities));
     if (patch.allowedTransports !== undefined) set('allowed_transports', JSON.stringify(patch.allowedTransports));
@@ -344,8 +381,49 @@ export class UserService {
     if (patch.resetPeriod !== undefined) set('reset_period', patch.resetPeriod);
     set('updated_at', Date.now());
     this.db.prepare(`UPDATE users SET ${cols.join(', ')} WHERE id = ?`).run(...vals, id);
+    // a custom secret sent with the toggle replaces the stored MTProto secret of this same user
+    if (patch.telegramProxy?.enabled && normalizeMtSecret(patch.telegramProxy.secret)) {
+      this.setMtprotoSecret(id, patch.telegramProxy.secret, false);
+    }
     this.changed();
     return this.get(id)!;
+  }
+
+  /** Telegram proxy state of one user: is 'mtproto' allowed, and which secret is stored. */
+  telegramProxy(id: number): { enabled: boolean; secret: string } {
+    const u = this.get(id);
+    if (!u) throw new Error('user not found');
+    const enabled = u.allowedProtocols.includes('mtproto');
+    let secret = '';
+    // a row with unreadable credentials must not break the whole user page: report it without the secret
+    try { secret = this.creds(id).mtSecret ?? ''; } catch { /* see credentialErrors */ }
+    return { enabled, secret };
+  }
+
+  /** Replace the MTProto secret (custom or random), keeping uuid/password so other protocols stay valid. */
+  setMtprotoSecret(id: number, secret?: string | null, notify = true): string {
+    const cur = this.creds(id);
+    const next = normalizeMtSecret(secret) ?? newSecret();
+    this.db.prepare('UPDATE users SET cred_enc = ?, updated_at = ? WHERE id = ?').run(this.box.encrypt(JSON.stringify({ ...cur, mtSecret: next })), Date.now(), id);
+    this.credCache.delete(id);
+    if (notify) this.changed();
+    return next;
+  }
+
+  /** Enable/disable the Telegram proxy and optionally change its secret, in one user-level call. */
+  setTelegramProxy(id: number, input: { enabled?: boolean; secret?: string | null }): { enabled: boolean; secret: string } {
+    const cur = this.get(id);
+    if (!cur) throw new Error('user not found');
+    const given = input.secret !== undefined && input.secret !== null && String(input.secret).trim() !== '';
+    if (given && !normalizeMtSecret(input.secret)) {
+      throw new Error('secret must be 32 hex characters (16 bytes), optionally prefixed with dd');
+    }
+    const enabled = input.enabled ?? cur.allowedProtocols.includes('mtproto');
+    const list = withTelegramProxy(cur.allowedProtocols, { enabled });
+    this.db.prepare('UPDATE users SET allowed_protocols = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(list), Date.now(), id);
+    const secret = given ? this.setMtprotoSecret(id, input.secret, false) : this.creds(id).mtSecret;
+    this.changed();
+    return { enabled: list.includes('mtproto'), secret };
   }
 
   /**

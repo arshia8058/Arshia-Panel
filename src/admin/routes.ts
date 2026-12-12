@@ -46,7 +46,11 @@ const userBody = z.object({
   quotaMsgTitle: z.string().max(200).optional(),
   quotaMsgBody: z.string().max(2000).optional(),
   expiryMsgTitle: z.string().max(200).optional(),
-  expiryMsgBody: z.string().max(2000).optional()
+  expiryMsgBody: z.string().max(2000).optional(),
+  /** Optional Telegram (MTProto) proxy block of the normal create/edit form. */
+  telegramProxy: z.boolean().optional(),
+  /** 16-byte secret as 32 hex chars, with or without the "dd" prefix; empty = generate one. */
+  telegramProxySecret: z.union([z.string().trim().regex(/^(dd)?[0-9a-fA-F]{32}$/, 'secret: 32 hex chars (16 bytes), optional dd prefix'), z.literal('')]).optional()
 });
 
 function actor(req: FastifyRequest) {
@@ -72,6 +76,9 @@ function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
   if (b.quotaMsgBody !== undefined) out.quotaMsgBody = b.quotaMsgBody;
   if (b.expiryMsgTitle !== undefined) out.expiryMsgTitle = b.expiryMsgTitle;
   if (b.expiryMsgBody !== undefined) out.expiryMsgBody = b.expiryMsgBody;
+  // The Telegram proxy block travels with the user: the toggle decides 'mtproto' membership and the
+  // optional secret replaces the generated one. Absent = leave the user's current state alone.
+  if (b.telegramProxy !== undefined) out.telegramProxy = { enabled: b.telegramProxy, secret: b.telegramProxySecret ?? null };
   return out;
 }
 
@@ -238,9 +245,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/users', { preHandler: perm('users.write') }, async (req) => {
       const b = parseBody(userBody, req.body);
       if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
-      const requested = normalizeSelection({ protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
-      const hasSudoku = (b.allowedProtocols ?? []).includes('sudoku');
-      const sudokuOnly = hasSudoku && (b.allowedProtocols ?? []).every((p) => p === 'sudoku');
+      // The Telegram proxy toggle is one more protocol on the same user record: add it before the
+      // preview so its config is counted and charged like any other selection.
+      const protocolSel = b.telegramProxy ? Array.from(new Set([...(b.allowedProtocols ?? []), 'mtproto'])) : (b.allowedProtocols ?? []);
+      const requested = normalizeSelection({ protocols: protocolSel, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
+      const hasSudoku = protocolSel.includes('sudoku');
+      const sudokuOnly = hasSudoku && protocolSel.every((p) => p === 'sudoku');
       let pv: any = null;
       if (!sudokuOnly) {
         // backend-side validation of the address scheme: https is only kept when an HTTPS name really exists,
@@ -298,6 +308,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         online: core.online.has(u.id),
         subscription: { urls: subUrls(ctx, token), history: subs },
         mtprotoConnections: mt ? { conns: mt.conns, ips: mt.ips.size } : null,
+        telegramProxy: users.telegramProxy(u.id),
         connections,
         connectionHistory: core.conns.history({ userId: u.id, page: 1, pageSize: 10 })
       };
@@ -316,10 +327,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       if (isOperator(req) && patch.quotaBytes !== undefined && patch.quotaBytes <= 0) {
         throw new HttpError(400, 'حجم کاربر باید بیشتر از صفر باشد / the user quota must be more than zero');
       }
-      const selectionChanged = b.allowedProtocols !== undefined || b.allowedSchemes !== undefined || b.allowedSecurities !== undefined || b.allowedTransports !== undefined;
+      const selectionChanged = b.allowedProtocols !== undefined || b.allowedSchemes !== undefined || b.allowedSecurities !== undefined || b.allowedTransports !== undefined || b.telegramProxy !== undefined;
       if (selectionChanged) {
+        const baseProtocols = b.allowedProtocols ?? cur.allowedProtocols;
         const merged = {
-          protocols: b.allowedProtocols ?? cur.allowedProtocols,
+          protocols: b.telegramProxy === undefined ? baseProtocols : (b.telegramProxy ? Array.from(new Set([...baseProtocols, 'mtproto'])) : baseProtocols.filter((p) => p !== 'mtproto')),
           schemes: b.allowedSchemes ?? cur.allowedSchemes,
           securities: b.allowedSecurities ?? cur.allowedSecurities,
           transports: b.allowedTransports ?? cur.allowedTransports
@@ -410,6 +422,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     userAction('reset-traffic', (id) => users.resetTraffic(id));
     userAction('regenerate-token', (id) => ({ urls: subUrls(ctx, users.regenerateToken(id)) }));
     userAction('regenerate-credentials', (id) => users.regenerateCredentials(id));
+    // the Telegram proxy block of the user's own page: enable/disable and/or set a new secret
+    userAction('telegram-proxy', (id, b) => users.setTelegramProxy(id, b),
+      z.object({ enabled: z.boolean().optional(), secret: z.union([z.string().trim().regex(/^(dd)?[0-9a-fA-F]{32}$/), z.literal('')]).optional() }));
 
     s.get('/api/admin/users/:id/configs', { preHandler: perm('users.read') }, async (req) => {
       const id = ownedUser(req, idParam(req)).id;
