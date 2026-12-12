@@ -24,6 +24,7 @@ import { SCHEME_VALUES, SECURITY_VALUES, TRANSPORT_VALUES, normalizeSelection, s
 import { httpGet } from '../utils/net.js';
 import { WS_CHECK_PATH } from '../services/gateway.js';
 
+import { diagnoseSudoku } from '../services/sudoku-doctor.js';
 const usernameRe = /^[A-Za-z0-9_.@-]{2,32}$/;
 const userBody = z.object({
   username: z.string().trim().regex(usernameRe, 'username: 2-32 chars, letters/digits/_ . @ -'),
@@ -859,6 +860,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     // ------------------------------------------------------------ Sudoku
     s.get('/api/admin/sudoku', { preHandler: perm('dashboard.read') }, async () => core.sudoku.status());
+    // Backend self-test for the Sudoku page: proves install/process/listener/config/users/API/link/YAML from
+    // inside the panel. It never starts a core, never dials the proxy port and never invents a client result.
+    s.get('/api/admin/sudoku/diagnose', { preHandler: perm('dashboard.read') }, async (req) => {
+      const q = (req.query || {}) as any;
+      const userId = q.userId ? Number(q.userId) : null;
+      const u = userId ? users.get(userId) : null;
+      let clashUrl: string | null = null;
+      if (u) {
+        const url = subUrls(ctx, users.subToken(u.id))[0]?.url;
+        if (url) clashUrl = `${url}?format=clash`;
+      }
+      return diagnoseSudoku(core, { userId: u ? u.id : null, clashUrl });
+    });
     s.post('/api/admin/sudoku/install', { preHandler: perm('protocols.manage') }, async (req) => {
       try {
         const r = await core.sudoku.install();

@@ -125,6 +125,15 @@ export class SudokuService {
     this.settings.setState(`sudoku.${key}`, value);
   }
 
+  /** The config the core is actually running with (parsed copy) — used by the Sudoku self-test. Read-only. */
+  coreConfig(): any | null {
+    try {
+      return JSON.parse(fs.readFileSync(this.configFile, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
   port(): number {
     const v = this.getState('port');
     const n = v ? Number(v) : DEFAULT_PORT;

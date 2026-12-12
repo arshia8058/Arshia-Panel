@@ -13,6 +13,16 @@ export function SudokuPage({ can }: { can: Can }) {
   const [editing, setEditing] = useState<any | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ alias: '', bandwidthUp: 0, bandwidthDown: 0, data: 0, blocked: false, expiresAt: 0 });
+  const [diag, setDiag] = useState<any | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const runDiag = async () => {
+    setDiagBusy(true);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 25_000);
+    try { setDiag(await get('/api/admin/sudoku/diagnose', ac.signal)); }
+    catch (e) { toast((e as Error).message === 'The operation was aborted.' ? L('تست طول کشید و لغو شد', 'The test timed out') : (e as Error).message, 'bad'); }
+    finally { clearTimeout(timer); setDiagBusy(false); }
+  };
   const toast = useToast();
   const confirm = useConfirm();
   const manage = can('protocols.manage');
@@ -71,14 +81,16 @@ export function SudokuPage({ can }: { can: Can }) {
   const liveMap = new Map(liveUsers.map((u: any) => [u.name, u]));
   return (
     <div className="space-y-4">
-      <PageHeader eyebrow={L('شبکه', 'Network')} title={L('Sudoku', 'Sudoku')} desc={L('هستهٔ مستقل Go. مدیریت از طریق پنل؛ کاربران در config ذخیره می‌شوند و تغییرات نیاز به ری‌استارت دارند.', 'Independent Go core managed by the panel; users are stored in the config and changes require a restart.')} actions={manage && (
+      <PageHeader eyebrow={L('شبکه', 'Network')} title={L('Sudoku', 'Sudoku')} desc={L('هستهٔ مستقل Go. مدیریت از طریق پنل؛ کاربران در config ذخیره می‌شوند و تغییرات نیاز به ری‌استارت دارند.', 'Independent Go core managed by the panel; users are stored in the config and changes require a restart.')} actions={(
         <div className="flex flex-wrap gap-2">
-          {!d.installed && <Button variant="primary" loading={busy} onClick={install}>{L('نصب هسته', 'Install core')}</Button>}
-          {d.installed && d.state !== 'running' && <Button variant="primary" loading={busy} onClick={start}>{L('شروع', 'Start')}</Button>}
-          {d.installed && d.state === 'running' && <Button loading={busy} onClick={restart}>{L('ری‌استارت', 'Restart')}</Button>}
-          {d.installed && d.state === 'running' && <Button variant="danger" loading={busy} onClick={stop}>{L('توقف', 'Stop')}</Button>}
+          <Button icon="check" loading={diagBusy} onClick={runDiag}>{L('تست Sudoku', 'Test Sudoku')}</Button>
+          {manage && !d.installed && <Button variant="primary" loading={busy} onClick={install}>{L('نصب هسته', 'Install core')}</Button>}
+          {manage && d.installed && d.state !== 'running' && <Button variant="primary" loading={busy} onClick={start}>{L('شروع', 'Start')}</Button>}
+          {manage && d.installed && d.state === 'running' && <Button loading={busy} onClick={restart}>{L('ری‌استارت', 'Restart')}</Button>}
+          {manage && d.installed && d.state === 'running' && <Button variant="danger" loading={busy} onClick={stop}>{L('توقف', 'Stop')}</Button>}
         </div>
       )} />
+
       <div className="grid gap-3 md:grid-cols-4">
         <Card bodyClass="space-y-2"><div className="text-xs text-muted">{L('وضعیت', 'Status')}</div>{d.controllerOk ? <StatusLabel label="fully_operational" /> : <StatusLabel label="service_offline" />}</Card>
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('نسخه', 'Version')}</div><div className="ltr">{d.version ?? '—'}</div></Card>
@@ -87,6 +99,41 @@ export function SudokuPage({ can }: { can: Can }) {
       </div>
       {d.lastError && <div className="text-xs text-bad">{L('خطا', 'Error')}: {d.lastError}</div>}
       {d.controllerError && <div className="text-xs text-bad">{L('خطای کنترلر', 'Controller error')}: {d.controllerError}</div>}
+      {diag && (
+        <Card title={L('نتیجهٔ تست Sudoku', 'Sudoku test result')} action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={diag.overall === 'ready' ? 'ok' : diag.overall === 'attention' ? 'warn' : 'bad'}>
+              {diag.overall === 'ready' ? 'Sudoku Ready' : diag.overall === 'attention' ? 'Sudoku Needs Attention' : 'Sudoku Not Working'}
+            </Badge>
+            <span className="text-[11px] text-muted">{L('آخرین اجرا', 'Last run')}: {new Date(diag.checkedAt).toLocaleString()}</span>
+            <Button size="sm" variant="ghost" icon="refresh" loading={diagBusy} onClick={runDiag}>{L('اجرای مجدد', 'Run again')}</Button>
+          </div>
+        } bodyClass="space-y-1">
+          {(diag.steps ?? []).map((st: any) => (
+            <div key={st.id} className="flex flex-wrap items-start gap-2 border-b border-line py-1.5 last:border-0">
+              <Badge tone={st.state === 'PASS' ? 'ok' : st.state === 'FAIL' ? 'bad' : st.state === 'WARNING' ? 'warn' : 'default'} className="shrink-0">{st.state === 'NOT_VERIFIED' ? 'NOT VERIFIED' : st.state}</Badge>
+              <span className="min-w-0 flex-1 text-xs">
+                <span className="font-medium">{st.title}</span>
+                <span className="text-muted"> — {st.detail}</span>
+                {st.hint && <div className="mt-0.5 text-[11px] text-warn">{st.hint}</div>}
+              </span>
+            </div>
+          ))}
+          {diag.clashUrl && (
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <span className="text-[11px] text-muted">{L('لینک YAML مخصوص Mihomo', 'Mihomo YAML link')}</span>
+              <code className="ltr min-w-0 truncate rounded bg-panel2 px-1 text-[11px]">{diag.clashUrl}</code>
+              <CopyButton text={diag.clashUrl} label="" />
+            </div>
+          )}
+          {diag.yamlPreview && (
+            <details className="pt-2">
+              <summary className="cursor-pointer text-[11px] text-muted">{L('نمایش نمونهٔ YAML (بدون کلید)', 'Show YAML sample (keys hidden)')}</summary>
+              <pre className="ltr mt-1 max-h-56 overflow-auto rounded-lg bg-panel2 p-2 text-[11px]">{diag.yamlPreview}</pre>
+            </details>
+          )}
+        </Card>
+      )}
       <Card title={L('منابع', 'Resources')}>
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
           <div><div className="text-xs text-muted">Memory inuse</div><div className="ltr">{d.memory ? fa(d.memory.inuse) : '—'}</div></div>
@@ -122,7 +169,7 @@ export function SudokuPage({ can }: { can: Can }) {
                   {manage && <Button size="sm" variant="ghost" icon="trash" onClick={() => delUser(u)} />}
                 </div>
               </div>
-              <div className="mt-1 text-xs text-muted ltr">key: {u.key.slice(0, 12)}… · bandwidth {u.bandwidth?.[0] ?? 0}/{u.bandwidth?.[1] ?? 0} Mbps · data {u.data ?? 0} GB</div>
+              <div className="mt-1 text-xs text-muted ltr">key: •••••••••••• (hidden) · bandwidth {u.bandwidth?.[0] ?? 0}/{u.bandwidth?.[1] ?? 0} Mbps · data {u.data ?? 0} GB</div>
             </div>
           );
         })}
