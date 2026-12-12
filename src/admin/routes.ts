@@ -33,6 +33,7 @@ const userBody = z.object({
   expireAt: z.number().int().positive().nullable().optional(),
   startOnFirstUse: z.boolean().default(false),
   allowedProtocols: z.array(z.enum(ALL_PROTOCOLS)).min(1).default([...ALL_PROTOCOLS]),
+  serviceSource: z.enum(['main', 'external', 'both']).optional(),
   // independent selection dimensions (never mixed with each other or with the Shadowsocks cipher)
   allowedSchemes: z.array(z.enum(SCHEME_VALUES)).min(1).default([...SCHEME_VALUES]),
   allowedSecurities: z.array(z.enum(SECURITY_VALUES)).min(1).default([...SECURITY_VALUES]),
@@ -860,6 +861,85 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     // ------------------------------------------------------------ Sudoku
     s.get('/api/admin/sudoku', { preHandler: perm('dashboard.read') }, async () => core.sudoku.status());
+
+    // ------------------------------------------------------------ external panels
+    const extBody = z.object({
+      name: z.string().trim().min(1).max(60),
+      url: z.string().trim().min(8).max(300),
+      username: z.string().trim().min(1).max(60),
+      password: z.string().min(1).max(256)
+    });
+    s.get('/api/admin/external-panels', { preHandler: perm('dashboard.read') }, async () => ({ items: ctx.external.summary() }));
+
+    s.get('/api/admin/external-panels/:id', { preHandler: perm('dashboard.read') }, async (req) => {
+      const id = Number((req.params as any).id);
+      const panel = ctx.external.get(id);
+      if (!panel) throw new HttpError(404, 'پنل پیدا نشد / panel not found');
+      return { panel, users: ctx.external.usersOf(id).length, health: ctx.external.health(id, 20), jobs: ctx.external.jobs(id, 10) };
+    });
+
+    s.post('/api/admin/external-panels', { preHandler: perm('protocols.manage') }, async (req) => {
+      const b = parseBody(extBody, req.body);
+      const panel = await ctx.external.add(b);
+      activity.log('admin', me(req).username, 'external.add', String(panel.id), panel.name, req.ip);
+      return panel;
+    });
+
+    s.put('/api/admin/external-panels/:id', { preHandler: perm('protocols.manage') }, async (req) => {
+      const id = Number((req.params as any).id);
+      const b = parseBody(extBody.partial().extend({ enabled: z.boolean().optional() }), req.body);
+      const panel = await ctx.external.update(id, b);
+      activity.log('admin', me(req).username, 'external.update', String(id), panel.name, req.ip);
+      return panel;
+    });
+
+    s.delete('/api/admin/external-panels/:id', { preHandler: perm('protocols.manage') }, async (req) => {
+      const id = Number((req.params as any).id);
+      const panel = ctx.external.get(id);
+      if (!panel) throw new HttpError(404, 'پنل پیدا نشد / panel not found');
+      ctx.external.remove(id);
+      activity.log('admin', me(req).username, 'external.remove', String(id), panel.name, req.ip);
+      return { ok: true };
+    });
+
+    s.post('/api/admin/external-panels/:id/test', { preHandler: perm('protocols.manage') }, async (req) =>
+      ctx.external.test(Number((req.params as any).id))
+    );
+
+    s.post('/api/admin/external-panels/:id/sync', { preHandler: perm('protocols.manage') }, async (req) =>
+      ctx.external.sync(Number((req.params as any).id), 'manual')
+    );
+
+    s.get('/api/admin/external-panels/:id/users', { preHandler: perm('users.read') }, async (req) =>
+      ({ items: ctx.external.usersOf(Number((req.params as any).id)) })
+    );
+
+    s.get('/api/admin/external-panels/:id/logs', { preHandler: perm('dashboard.read') }, async (req) =>
+      ({ items: ctx.external.logs(Number((req.params as any).id), Number((req.query as any)?.limit) || 100) })
+    );
+
+    s.get('/api/admin/external-panels/:id/health', { preHandler: perm('dashboard.read') }, async (req) =>
+      ({ items: ctx.external.health(Number((req.params as any).id), Number((req.query as any)?.limit) || 50) })
+    );
+
+    s.post('/api/admin/external-panels/:id/map', { preHandler: perm('users.write') }, async (req) => {
+      const id = Number((req.params as any).id);
+      const b = parseBody(z.object({ userId: z.number().int().positive(), externalId: z.number().int().positive() }), req.body);
+      ctx.external.map(id, b.externalId, b.userId);
+      activity.log('admin', me(req).username, 'external.map', String(b.userId), `panel ${id}`, req.ip);
+      return { ok: true };
+    });
+
+    s.delete('/api/admin/external-panels/:id/map/:userId', { preHandler: perm('users.write') }, async (req) => {
+      ctx.external.unmap(Number((req.params as any).userId), Number((req.params as any).id));
+      return { ok: true };
+    });
+
+    s.post('/api/admin/external-panels/:id/automap', { preHandler: perm('users.write') }, async (req) => {
+      const r = ctx.external.autoMap(Number((req.params as any).id));
+      activity.log('admin', me(req).username, 'external.automap', String(Number((req.params as any).id)), `${r.mapped} mapped`, req.ip);
+      return r;
+    });
     // Backend self-test for the Sudoku page: proves install/process/listener/config/users/API/link/YAML from
     // inside the panel. It never starts a core, never dials the proxy port and never invents a client result.
     s.get('/api/admin/sudoku/diagnose', { preHandler: perm('dashboard.read') }, async (req) => {

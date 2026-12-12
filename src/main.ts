@@ -32,8 +32,12 @@ async function main() {
 
   installProcessHandlers(ctx);
 
+  // External panels: slow background sync; a failure never touches the local panel.
+  const stopExternalSync = ctx.external.startScheduler(15);
+
   let gateway: Gateway | null = null;
   let shuttingDown = false;
+  void stopExternalSync;
   const sweep = setInterval(() => {
     ctx.ipLimiter.sweep();
     ctx.subLimiter.sweep();

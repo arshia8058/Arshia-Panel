@@ -22,6 +22,7 @@ import { AnnouncementService } from './services/announcements.js';
 import { SystemInfo } from './services/systeminfo.js';
 import { PortsService } from './services/ports.js';
 import { tcpProbe } from './utils/net.js';
+import { ExternalPanelService } from './services/external/service.js';
 
 export interface AppContext {
   config: AppConfig;
@@ -38,6 +39,7 @@ export interface AppContext {
   bot: TelegramBot;
   operatorBots: OperatorBotManager;
   snapshots: SnapshotService;
+  external: ExternalPanelService;
   backupSchedule: BackupScheduleService;
   operators: OperatorService;
   announcements: AnnouncementService;
@@ -91,9 +93,10 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
     notify: (level, title, body) => void notifications.add(level, 'backup', title, body, 'backup-schedule-failed', 6 * 3600_000)
   });
   const announcements = new AnnouncementService(db);
+  const external = new ExternalPanelService(db, box, (level, message) => logs.event(level as any, 'external', message));
   const updates = new UpdateService({ version: config.version, appDir: config.appDir, dataDir: config.dataDir, dbFile, enabled: config.selfUpdate, db, box, logs, settings } as any);
   const ctx: AppContext = {
-    config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports,
+    config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports, external,
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
     loginGuard: new LoginGuard(5, 60_000, 60 * 60_000),

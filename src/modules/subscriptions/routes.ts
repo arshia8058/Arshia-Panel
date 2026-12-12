@@ -47,7 +47,24 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
     const canConnect = u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold';
     const proto = q.proto && /^[a-z]+$/.test(q.proto) ? q.proto : undefined;
     const limit = q.limit ? Math.min(Math.max(Number(q.limit) || 0, 0), 500) : undefined;
+    // local configs, then (if this account is allowed to use a linked external panel) its verified snapshot.
+    // A failure there never empties the subscription: local entries are already in place.
     let entries = canConnect ? await core.configsFor(u.id, { protocol: proto, limit }) : [];
+    const source = (u as any).serviceSource ?? 'main';
+    if (canConnect && source !== 'main') {
+      if (source === 'external') entries = []; // this account must not receive main-panel configs
+      try {
+        const ext = ctx.external.entriesFor(u.id);
+        if (ext.length) {
+          const seen = new Set(entries.map((e) => e.link));
+          for (const e of ext) if (!seen.has(e.link) && (!proto || e.protocol === proto)) entries.push(e);
+        }
+        ctx.db.prepare('INSERT INTO subscription_aggregation_logs(user_id, panel_id, ts, outcome, detail) VALUES (?,?,?,?,?)').run(u.id, null, Date.now(), ext.length ? 'ok' : 'empty', `${entries.length} entries`);
+      } catch (e) {
+        ctx.db.prepare('INSERT INTO subscription_aggregation_logs(user_id, panel_id, ts, outcome, detail) VALUES (?,?,?,?,?)').run(u.id, null, Date.now(), 'error', (e as Error).message.slice(0, 200));
+        ctx.logs.event('warn', 'external', `aggregation failed for user ${u.id}: ${(e as Error).message}`);
+      }
+    }
     // ?i=N → a single config (the per-config Xray / Fragment / sing-box buttons); N indexes the Xray links in order
     const single = q.i !== undefined && /^\d{1,3}$/.test(q.i) ? Number(q.i) : null;
     if (single !== null) {
@@ -108,6 +125,8 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
         configTypes
       };
     }
+    // an empty answer is never silently presented as a normal subscription
+    if (!entries.length) reply.header('x-subscription-empty', '1');
     if (format === 'html') {
       const lang = q.lang === 'en' ? 'en' : 'fa';
       return reply.type('text/html; charset=utf-8').header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'self'; base-uri 'none'; form-action 'none'").send(await page(ctx, u, token, entries, lang));

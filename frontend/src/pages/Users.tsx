@@ -261,6 +261,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
     expireAt: user.expireAt ? new Date(user.expireAt).toISOString().slice(0, 10) : '',
     startOnFirstUse: user.startOnFirstUse ?? false,
     allowedProtocols: user.allowedProtocols ?? [],
+    serviceSource: (user.serviceSource ?? 'main') as 'main' | 'external' | 'both',
     allowedSchemes: user.allowedSchemes ?? [],
     allowedSecurities: user.allowedSecurities ?? [],
     allowedTransports: user.allowedTransports ?? [],
@@ -351,6 +352,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         username: f.username,
         quotaGb: f.quotaGb || 0,
         allowedProtocols: f.allowedProtocols,
+        serviceSource: f.serviceSource,
         allowedSchemes: f.allowedSchemes,
         allowedSecurities: f.allowedSecurities,
         allowedTransports: f.allowedTransports,
@@ -461,6 +463,13 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         {/* 2–5. independent selection sections */}
         {!cat.data ? <Loading /> : (
           <div className="grid gap-3 lg:grid-cols-2">
+            <Field label={L('منبع سرویس', 'Service source')} hint={L('پنل اصلی، پنل خارجی (متصل) یا هر دو. برای پنل خارجی باید کاربر در آن پنل به حساب محلی وصل شده باشد.', 'Main panel, a linked external panel, or both. External configs need a user mapping.')}>
+              <Select value={f.serviceSource} onChange={(e) => setF({ ...f, serviceSource: e.target.value as any })}>
+                <option value="main">{L('فقط پنل اصلی', 'Main panel only')}</option>
+                <option value="external">{L('فقط پنل خارجی', 'External panel only')}</option>
+                <option value="both">{L('هر دو پنل', 'Both panels')}</option>
+              </Select>
+            </Field>
             <SelectSection title={L('۱. پروتکل', '1. Protocol')} hint={L('هر ترکیبی از پروتکل‌ها؛ All همهٔ پروتکل‌های واقعاً قابل سرو را انتخاب می‌کند.', 'Any combination; All selects every protocol the server really serves.')} options={cat.data.protocols} selected={f.allowedProtocols} onChange={setProtocols} allLabel={L('همه', 'All')} />
             {schemeMode === 'both' && (
               <SelectSection title={L('۲. Scheme دامنه', '2. Domain scheme')} hint={L('http = آدرس مستقیم IP:port · https = نام HTTPS. این گزینه با TLS/REALITY یکی نیست.', 'http = direct IP:port · https = the HTTPS name. Not the same as TLS/REALITY.')} options={cat.data.schemes} selected={f.allowedSchemes} onChange={(v) => set('allowedSchemes', v)} allLabel={L('همه', 'All')} />

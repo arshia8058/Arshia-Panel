@@ -32,6 +32,8 @@ export interface UserRow {
   resetPeriod: (typeof RESET_PERIODS)[number];
   lastResetAt: number | null;
   allowedProtocols: string[];
+  /** Where this account gets its configs: the main panel, a linked external panel, or both. */
+  serviceSource: 'main' | 'external' | 'both';
   /** Independent selection dimensions (empty = all). */
   allowedSchemes: string[];
   allowedSecurities: string[];
@@ -63,6 +65,8 @@ export interface UserInput {
   durationDays: number;
   startOnFirstUse: boolean;
   allowedProtocols: string[];
+  /** main | external | both — which panels feed this user's subscription. */
+  serviceSource?: 'main' | 'external' | 'both';
   allowedSchemes?: string[];
   allowedSecurities?: string[];
   allowedTransports?: string[];
@@ -170,6 +174,7 @@ export class UserService {
       // corrupt JSON in one column must not make the whole user list unreadable
       // corrupt/absent protocols mean "all" (the same default the create API uses), never "none"
       allowedProtocols: jsonArray<string>(r.allowed_protocols, [...ALL_PROTOCOLS]),
+      serviceSource: (r.service_source === 'external' || r.service_source === 'both' ? r.service_source : 'main') as 'main' | 'external' | 'both',
       allowedSchemes: jsonArray<string>(r.allowed_schemes),
       allowedSecurities: jsonArray<string>(r.allowed_securities),
       allowedTransports: jsonArray<string>(r.allowed_transports),
@@ -316,12 +321,13 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled, note,
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, service_source, config_count, created_by, device_limit, conn_limit_enabled, note,
           quota_msg_title, quota_msg_body, expiry_msg_title, expiry_msg_body, sub_token_hash, sub_token_enc)
-         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(creds)), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
         JSON.stringify(protocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
+        i.serviceSource ?? 'main',
         i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note,
         i.quotaMsgTitle ?? '', i.quotaMsgBody ?? '', i.expiryMsgTitle ?? '', i.expiryMsgBody ?? '', sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
@@ -343,6 +349,7 @@ export class UserService {
         i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols),
         JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []), i.configCount ?? 0,
         i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
+    if (i.serviceSource) this.db.prepare('UPDATE users SET service_source = ? WHERE id = ?').run(i.serviceSource, Number(info.lastInsertRowid));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(i.subToken), now);
     return id;
@@ -363,6 +370,7 @@ export class UserService {
     if (patch.durationDays !== undefined) set('duration_days', patch.durationDays);
     if (patch.startOnFirstUse !== undefined) set('start_on_first_use', patch.startOnFirstUse ? 1 : 0);
     if (patch.allowedProtocols !== undefined) set('allowed_protocols', JSON.stringify(patch.allowedProtocols));
+    if (patch.serviceSource !== undefined) set('service_source', patch.serviceSource === 'external' || patch.serviceSource === 'both' ? patch.serviceSource : 'main');
     if (patch.telegramProxy !== undefined) {
       // the toggle owns the 'mtproto' membership; a chip selection sent in the same request is the base
       set('allowed_protocols', JSON.stringify(withTelegramProxy(patch.allowedProtocols ?? cur.allowedProtocols, patch.telegramProxy)));

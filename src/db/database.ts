@@ -429,6 +429,120 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     try { db.exec('CREATE INDEX IF NOT EXISTS idx_notifications_status_next ON notifications(status, next_attempt_at)'); } catch { /* ignore */ }
     try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event_key ON notifications(event_key) WHERE event_key IS NOT NULL'); } catch { /* ignore */ }
     try { db.prepare("UPDATE notifications SET status = 'pending', next_attempt_at = 0, processing_started_at = NULL WHERE status = 'sending'").run(); } catch { /* ignore */ }
+  },
+  // migration 12: external panels (a second Arshia-Panel instance feeding the same subscription)
+  `
+  CREATE TABLE IF NOT EXISTS external_panels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    connection_type TEXT NOT NULL DEFAULT 'arshia-panel',
+    status TEXT NOT NULL DEFAULT 'UNKNOWN',
+    last_ok_at INTEGER,
+    last_error TEXT,
+    last_error_at INTEGER,
+    last_sync_at INTEGER,
+    last_sync_ok_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_external_panels_url ON external_panels(url);
+
+  CREATE TABLE IF NOT EXISTS external_panel_credentials (
+    panel_id INTEGER PRIMARY KEY REFERENCES external_panels(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    password_enc TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS external_panel_health (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id INTEGER NOT NULL REFERENCES external_panels(id) ON DELETE CASCADE,
+    ts INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    latency_ms INTEGER,
+    users INTEGER,
+    error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS ix_external_health ON external_panel_health(panel_id, ts);
+
+  CREATE TABLE IF NOT EXISTS external_sync_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id INTEGER NOT NULL REFERENCES external_panels(id) ON DELETE CASCADE,
+    trigger TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    status TEXT NOT NULL,
+    users_seen INTEGER NOT NULL DEFAULT 0,
+    users_changed INTEGER NOT NULL DEFAULT 0,
+    users_removed INTEGER NOT NULL DEFAULT 0,
+    configs INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS ix_external_jobs ON external_sync_jobs(panel_id, id);
+
+  CREATE TABLE IF NOT EXISTS external_sync_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id INTEGER,
+    job_id INTEGER,
+    ts INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    message TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ix_external_logs ON external_sync_logs(panel_id, id);
+
+  CREATE TABLE IF NOT EXISTS external_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id INTEGER NOT NULL REFERENCES external_panels(id) ON DELETE CASCADE,
+    external_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    status TEXT,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    removed_at INTEGER,
+    raw_json TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_external_users ON external_users(panel_id, external_id);
+
+  CREATE TABLE IF NOT EXISTS user_panel_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    panel_id INTEGER NOT NULL REFERENCES external_panels(id) ON DELETE CASCADE,
+    external_user_id INTEGER NOT NULL,
+    linked_by TEXT NOT NULL DEFAULT 'admin',
+    created_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_mapping_user_panel ON user_panel_mappings(user_id, panel_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_mapping_external ON user_panel_mappings(panel_id, external_user_id);
+
+  CREATE TABLE IF NOT EXISTS external_config_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id INTEGER NOT NULL,
+    external_user_id INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    configs_json TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS ux_snapshot_hash ON external_config_snapshots(panel_id, external_user_id, hash);
+  CREATE INDEX IF NOT EXISTS ix_snapshot_latest ON external_config_snapshots(panel_id, external_user_id, fetched_at);
+
+  CREATE TABLE IF NOT EXISTS subscription_aggregation_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    panel_id INTEGER,
+    ts INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT
+  );
+  CREATE INDEX IF NOT EXISTS ix_aggregation_ts ON subscription_aggregation_logs(ts);
+  `,
+  // migration 13: per-user service source (main panel / external panel / both)
+  (db: DB) => {
+    const cols = (db.prepare('PRAGMA table_info(users)').all() as any[]).map((c) => c.name);
+    if (!cols.includes('service_source')) {
+      try { db.exec("ALTER TABLE users ADD COLUMN service_source TEXT NOT NULL DEFAULT 'main'"); } catch { /* ignore */ }
+    }
   }
 ];
 
@@ -455,7 +569,9 @@ export const MIGRATION_NAMES: string[] = [
   'v1.12.0 scheduler and credit indexes',
   'v1.13.0 per-operator telegram bots',
   'v1.13.1 migration tracking and backup checksum',
-  'v1.13.2 durable notification queue'
+  'v1.13.2 durable notification queue',
+  'v1.14.0 external panels',
+  'v1.14.0 per-user service source'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {
