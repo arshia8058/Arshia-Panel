@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { page, SUB_ASSETS_JS } from '../../src/modules/subscriptions/routes.js';
 import { CLIENT_CATALOG, clientDeepLink } from '../../src/modules/subscriptions/clients.js';
 
@@ -56,12 +58,13 @@ const entries = [
 describe('public subscription page', () => {
   it('renders every catalogue client with its deep link, and never breaks on a missing app', async () => {
     const html = await page(fakeCtx(), user, TOKEN, entries, 'fa');
-    fs.writeFileSync('/data/workspace/sub-page-fa.html', html);
     const htmlEn = await page(fakeCtx(), user, TOKEN, entries, 'en');
-    fs.writeFileSync('/data/workspace/sub-page-en.html', htmlEn);
-    // a copy that loads the served script from disk, so a browser can run the real platform logic
-    fs.writeFileSync('/data/workspace/sub.js', SUB_ASSETS_JS);
-    fs.writeFileSync('/data/workspace/sub-page-browser.html', html.replace('../sub-assets/sub.js', 'sub.js'));
+    // artifacts for a manual browser pass: a temp dir by default, ARSHIA_PAGE_OUT when a path is given
+    const outDir = process.env.ARSHIA_PAGE_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'sub-page-'));
+    fs.writeFileSync(path.join(outDir, 'sub-page-fa.html'), html);
+    fs.writeFileSync(path.join(outDir, 'sub-page-en.html'), htmlEn);
+    fs.writeFileSync(path.join(outDir, 'sub.js'), SUB_ASSETS_JS);
+    fs.writeFileSync(path.join(outDir, 'sub-page-browser.html'), html.replace('../sub-assets/sub.js', 'sub.js'));
 
     // one card per client, and no client is silently missing
     expect((html.match(/class="app"/g) ?? []).length).toBe(CLIENT_CATALOG.length);
