@@ -114,6 +114,11 @@ const DEFAULT_INBOUNDS: DefaultInbound[] = [
 /** Bumped when DEFAULT_INBOUNDS gains entries; existing installs get the missing ones once (deleted ones are not re-added later). */
 const INBOUND_SEED_VERSION = 2;
 
+/** Preference order for a Sudoku link host: direct A record → public IP → HTTPS edge name. */
+export function sudokuAdvertisedHost(h: { directName?: string; publicHost?: string; httpsName?: string }): string {
+  return (h.directName || '').trim() || (h.publicHost || '').trim() || (h.httpsName || '').trim();
+}
+
 export class PanelCore {
   readonly users: UserService;
   readonly xray: XrayAdapter;
@@ -678,15 +683,15 @@ export class PanelCore {
     return null;
   }
 
-  /** Host to advertise in a Sudoku link: HTTPS name, direct domain, or the panel's public IP. */
+  /**
+   * Host to advertise in a Sudoku link. Sudoku is a raw TCP listener on its own port, not a service
+   * behind the HTTPS edge, so a direct A record (or the public IP) is preferred over the HTTPS name:
+   * the name usually points at an edge that only speaks HTTP/TLS on 443.
+   */
   sudokuLinkHost(): string {
-    const name = this.httpsName()?.name || this.directName();
-    if (name) return name;
-    try {
-      return new URL(this.publicUrl.value?.origin ?? '').hostname;
-    } catch {
-      return '';
-    }
+    let publicHost = '';
+    try { publicHost = new URL(this.publicUrl.value?.origin ?? '').hostname; } catch { /* none yet */ }
+    return sudokuAdvertisedHost({ directName: this.directName(), publicHost, httpsName: this.httpsName()?.name ?? '' });
   }
 
   /** Plain DNS name for direct IP:port links and MTProto: DIRECT_DOMAIN → Settings (else the detected host/IP). */
