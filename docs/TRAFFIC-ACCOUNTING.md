@@ -12,7 +12,7 @@ One account has one quota (`users.quota_bytes`), one usage pair (`users.used_up`
 
 ## Sudoku accounting (v1.12.14)
 
-- `CoreService.collectTraffic` reads the controller and maps each Sudoku user to the panel account by **alias = username**.
+- `CoreService.collectTraffic` reads the controller and maps each Sudoku user name (its alias) to the panel account through the stored **panelUserId**, never through the username. A renamed account and an alias with a  suffix are charged correctly, and a standalone account is never charged to a panel user.
 - The last recorded cumulative counters are stored per panel user in `sudoku_traffic` (`up_total`, `down_total`).
 - The recorded traffic is `counterDelta(current, previous)`:
   - current ≥ previous → the difference;
@@ -52,3 +52,15 @@ Manual blocks and suspension are not touched by a reset.
 - Traffic between two Sudoku reads (up to one traffic tick) is lost if the core restarts in that window.
 - The core resets its own monthly counter on its own schedule; the panel offset is not adjusted for that, so a user may get a small extra allowance in the month the core resets. The panel's own quota check still applies.
 - Sudoku is attached to the panel account by alias, not by a foreign key. Renaming a panel user makes the old Sudoku user orphaned until the next sync creates the new one.
+
+## Restart gap (documented limitation)
+
+The Sudoku controller exposes counters that are cumulative **since the core started** and keeps them in memory; the
+core does not persist history across a restart. The panel stores a durable baseline in `sudoku_traffic`, so a
+restart is detected (new counter < stored baseline) and the new epoch is added from zero, never as a negative value
+and never as a re-add of the old traffic.
+
+What cannot be recovered: traffic that the core received **after the last successful read and before an unexpected
+restart or crash**. That interval exists only inside the core process and no API returns it. The maximum gap is one
+traffic tick (`TRAFFIC_INTERVAL`), plus the time between a crash and the next successful read. The panel reports a
+failed controller read as an error; it does not fabricate the missing bytes.

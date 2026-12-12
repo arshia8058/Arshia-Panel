@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.12.17] - 2026-12-12
+Traffic attribution follows the stable Sudoku identity.
+
+- Sudoku controller counters are charged through the stored `panelUserId`, not the alias. A renamed panel account, an account whose alias got a `-u<id>` suffix after a standalone name collision, and a standalone namesake are now all handled correctly; the old alias lookup could under-charge or miss the account.
+- Reset Traffic rebases the Sudoku quota for the linked account by panel id, and the per-user Sudoku YAML download finds the account by panel id, so both keep working after a rename.
+- Documented the unavoidable measurement gap: the controller keeps counters in memory, so traffic between the last successful read and an unexpected core restart cannot be recovered; the durable baseline still prevents double counting and negative values.
+- Verified the real outputs: the official Sudoku binary accepts the generated native link, and mihomo v1.19.34 loads the generated YAML profile (`-t`).
+- Browser tests at 360, 390, 768 and 1440 px: login, user creation, user detail, Native/YAML copy and YAML download, suspend/reactivate, Reset usage, and snapshot creation with the Sudoku count in the manifest; no horizontal overflow.
+
+Docs: docs/TRAFFIC-ACCOUNTING.md
+
 ## [1.12.16] - 2026-12-12
 Stable Sudoku identity and portable backup/restore.
 

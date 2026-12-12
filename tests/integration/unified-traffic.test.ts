@@ -30,6 +30,8 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
     });
 
   const used = (id: number) => ctx.core.users.get(id);
+  // traffic is charged through the panel id, so the linked Sudoku account must exist
+  const link = (u: any) => ctx.core.sudoku.syncUser({ panelUserId: u.id, username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true });
 
   beforeAll(async () => {
     const r = await makeApp();
@@ -61,8 +63,9 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
     expect(counterDelta(Number.NaN, 10)).toBe(0);
   });
 
-  it('does not backfill on the first observation, then adds only the real delta once', () => {
+  it('does not backfill on the first observation, then adds only the real delta once', async () => {
     const u = createUser('delta-user');
+    await link(u);
     const record = (up: number, down: number) => (ctx.core as any).recordSudokuTraffic([{ name: 'delta-user', upTotal: up, downTotal: down }]);
 
     record(1000, 2000);
@@ -80,8 +83,9 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
     expect(logs.reduce((n, r) => n + r.down, 0)).toBe(600);
   }, 60000);
 
-  it('recovers after a controller counter reset without negative usage', () => {
+  it('recovers after a controller counter reset without negative usage', async () => {
     const u = createUser('epoch-user');
+    await link(u);
     const record = (up: number, down: number) => (ctx.core as any).recordSudokuTraffic([{ name: 'epoch-user', upTotal: up, downTotal: down }]);
     record(5000, 5000); // baseline
     record(5300, 5100); // +400
@@ -90,9 +94,11 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
     expect(used(u.id).used).toBe(550);
   }, 60000);
 
-  it('keeps two Sudoku users apart', () => {
+  it('keeps two Sudoku users apart', async () => {
     const a = createUser('iso-a');
     const b = createUser('iso-b');
+    await link(a);
+    await link(b);
     (ctx.core as any).recordSudokuTraffic([{ name: 'iso-a', upTotal: 100, downTotal: 100 }]);
     (ctx.core as any).recordSudokuTraffic([{ name: 'iso-b', upTotal: 900, downTotal: 100 }]);
     (ctx.core as any).recordSudokuTraffic([
@@ -131,6 +137,7 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
 
   it('never records a failed controller read as zero traffic', async () => {
     const u = createUser('error-user');
+    await link(u);
     (ctx.core as any).recordSudokuTraffic([{ name: 'error-user', upTotal: 100, downTotal: 100 }]);
     (ctx.core as any).recordSudokuTraffic([{ name: 'error-user', upTotal: 400, downTotal: 250 }]);
     expect(used(u.id).used).toBe(450);
@@ -156,6 +163,7 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
 
   it('resets every protocol counter and reports each result', async () => {
     const u = createUser('reset-user');
+    await link(u);
     (ctx.core as any).recordSudokuTraffic([{ name: 'reset-user', upTotal: 100, downTotal: 100 }]);
     (ctx.core as any).recordSudokuTraffic([{ name: 'reset-user', upTotal: 2e8, downTotal: 1e8 }]);
     ctx.core.users.addTraffic([{ userId: u.id, protocol: 'vless', up: 1e8, down: 1e8 }]);

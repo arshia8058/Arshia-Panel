@@ -699,8 +699,10 @@ export class PanelCore {
    */
   private recordSudokuTraffic(users: Array<{ name: string; upTotal: number; downTotal: number }>): boolean {
     if (!users.length) return false;
+    // map the controller's name (the Sudoku alias) to the panel id, never to a name: after a rename or an
+    // alias collision the alias is not the username, and a standalone namesake must not be charged to a panel user
     const ids = new Map<string, number>();
-    for (const r of this.db.prepare('SELECT id, username FROM users').all() as Array<{ id: number; username: string }>) ids.set(r.username, r.id);
+    for (const a of this.sudoku.listUsers()) if (a.panelUserId != null) ids.set(a.alias, a.panelUserId);
     let changed = false;
     this.db.transaction(() => {
       const prev = this.db.prepare('SELECT up_total, down_total FROM sudoku_traffic WHERE user_id = ?');
@@ -748,7 +750,7 @@ export class PanelCore {
       ];
       if (row.allowedProtocols.includes('sudoku')) {
         try {
-          const r = await this.sudoku.resetQuotaForUser(row.username, row.quotaBytes);
+          const r = await this.sudoku.resetQuotaForUser(row.id, row.quotaBytes);
           protocols.push({ protocol: 'sudoku', ok: r.ok, detail: r.detail });
         } catch (e) {
           protocols.push({ protocol: 'sudoku', ok: false, detail: (e as Error).message });

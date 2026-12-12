@@ -681,11 +681,12 @@ export class SudokuService {
    * Rebase the core's own monthly quota after a panel reset. Returns ok:false when the controller could not
    * report the usage, so the caller never reports a successful Sudoku reset without evidence.
    */
-  async resetQuotaForUser(alias: string, quotaBytes: number): Promise<{ ok: boolean; detail: string }> {
+  async resetQuotaForUser(panelUserId: number, quotaBytes: number): Promise<{ ok: boolean; detail: string }> {
     return this.withLock(async () => {
       const users = this.readUsers();
-      const u = users.find((x) => x.alias === alias);
+      const u = users.find((x) => x.panelUserId === panelUserId);
       if (!u) return { ok: true, detail: 'no Sudoku user for this account' };
+      const alias = u.alias;
       if (this.state !== 'running') return { ok: true, detail: 'service is stopped; no live Sudoku counter to rebase' };
       const snap = await this.trafficSnapshot();
       if (!snap.ok) return { ok: false, detail: `controller did not report the Sudoku usage: ${snap.error}` };

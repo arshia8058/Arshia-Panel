@@ -425,7 +425,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     // the Sudoku YAML profile as a download; built from the stored user and the config the core really runs with
     s.get('/api/admin/users/:id/sudoku-yaml', { preHandler: perm('users.read') }, async (req, reply) => {
       const row = ownedUser(req, idParam(req));
-      const su = core.sudoku.listUsers().find((x) => x.alias === row.username);
+      const su = core.sudoku.findUserByPanelId(row.id);
       if (!su) throw new HttpError(404, 'This user has no Sudoku config.');
       if (su.blocked || (su.expiresAt > 0 && su.expiresAt < Date.now())) throw new HttpError(409, 'This Sudoku config is blocked or expired.');
       const host = core.httpsName()?.name || core.directName() || '';
