@@ -3,7 +3,7 @@ import type { XrayParams } from '../xray/config.js';
 
 /** Whether sing-box can express this config: sing-box has no XHTTP transport and no gRPC "multi" mode. */
 export function singboxSupports(e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
-  if (e.protocol === 'mtproto') return false;
+  if (e.protocol === 'mtproto' || e.protocol === 'sudoku') return false;
   const p = e.params as XrayParams;
   return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
 }

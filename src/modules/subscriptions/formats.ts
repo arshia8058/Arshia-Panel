@@ -45,9 +45,13 @@ export function detectFormat(ua: string, accept: string, explicit?: string): Sub
  *    not Shadowsocks-over-WS (needs the SIP003 v2ray-plugin, which these apps do not run).
  *  - sing-box-core apps (Hiddify, NekoBox, sing-box) and Clash Meta / mihomo, Shadowrocket: no XHTTP, no gRPC-multi.
  *  - MTProto (tg://) is only for Telegram: never in an app subscription (it stays on the page and in the full list). */
+/** MTProto (tg://) and Sudoku (its own sudoku:// scheme) are not Xray configs: no Xray, Clash or
+ *  sing-box profile can carry them, and the core that speaks them is not xray. */
+export const isXrayConfig = (e: Pick<ConfigEntry, 'protocol'>): boolean => e.protocol !== 'mtproto' && e.protocol !== 'sudoku';
+
 export function clientSupports(client: SubClient, e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
   if (client === 'unknown' || client === 'browser') return true;
-  if (e.protocol === 'mtproto') return false;
+  if (e.protocol === 'mtproto' || e.protocol === 'sudoku') return false;
   const p = e.params as XrayParams;
   switch (client) {
     case 'v2rayng':
@@ -73,7 +77,7 @@ const yq = (s: string | number | boolean) => (typeof s === 'string' ? JSON.strin
 
 /** Clash Meta (mihomo) form: no XHTTP and no gRPC "multi" mode there, so those configs are left out of Clash profiles. */
 export function clashSupports(e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
-  if (e.protocol === 'mtproto') return false;
+  if (e.protocol === 'mtproto' || e.protocol === 'sudoku') return false;
   const p = e.params as XrayParams;
   return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
 }
@@ -167,7 +171,7 @@ export function render(format: SubFormat, entries: ConfigEntry[], opts: { fragme
       return { body: JSON.stringify(singboxProfile(entries), null, 2), type: 'application/json; charset=utf-8', ext: 'json' };
     case 'xray':
     case 'fragment': {
-      const xs = entries.filter((e) => e.protocol !== 'mtproto').map((e) => e.params as XrayParams);
+      const xs = entries.filter(isXrayConfig).map((e) => e.params as XrayParams);
       // v2rayN / Streisand accept an array of complete configs ("custom config" subscription)
       const arr = xs.map((p) => xrayClientConfig([p], { fragment: format === 'fragment' ? opts.fragment : null }));
       return { body: JSON.stringify(opts.single ? arr[0] ?? {} : arr, null, 2), type: 'application/json; charset=utf-8', ext: 'json' };

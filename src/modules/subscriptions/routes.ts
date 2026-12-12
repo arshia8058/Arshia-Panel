@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppContext } from '../../context.js';
 import { sha256 } from '../../security/crypto.js';
-import { detectClient, detectFormat, render, tailorFor } from './formats.js';
+import { detectClient, detectFormat, render, tailorFor, isXrayConfig } from './formats.js';
 import type { ConfigEntry } from '../../adapters/types.js';
 import { fragmentable, type XrayParams } from '../../adapters/xray/config.js';
 import { singboxSupports } from '../../adapters/singbox/format.js';
@@ -51,7 +51,7 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
     // ?i=N → a single config (the per-config Xray / Fragment / sing-box buttons); N indexes the Xray links in order
     const single = q.i !== undefined && /^\d{1,3}$/.test(q.i) ? Number(q.i) : null;
     if (single !== null) {
-      const xs = entries.filter((e) => e.protocol !== 'mtproto');
+      const xs = entries.filter(isXrayConfig);
       entries = xs[single] ? [xs[single]] : [];
       if (!entries.length) return reply.code(404).type('text/plain').send('Not found');
     }
