@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.12.24] - 2026-12-12
+Release build for the smart subscription page (no functional change since 1.12.23).
+
+- **Smart Subscription Import:** `/sub/<token>` now offers one card per client — 14 clients (v2rayNG,
+  NekoBox, Hiddify, v2RayTun, Happ, FlClash, Clash Meta for Android, Clash Verge Rev, sing-box,
+  Shadowrocket, Streisand, V2Box, Mihomo Party, NekoRay) — ordered for the detected platform and
+  hidden behind an "all apps" toggle so the list stays short on a phone.
+- **Copy and QR:** every card has a copy button for its own format; the subscription QR is real,
+  downloadable as SVG, and each config keeps its own QR. Clients without a documented deep link
+  (Mihomo Party, NekoRay) show the manual import path instead of a dead button.
+- **Format validation:** each family is handed the format it can read — Clash cards
+  `?format=clash` (Sudoku included), sing-box cards `?format=singbox`, the rest base64 — and a
+  client never receives a protocol it cannot import (v2rayNG gets no Sudoku link).
+- **Testability:** the page, its catalogue and the served script are covered by unit tests, including
+  the QR cache bound (4000 entries, oldest evicted, concurrent requests collapse to one entry).
+- **Regression and security:** full suite green, CSP/no-store/noindex unchanged, no token in logs.
+
+NOT TESTED: deep links were not executed in a real app on a real device; the layout was verified in
+Chromium at 360/390/768/1440 px and with Android/iOS user-agent overrides, not on phones.
+
 ## [1.12.23] - 2026-12-12
 The subscription page now installs the profile instead of only listing links.
 
