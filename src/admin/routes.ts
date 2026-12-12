@@ -932,7 +932,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const id = String((req.params as any).id);
       const b = parseBody(z.object({ publicHost: z.string().trim().max(253).default('') }), req.body ?? {});
       try {
-        const host = b.publicHost || core.httpsName()?.name || core.directName() || '';
+        const host = b.publicHost || core.sudokuLinkHost();
         const port = core.sudoku.port();
         const ph = host ? `${host}:${port}` : '';
         const link = await core.sudoku.exportUserLink(id, ph);
@@ -944,7 +944,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/sudoku/export-link', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(z.object({ publicHost: z.string().trim().max(253).default('') }), req.body ?? {});
       try {
-        const host = b.publicHost || core.httpsName()?.name || core.directName() || '';
+        const host = b.publicHost || core.sudokuLinkHost();
         const port = core.sudoku.port();
         const ph = host ? `${host}:${port}` : '';
         const link = await core.sudoku.exportLink(ph);

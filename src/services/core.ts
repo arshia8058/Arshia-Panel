@@ -678,6 +678,17 @@ export class PanelCore {
     return null;
   }
 
+  /** Host to advertise in a Sudoku link: HTTPS name, direct domain, or the panel's public IP. */
+  sudokuLinkHost(): string {
+    const name = this.httpsName()?.name || this.directName();
+    if (name) return name;
+    try {
+      return new URL(this.publicUrl.value?.origin ?? '').hostname;
+    } catch {
+      return '';
+    }
+  }
+
   /** Plain DNS name for direct IP:port links and MTProto: DIRECT_DOMAIN → Settings (else the detected host/IP). */
   directName(): string {
     const n = hostOnly(process.env.DIRECT_DOMAIN) || this.settings.network.directDomain;
@@ -743,7 +754,7 @@ export class PanelCore {
       try {
         const su = await this.sudoku.syncUser({ username: row.username, quotaBytes: row.quotaBytes, expireAt: row.expireAt, allowed: true, canConnect: u.canConnect });
         if (su && !su.blocked && !(su.expiresAt && su.expiresAt < Date.now())) {
-          const host = this.httpsName()?.name || this.directName() || '';
+          const host = this.sudokuLinkHost();
           const port = this.sudoku.port();
           const ph = host ? `${host}:${port}` : '';
           const link = this.sudoku.exportUserLink(su.id, ph);
