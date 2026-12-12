@@ -1,0 +1,26 @@
+{
+  "driver": "node",
+  "users": 10000,
+  "conc": 20,
+  "iters": 3,
+  "requests": 60,
+  "ok": 60,
+  "fail": 0,
+  "durationMs": 1824,
+  "rps": "32.9",
+  "latency": {
+    "median": 553.3441830000011,
+    "p90": 719.50839,
+    "p99": 724.5702380000002,
+    "max": 724.5702380000002
+  },
+  "memory": {
+    "maxRssMB": "444.2",
+    "maxHeapMB": "138.9"
+  },
+  "eventLoop": {
+    "meanLagMs": "112.18",
+    "maxLagMs": "521.40"
+  },
+  "metricsSamples": 3
+}

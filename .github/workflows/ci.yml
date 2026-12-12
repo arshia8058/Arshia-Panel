@@ -1,0 +1,183 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Unit + integration tests (Node 20 → sql.js, Node 22 → node:sqlite)
+        run: npm test
+      - name: Tests forced onto the sql.js (WASM) driver
+        if: matrix.node == 22
+        run: npm run test:sqljs
+      - name: Build panel
+        run: npm run build:web
+
+  altare-emulation:
+    name: Real connectivity in an Altare-like container (non-root UID 988, single TCP port, no TUN, no caps)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -p tsconfig.json
+      - name: Build release ZIP
+        run: npm run package
+      - name: Start the release ZIP in the Pterodactyl Node.js image (as Altare runs it, direct IP:port — no tunnel)
+        run: |
+          HOSTIP=$(hostname -I | awk '{print $1}')
+          echo "HOSTIP=$HOSTIP" >> "$GITHUB_ENV"
+          APP=$(mktemp -d)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          unzip -q release/*.zip -d "$APP"
+          sudo chown -R 988:988 "$APP"
+          docker run -d --name altare --user 988:988 --cap-drop ALL --security-opt no-new-privileges \
+            -p 25565:25565/tcp -e SERVER_PORT=25565 -e SERVER_IP="$HOSTIP" -e FORCE_HOST="$HOSTIP" \
+            -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD='Real-Test-Pass-1' -e ARSHIA_TRAFFIC_INTERVAL_MS=3000 \
+            -v "$APP:/home/container" -w /home/container --entrypoint sh ghcr.io/pelican-eggs/yolks:nodejs_20 -c 'node index.js'
+          for i in $(seq 1 120); do
+            if curl -fs http://127.0.0.1:25565/healthz | grep -q '"xray":"running"'; then echo "panel + xray up after ${i}s"; break; fi
+            sleep 1
+          done
+          docker logs altare | tail -40
+          docker logs altare | grep -F "Panel URL:             http://$HOSTIP:25565/"
+          # no domain configured: the READY block must not warn about or ask for one
+          if docker logs altare | sed -n '/READY/,/└/p' | grep -iE 'domain|HTTPS name|⚠'; then echo "READY block mentions a domain"; exit 1; fi
+          docker exec altare sh -c 'id; ls -l /dev/net/tun 2>&1; grep CapEff /proc/self/status'
+      - name: Client binaries on the runner (official releases, checksum-verified)
+        run: |
+          set -e
+          V=26.11.9
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v$V/Xray-linux-64.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip" | sha256sum -c
+          unzip -q xray.zip xray -d client && chmod +x client/xray
+          SB=$(curl -fsSI https://github.com/SagerNet/sing-box/releases/latest | grep -i '^location:' | sed -E 's#.*/tag/v([^[:space:]]+).*#\1#')
+          curl -fsSL -o sb.tgz https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz
+          tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
+      - name: Real end-to-end tests through the container's single port
+        run: node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --singbox client/sing-box --dist dist/server --expect-host "$HOSTIP" --expect-port 25565 --report real-connectivity.json
+      - name: Restart recovery inside the container
+        run: |
+          docker restart altare
+          for i in $(seq 1 90); do curl -fs http://127.0.0.1:25565/healthz | grep -q '"xray":"running"' && break; sleep 1; done
+          curl -fs http://127.0.0.1:25565/healthz || { docker ps -a; docker logs --tail 80 altare; ls -la "$APP/data"; exit 1; }
+          node scripts/real-connectivity.mjs --url http://127.0.0.1:25565 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server --expect-host "$HOSTIP" --expect-port 25565 --report real-connectivity-after-restart.json
+      - name: Auto-detected public IP (no FORCE_HOST, no SERVER_IP) — READY shows http://<public-ip>:<port>/, links never 0.0.0.0/127.0.0.1
+        run: |
+          set -e
+          PUBIP=$(curl -fsS https://api.ipify.org)
+          APP2=$(mktemp -d)
+          unzip -q release/*.zip -d "$APP2"
+          sudo chown -R 988:988 "$APP2"
+          docker run -d --name altare-auto --user 988:988 --cap-drop ALL --security-opt no-new-privileges \
+            -p 127.0.0.1:25566:25566/tcp -e SERVER_PORT=25566 \
+            -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD='Real-Test-Pass-1' -e ARSHIA_TRAFFIC_INTERVAL_MS=3000 \
+            -v "$APP2:/home/container" -w /home/container --entrypoint sh ghcr.io/pelican-eggs/yolks:nodejs_20 -c 'node index.js'
+          for i in $(seq 1 120); do curl -fs http://127.0.0.1:25566/healthz | grep -q '"xray":"running"' && break; sleep 1; done
+          docker logs altare-auto | grep -A4 READY
+          docker logs altare-auto | grep -F "Panel URL:             http://$PUBIP:25566/"
+          node scripts/real-connectivity.mjs --url http://127.0.0.1:25566 --admin admin --password 'Real-Test-Pass-1' --xray client/xray --dist dist/server \
+            --connect-host 127.0.0.1 --connect-port 25566 --expect-host "$PUBIP" --expect-port 25566 --report real-connectivity-autodetect.json
+      - name: Container capability report (what the panel detected)
+        if: always()
+        run: |
+          C=$(curl -s -c c.txt -H 'content-type: application/json' -H 'x-arshia-csrf: 1' -d '{"username":"admin","password":"Real-Test-Pass-1"}' http://127.0.0.1:25565/api/auth/login || true)
+          curl -s -b c.txt http://127.0.0.1:25565/api/admin/system | tee system.json | head -c 2000 || true
+          docker logs altare > container.log 2>&1 || true
+          docker logs altare-auto > container-autodetect.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-connectivity-report
+          path: |
+            real-connectivity*.json
+            system.json
+            container*.log
+
+  https-edge:
+    name: HTTPS name behind an nginx edge (TLS, HTTP/1.1 upstream) + no-domain startup + subscription import check
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -p tsconfig.json
+      - name: nginx and client binaries (official releases, checksum-verified)
+        run: |
+          set -e
+          command -v nginx || (sudo apt-get update -q && sudo apt-get install -y -q nginx)
+          sudo systemctl stop nginx || true
+          V=26.11.9
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v$V/Xray-linux-64.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip" | sha256sum -c
+          unzip -q xray.zip xray -d client && chmod +x client/xray
+          SB=$(curl -fsSI https://github.com/SagerNet/sing-box/releases/latest | grep -i '^location:' | sed -E 's#.*/tag/v([^[:space:]]+).*#\1#')
+          curl -fsSL -o sb.tgz https://github.com/SagerNet/sing-box/releases/download/v$SB/sing-box-$SB-linux-amd64.tar.gz
+          tar xzf sb.tgz && mv sing-box-$SB-linux-amd64/sing-box client/ && client/sing-box version | head -1
+      - name: No domain set — READY on IP:port, no domain nag, every config direct; long-lived (75 s) Xray + sing-box + MTProto
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --xray client/xray --singbox client/sing-box --long 75 --report real-no-domain.json
+      - name: HTTPS name (PUBLIC_DOMAIN) through the emulated h2 edge — default WS/WS-0RTT/HU + XHTTP packet-up (alpn h2) on https :443, sub-check import + real traffic + long-lived (75 s)
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --xray client/xray --singbox client/sing-box --long 75 --report real-edge.json
+      - name: HTTPS name with "XHTTP on HTTPS domain" off — WS/HU only on https :443, real traffic
+        run: XRAY_BIN=$PWD/client/xray node scripts/real-connectivity.mjs --edge-name panel.test --edge-xhttp-off --edge-no-proto --xray client/xray --singbox client/sing-box --report real-edge-xhttp-off.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: https-edge-report
+          path: real-*.json
+
+  upgrade:
+    name: Upgrade v1.3.1 / v1.4.0 release ZIPs → this build → rollback (data and subscription links preserved)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build release ZIP
+        run: npm run package
+      - name: Xray binary (official release, checksum-verified)
+        run: |
+          set -e
+          V=26.11.9
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v$V/Xray-linux-64.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip" | sha256sum -c
+          unzip -q xray.zip xray -d client && chmod +x client/xray
+      - name: Upgrade + rollback with real release ZIPs
+        run: XRAY_BIN=$PWD/client/xray node scripts/upgrade-test.mjs --new "$(ls -t release/Arshia-Panel-v*.zip | head -1)" --from v1.3.1 --from v1.4.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-report
+          path: upgrade-test.json

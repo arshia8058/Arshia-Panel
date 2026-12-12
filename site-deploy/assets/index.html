@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<title>Arshia Panel — UI Design Options</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+:root{--bg:6 9 11;--panel:17 23 26;--line:40 52 56;--fg:236 240 238;--muted:148 160 156;--accent:57 255 136}
+body{font-family:Inter,system-ui,sans-serif;background:rgb(var(--bg));color:rgb(var(--fg))}
+.card{border-radius:1rem;border:1px solid rgb(var(--line)/.7);background:rgb(var(--panel)/.7);backdrop-filter:blur(12px)}
+</style>
+</head>
+<body class="min-h-screen p-8">
+  <div class="max-w-5xl mx-auto">
+    <h1 class="text-3xl font-bold mb-2">Arshia Panel — UI Design Options</h1>
+    <p class="text-muted mb-8">Four directions, all using the real Arshia Panel design tokens (icons, cards, accent, grouped nav). Compare and pick one.</p>
+    <div class="grid grid-cols-2 gap-6">
+      <a href="option-a" target="_blank" class="block card p-6 hover:border-accent/40 transition">
+        <div class="text-xs text-accent uppercase tracking-wide mb-2">Option A</div>
+        <h2 class="text-xl font-semibold mb-2">Authentic Dark (current)</h2>
+        <p class="text-sm text-muted">The real panel look: dark theme, green accent, glass cards, grouped nav. Baseline.</p>
+      </a>
+      <a href="option-b" target="_blank" class="block bg-white text-gray-900 rounded-2xl p-6 border border-gray-200 hover:ring-2 hover:ring-green-500 transition">
+        <div class="text-xs text-green-600 uppercase tracking-wide mb-2">Option B</div>
+        <h2 class="text-xl font-semibold mb-2">Light theme</h2>
+        <p class="text-sm text-gray-600">Same components in light mode. Good for daytime use.</p>
+      </a>
+      <a href="option-c" target="_blank" class="block card p-6 hover:border-accent/40 transition">
+        <div class="text-xs text-accent uppercase tracking-wide mb-2">Option C</div>
+        <h2 class="text-xl font-semibold mb-2">Compact / Dense</h2>
+        <p class="text-sm text-muted">Smaller sidebar, tighter spacing, more data per screen. For power users.</p>
+      </a>
+      <a href="option-d" target="_blank" class="block card p-6 hover:border-blue-400/40 transition">
+        <div class="text-xs text-blue-400 uppercase tracking-wide mb-2">Option D</div>
+        <h2 class="text-xl font-semibold mb-2">Blue accent</h2>
+        <p class="text-sm text-muted">Same structure with a blue accent instead of green. Calmer tone.</p>
+      </a>
+    </div>
+  </div>
+</body>
+</html>
