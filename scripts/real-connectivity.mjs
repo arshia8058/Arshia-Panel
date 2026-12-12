@@ -172,8 +172,8 @@ record('subscription (base64, unknown client) returns the full list', links.leng
   // sudoku:// is a separate TCP listener with its own scheme and its own port: new URL() would read
   // the base64 payload as a hostname, so those links are checked on their own terms instead.
   const sudokuLinks = links.filter((l) => l.startsWith('sudoku://'));
-  const xrayLinks = links.filter((l) => !l.startsWith('sudoku://'));
-  const all = xrayLinks.map((l) => ({ l, ...addrOf(l) }));
+  const proxyLinks = links.filter((l) => !l.startsWith('sudoku://'));
+  const all = proxyLinks.map((l) => ({ l, ...addrOf(l) }));
   const eh = args['expect-host'], ep = args['expect-port'] ? Number(args['expect-port']) : null;
   const isEdge = (a) => edgeName && a.host === edgeName && a.port === 443 && !a.l.startsWith('tg://');
   const bad = all.filter((a) => !isEdge(a) && (/trycloudflare/i.test(a.l) || a.host === '0.0.0.0' || a.host === '::' || (eh && eh !== '127.0.0.1' && a.host.startsWith('127.')) || (eh && a.host !== eh) || (ep && a.port !== ep)));
@@ -266,7 +266,9 @@ function curlVia(socks, url = target) {
   }
 }
 
-const xrayLinks = links.filter((l) => !l.startsWith('tg://'));
+// Sudoku is not an Xray outbound: it has its own client, so this script cannot drive it.
+if (links.some((l) => l.startsWith('sudoku://'))) console.log('NOT VERIFIED  Sudoku traffic — needs the Sudoku client; this script only drives xray');
+const xrayLinks = links.filter((l) => !l.startsWith('tg://') && !l.startsWith('sudoku://'));
 const variants = [];
 for (const link of xrayLinks) {
   const name = decodeURIComponent(link.startsWith('vmess://') ? JSON.parse(Buffer.from(link.slice(8), 'base64').toString()).ps : new URL(link).hash.slice(1));
