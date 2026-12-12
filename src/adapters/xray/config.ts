@@ -340,6 +340,9 @@ export function shareLink(p: XrayParams): string {
   }
   if (p.protocol === 'shadowsocks') {
     const opts = ['v2ray-plugin', 'mode=websocket', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
+    // SIP002: only the userinfo is base64url; host, port, plugin and the tag stay in the clear,
+    // which is what v2rayN/v2rayNG/Hiddify/sing-box/Clash parse. Encoding the whole authority (the
+    // old form here) left every client without a host or port.
     return `ss://${b64url(`${p.method}:${p.password}`)}@${host}:${p.port}/?plugin=${enc(opts)}#${enc(p.remark)}`;
   }
   const q = new URLSearchParams();
@@ -395,7 +398,7 @@ export function parseShareLink(link: string): XrayParams {
   const remark = decodeURIComponent(u.hash.replace(/^#/, ''));
   if (proto === 'ss') {
     const userinfo = decodeURIComponent(u.username);
-    const decoded = userinfo.includes(':') ? userinfo : Buffer.from(userinfo, 'base64').toString('utf8');
+    const decoded = userinfo.includes(':') ? userinfo : Buffer.from(userinfo, 'base64url').toString('utf8');
     const i = decoded.indexOf(':');
     const plugin = (u.searchParams.get('plugin') || '').split(';');
     if (plugin[0] && plugin[0] !== 'v2ray-plugin') throw new Error(`unsupported ss plugin: ${plugin[0]}`);
