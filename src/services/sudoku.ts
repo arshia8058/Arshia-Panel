@@ -50,6 +50,12 @@ export interface SudokuStatus {
   users: SudokuUser[];
   live: { count: number; active: number; up: number; down: number; users: LiveUser[] } | null;
   traffic: { up: number; down: number; upTotal: number; downTotal: number } | null;
+  /** Where `traffic` came from: the controller's own stream, or the sum of the per-user rows. */
+  trafficSource: 'controller' | 'users' | null;
+  /** True only when the controller answered /version; a spawned-but-dead core is not "running". */
+  controllerOk: boolean;
+  /** First controller failure this poll, so the UI can report it instead of showing zeros. */
+  controllerError: string | null;
   memory: { inuse: number; oslimit: number } | null;
   logs: string[];
   logFile: string;
@@ -269,7 +275,9 @@ export class SudokuService {
       users: users.map((u) => ({
         alias: u.alias,
         key: u.key,
-        bandwidth: u.bandwidth,
+        // The core reads bandwidth as [server->client, client->server] (download first); the panel
+        // stores the user's upload first, so translate here instead of writing the pair as-is.
+        bandwidth: coreBandwidth(u.bandwidth),
         data: u.data,
         blocked: u.blocked || this.isExpired(u)
       }))
@@ -646,10 +654,13 @@ export class SudokuService {
 
   async status(): Promise<SudokuStatus> {
     const live = await this.safeLive();
+    const users = (live.users?.users ?? null) as LiveUser[] | null;
+    const summary = summarizeTraffic(live.traffic, users);
+    const version = await this.safeVersion();
     return {
       installed: this.installed(),
       binaryPath: this.binaryPath,
-      version: await this.safeVersion(),
+      version,
       state: this.state,
       pid: this.pid,
       startedAt: this.startedAt,
@@ -660,7 +671,11 @@ export class SudokuService {
       masterPublicKey: this.masterPublicKey(),
       users: this.readUsers(),
       live: live.users ? { count: live.users.count, active: live.users.active, up: live.users.up, down: live.users.down, users: live.users.users } : null,
-      traffic: live.traffic,
+      traffic: summary.traffic,
+      trafficSource: summary.source,
+      // A spawned child is not a working core: only an answer from the controller proves it.
+      controllerOk: version !== null,
+      controllerError: live.error,
       memory: live.memory,
       logs: this.tailLogs(),
       logFile: this.logFile
@@ -675,11 +690,12 @@ export class SudokuService {
       return null;
     }
   }
-  private async safeLive(): Promise<{ users: any; traffic: any; memory: any }> {
-    const out: any = { users: null, traffic: null, memory: null };
-    try { out.users = await this.fetchUsers(); } catch { /* ignore */ }
-    try { out.traffic = await this.fetchTraffic(); } catch { /* ignore */ }
-    try { out.memory = await this.fetchMemory(); } catch { /* ignore */ }
+  private async safeLive(): Promise<{ users: any; traffic: any; memory: any; error: string | null }> {
+    const out: { users: any; traffic: any; memory: any; error: string | null } = { users: null, traffic: null, memory: null, error: null };
+    const fail = (what: string, e: unknown) => { out.error ??= `${what}: ${(e as Error)?.message ?? String(e)}`; };
+    try { out.users = await this.fetchUsers(); } catch (e) { fail('controller /users', e); }
+    try { out.traffic = await this.fetchTraffic(); } catch (e) { fail('controller /traffic', e); }
+    try { out.memory = await this.fetchMemory(); } catch (e) { fail('controller /memory', e); }
     return out;
   }
 
@@ -723,6 +739,50 @@ export class SudokuService {
       try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
     }
   }
+}
+
+/**
+ * The core's config takes bandwidth as [server->client, client->server] in Mbps; the panel stores
+ * the pair as [upload, download]. Translate on the way out, so stored users keep their meaning.
+ */
+export function coreBandwidth(bandwidth: [number, number]): [number, number] {
+  // 0 means unlimited in the core; anything missing or negative becomes 0 rather than a cap.
+  const clamp = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+  return [clamp(bandwidth?.[1]), clamp(bandwidth?.[0])];
+}
+
+export interface TrafficSummary {
+  traffic: { up: number; down: number; upTotal: number; downTotal: number } | null;
+  source: 'controller' | 'users' | null;
+}
+
+/**
+ * In server mode the core starts its controller without a Tracker (only client mode passes one),
+ * so GET /traffic streams {up:0,down:0,upTotal:0,downTotal:0} for the life of the process while
+ * GET /users still carries the real per-user counters. Showing that stream as "0 B/s" makes a busy
+ * server look dead. Use the controller's stream only when it has numbers, otherwise sum the real
+ * per-user counters and report where the figure came from. Nothing is estimated: every number here
+ * is a counter the core itself reported.
+ */
+export function summarizeTraffic(traffic: any, users: LiveUser[] | null): TrafficSummary {
+  const n = (v: any) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  if (traffic && (n(traffic.upTotal) > 0 || n(traffic.downTotal) > 0)) {
+    return {
+      traffic: { up: n(traffic.up), down: n(traffic.down), upTotal: n(traffic.upTotal), downTotal: n(traffic.downTotal) },
+      source: 'controller'
+    };
+  }
+  if (users && users.length) {
+    const t = { up: 0, down: 0, upTotal: 0, downTotal: 0 };
+    for (const u of users) {
+      t.up += n(u.up);
+      t.down += n(u.down);
+      t.upTotal += n(u.upTotal);
+      t.downTotal += n(u.downTotal);
+    }
+    return { traffic: t, source: 'users' };
+  }
+  return { traffic: null, source: null };
 }
 
 async function download(url: string, dest: string): Promise<void> {

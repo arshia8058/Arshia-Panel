@@ -89,16 +89,18 @@ export function SudokuPage({ can }: { can: Can }) {
         </div>
       )} />
       <div className="grid gap-3 md:grid-cols-4">
-        <Card bodyClass="space-y-2"><div className="text-xs text-muted">{L('وضعیت', 'Status')}</div>{d.status && <StatusLabel label={d.state === 'running' ? 'fully_operational' : 'service_offline'} />}</Card>
+        <Card bodyClass="space-y-2"><div className="text-xs text-muted">{L('وضعیت', 'Status')}</div>{d.controllerOk ? <StatusLabel label="fully_operational" /> : <StatusLabel label="service_offline" />}</Card>
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('نسخه', 'Version')}</div><div className="ltr">{d.version ?? '—'}</div></Card>
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('PID', 'PID')}</div><div className="ltr">{d.pid ?? '—'}</div></Card>
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('پورت', 'Port')}</div><div className="ltr">{d.port} / ctrl {d.controllerPort}</div></Card>
       </div>
       {d.lastError && <div className="text-xs text-bad">{L('خطا', 'Error')}: {d.lastError}</div>}
+      {d.controllerError && <div className="text-xs text-bad">{L('خطای کنترلر', 'Controller error')}: {d.controllerError}</div>}
       <Card title={L('منابع', 'Resources')}>
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
           <div><div className="text-xs text-muted">Memory inuse</div><div className="ltr">{d.memory ? fa(d.memory.inuse) : '—'}</div></div>
-          <div><div className="text-xs text-muted">Traffic up/down (per sec)</div><div className="ltr">{d.traffic ? `${fa(d.traffic.up)} / ${fa(d.traffic.down)}` : '—'}</div></div>
+          <div><div className="text-xs text-muted">Traffic up/down (per sec){d.trafficSource === 'users' ? L(' — از جمع کاربران', ' — summed from users') : ''}</div><div className="ltr">{d.traffic ? `${fa(d.traffic.up)} / ${fa(d.traffic.down)}` : '—'}</div></div>
+          <div><div className="text-xs text-muted">Total up/down</div><div className="ltr">{d.traffic ? `${fa(d.traffic.upTotal)} / ${fa(d.traffic.downTotal)}` : '—'}</div></div>
           <div><div className="text-xs text-muted">Users</div><div className="ltr">{d.live ? `${fa(d.live.active)} active / ${fa(d.live.count)} total` : fa(d.users.length)}</div></div>
         </div>
       </Card>
