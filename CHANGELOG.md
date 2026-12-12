@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.12.20] - 2026-12-12
+Sudoku is a first-class proxy in Mihomo/Clash.Meta profiles.
+
+- **Native `type: sudoku` in the Clash export.** A user whose link carries a Sudoku config now gets its
+  own outbound in `?format=clash`: real server and port, the user's own client key, `aead-method`,
+  `table-type`, `httpmask` (disable/mode/tls/host/path-root/multiplex) and `enable-pure-downlink`, all
+  taken from that user's `sudoku://` link. Nothing is disguised as Shadowsocks, VLESS or Trojan, and a
+  link that cannot be parsed is dropped instead of emitted half-built.
+- **Compatibility:** `type: sudoku` first appears in **Mihomo v1.19.17**; the panel's default
+  `httpmask.mode: auto` needs a newer build, so **v1.19.22 or newer is recommended**. Classic Clash
+  (dreamacro) has no Sudoku type and will not load such a profile.
+- **Unchanged elsewhere:** Xray and sing-box exports still exclude Sudoku, v2rayNG/Happ/Streisand and
+  sing-box clients never receive it, and the Shadowsocks/VLESS/Trojan output is untouched.
+
+Not verified here: loading this profile in a real Mihomo binary, a real Sudoku connection and its
+traffic counters. Those need the owner's device or server.
+
 ## [1.12.19] - 2026-12-12
 Shadowsocks links a client can actually read, and Sudoku links pointing at the right listener.
 

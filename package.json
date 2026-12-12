@@ -1,6 +1,6 @@
 {
   "name": "arshia-panel",
-  "version": "1.12.19",
+  "version": "1.12.20",
   "description": "Arshia-Panel - One Panel. Multiple Protocols. Real Connectivity. Self-hosted Xray + Telegram MTProto management panel",
   "private": true,
   "type": "module",
