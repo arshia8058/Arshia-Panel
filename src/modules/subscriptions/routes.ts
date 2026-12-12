@@ -32,6 +32,16 @@ function flagImg(webDir: string, code: string | null, title: string): string {
 const fmtB = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GiB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MiB` : `${(n / 1024).toFixed(0)} KiB`);
 const STATUS_FA: Record<string, string> = { active: 'فعال', on_hold: 'در انتظار اولین اتصال', suspended: 'غیرفعال', expired: 'منقضی', limited: 'حجم تمام شده' };
 
+/** Platform hint + copy buttons for the public page. Served as a file so the page CSP can forbid inline scripts. */
+export const SUB_ASSETS_JS =
+"function done(b){var h=b.innerHTML;b.classList.add('ok');b.innerHTML='\u2713';setTimeout(function(){b.innerHTML=h;b.classList.remove('ok')},1400)}document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;var t=b.getAttribute('data-copy');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){done(b)},function(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();done(b)});});document.addEventListener('toggle',function(e){var d=e.target;if(d.tagName==='DETAILS'&&d.open)document.querySelectorAll('details.qrd[open]').forEach(function(x){if(x!==d)x.open=false})},true);" +
+        "var ua=navigator.userAgent||'';var pf=/android/i.test(ua)?'android':/iphone|ipad|ipod/i.test(ua)?'ios':/macintosh|mac os x/i.test(ua)?'macos':/windows/i.test(ua)?'windows':/linux|x11/i.test(ua)?'linux':'other';" +
+        "var lbl={android:'Android',ios:'iOS',macos:'macOS',windows:'Windows',linux:'Linux'};var chip=document.getElementById('plat');if(chip)chip.textContent=lbl[pf]||'—';" +
+        "var grid=document.getElementById('apps'),all=document.getElementById('showall'),expanded=false;" +
+        "function apply(){if(!grid)return;var cards=[].slice.call(grid.children);cards.sort(function(a,b){var A=(a.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0?0:1;var B=(b.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0?0:1;return A-B});cards.forEach(function(c){grid.appendChild(c);var m=(c.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0;c.classList.toggle('off',!expanded&&!m)});if(all)all.style.display=expanded?'none':''}" +
+        "if(all)all.addEventListener('click',function(){expanded=true;apply()});apply();";
+
+
 /** Public, token-protected subscription endpoints. Unknown tokens get a plain 404 (no user enumeration). */
 export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext) {
   const { core } = ctx;
@@ -127,15 +137,9 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
     reply
       .type('application/javascript; charset=utf-8')
       .header('cache-control', 'public, max-age=86400')
-      .send(
-        "function done(b){var h=b.innerHTML;b.classList.add('ok');b.innerHTML='\u2713';setTimeout(function(){b.innerHTML=h;b.classList.remove('ok')},1400)}document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;var t=b.getAttribute('data-copy');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){done(b)},function(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();done(b)});});document.addEventListener('toggle',function(e){var d=e.target;if(d.tagName==='DETAILS'&&d.open)document.querySelectorAll('details.qrd[open]').forEach(function(x){if(x!==d)x.open=false})},true);" +
-        "var ua=navigator.userAgent||'';var pf=/android/i.test(ua)?'android':/iphone|ipad|ipod/i.test(ua)?'ios':/macintosh|mac os x/i.test(ua)?'macos':/windows/i.test(ua)?'windows':/linux|x11/i.test(ua)?'linux':'other';" +
-        "var lbl={android:'Android',ios:'iOS',macos:'macOS',windows:'Windows',linux:'Linux'};var chip=document.getElementById('plat');if(chip)chip.textContent=lbl[pf]||'—';" +
-        "var grid=document.getElementById('apps'),all=document.getElementById('showall'),expanded=false;" +
-        "function apply(){if(!grid)return;var cards=[].slice.call(grid.children);cards.sort(function(a,b){var A=(a.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0?0:1;var B=(b.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0?0:1;return A-B});cards.forEach(function(c){grid.appendChild(c);var m=(c.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0;c.classList.toggle('off',!expanded&&!m)});if(all)all.style.display=expanded?'none':''}" +
-        "if(all)all.addEventListener('click',function(){expanded=true;apply()});apply();"
-      )
+      .send(SUB_ASSETS_JS)
   );
+
 }
 
 const T = {
@@ -184,7 +188,7 @@ const ICON = {
   layers: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>'
 };
 
-async function page(ctx: AppContext, u: NonNullable<ReturnType<AppContext['core']['users']['get']>>, token: string, entries: ConfigEntry[], lang: 'fa' | 'en') {
+export async function page(ctx: AppContext, u: NonNullable<ReturnType<AppContext['core']['users']['get']>>, token: string, entries: ConfigEntry[], lang: 'fa' | 'en') {
   const t = T[lang];
   const urls = subUrls(ctx, token);
   const subUrl = urls[0]?.url ?? '';
