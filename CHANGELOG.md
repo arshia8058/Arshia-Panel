@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.12.18] - 2026-12-12
+Sudoku tells the truth about traffic, and every link it hands out can authenticate.
+
+- **Sudoku traffic is real numbers or nothing.** The panel showed the core's server-mode `/traffic`
+  stream, which is zero by construction (server mode starts the controller without a tracker), so a
+  busy server looked dead. Totals now come from the real per-user counters and are labelled as such;
+  controller failures are reported instead of being hidden, and "operational" requires an answered
+  `/version`, not a spawned process.
+- **Only per-user links are offered.** A server-level link carried the master public key, so a client
+  could connect (TCP open, watchdog quiet) and never pass a byte — the "Connected with 0 B/s" report.
+  It is gone; the per-user Export refuses keys that cannot authenticate, plus blocked and expired
+  users.
+- **Sudoku links advertise a usable host.** Without an HTTPS name or direct domain the panel built
+  `server_address: 127.0.0.1:<port>`, which no device can reach; it now falls back to the panel's
+  public IP.
+- **Sudoku stays out of Xray, Clash and sing-box profiles.** A `sudoku://` link is served by the
+  Sudoku core; it is still in the full base64 list where its client reads it.
+- **Telegram (MTProto) proxy in the normal user form.** An optional block on create/edit with an
+  enable switch and an optional custom secret (empty = generated), plus status, copy, rotate and
+  disable on the user page. It is the same user row, not a second user list.
+- **CI:** the five Sudoku suites read `SUDOKU_BIN` (default `./data/bin/sudoku`) and are skipped —
+  and reported as skipped — when the core is not installed, instead of failing on a
+  developer-machine path. The real-connectivity script checks `sudoku://` links separately and says
+  NOT VERIFIED for their traffic.
+
 ## [1.12.12] - 2026-12-11
 Network failure handling and invalid JSON guard.
 
