@@ -173,7 +173,9 @@ function cardInfo(ctx: AppContext, u: NonNullable<ReturnType<AppContext['core'][
 
 /** QR SVGs are deterministic per link: cache them (bounded) so the HTML page does not re-encode ~20 QR codes per view. */
 const qrCache = new Map<string, string>();
-async function qrSvg(text: string): Promise<string> {
+/** Test/observability hook: how many QR codes the bounded cache currently holds (cap is 4000). */
+export const qrCacheSize = (): number => qrCache.size;
+export async function qrSvg(text: string): Promise<string> {
   const hit = qrCache.get(text);
   if (hit) return hit;
   const svg = await QRCode.toString(text, { type: 'svg', margin: 1 });

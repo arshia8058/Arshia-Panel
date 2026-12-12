@@ -78,6 +78,31 @@ describe('GET /sub/:token?format=clash', () => {
     await app.close();
   });
 
+  it('serves every format for a mixed subscription without losing a config', async () => {
+    const trojan: ConfigEntry = { ...entryFromParams(parseShareLink('trojan://pass@203.0.113.12:443?security=tls&type=ws&path=%2Ft#T'), 'trojan', ep('203.0.113.12', 443, true)) };
+    const vmess: ConfigEntry = { ...entryFromParams(parseShareLink('vmess://' + Buffer.from(JSON.stringify({ v: '2', ps: 'V', add: '203.0.113.13', port: '443', id: '11111111-2222-3333-4444-555555555555', net: 'ws', tls: 'tls', path: '/v', host: 'a.example' })).toString('base64')), 'vmess', ep('203.0.113.13', 443, true)) };
+    const all = [ss, vless, trojan, vmess, sudokuEntry(sudokuLink, 'Sudoku · us')];
+    const app = appWith(all);
+    for (const f of ['base64', 'plain', 'clash', 'singbox', 'xray']) {
+      const res = await app.inject({ url: `/sub/tok?format=${f}`, headers: { 'user-agent': 'v2rayNG/1.9' } });
+      expect(res.statusCode, f).toBe(200);
+      expect(res.body.length, f).toBeGreaterThan(50);
+    }
+    // clash keeps the clash-capable protocols and drops what mihomo cannot read
+    const clash = await app.inject({ url: '/sub/tok?format=clash', headers: { 'user-agent': 'clash-verge/2.0' } });
+    for (const t of ['type: ss', 'type: vless', 'type: trojan', 'type: vmess', 'type: sudoku']) expect(clash.body, t).toContain(t);
+    // a generic client gets every valid link, including Sudoku
+    const b64 = await app.inject({ url: '/sub/tok?format=base64', headers: { 'user-agent': 'Mozilla/5.0' } });
+    const decoded = Buffer.from(b64.body.trim(), 'base64').toString('utf8');
+    expect(decoded).toContain('sudoku://');
+    expect(decoded).toContain('vless://');
+    // v2rayNG cannot import Sudoku, so the tailoring removes it instead of handing over a dead link
+    const ng = await app.inject({ url: '/sub/tok?format=base64', headers: { 'user-agent': 'v2rayNG/1.9' } });
+    expect(Buffer.from(ng.body.trim(), 'base64').toString('utf8')).not.toContain('sudoku://');
+    expect(Buffer.from(ng.body.trim(), 'base64').toString('utf8')).toContain('vless://');
+    await app.close();
+  });
+
   it('marks an empty subscription instead of pretending it is normal', async () => {
     const app = appWith([]);
     const res = await app.inject({ url: '/sub/tok' });
