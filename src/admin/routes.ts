@@ -14,7 +14,7 @@ import { HttpError, idParam, parseBody, patchOf, perm, requireSession } from './
 import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from '../modules/users/service.js';
 import { generalSettingsSchema, mtprotoSettingsSchema, networkSettingsSchema } from '../services/settings.js';
 import { ROLES } from '../security/rbac.js';
-import { applyUsersImport, exportUsers, previewUsersImport } from '../services/backup.js';
+import { applyUsersImport, exportUsers, previewUsersImport, readRestoreResult } from '../services/backup.js';
 import { buildHealth } from '../services/health.js';
 import { availability, getProfile, PROFILES, validateCombo } from '../profiles/registry.js';
 import { outboundFromParams, parseShareLink, paramsFor, shareLink, SS_METHODS, XHTTP_MODES, XRAY_PROTOCOLS, XRAY_TRANSPORTS, type XrayParams } from '../adapters/xray/config.js';
@@ -280,7 +280,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       };
       const u = isOperator(req) ? ctx.operators.withReservation(adminId, input.quotaBytes ?? 0, create) : create();
       if (u.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ panelUserId: u.id, username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
       if (isOperator(req)) ctx.operators.record(adminId, adminId, actor(req), 'user.create', 0, input.quotaBytes ?? 0, u.username);
       db.flush();
@@ -347,11 +347,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const u = cur.createdBy != null && delta > 0 ? ctx.operators.withReservation(cur.createdBy, delta, update) : update();
       const hadSudoku = cur.allowedProtocols.includes('sudoku');
       const hasSudoku = u.allowedProtocols.includes('sudoku');
-      if (hadSudoku && patch.username !== undefined && cur.username !== u.username) {
-        try { await core.sudoku.syncUser({ username: cur.username, quotaBytes: cur.quotaBytes, expireAt: cur.expireAt, allowed: false, canConnect: false }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
-      }
+      // the panel id keeps the account through a rename; the alias is only a display name
       if (hadSudoku || hasSudoku) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: hasSudoku, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ panelUserId: u.id, username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: hasSudoku, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
       if (cur.createdBy != null && nextQuota !== undefined && nextQuota !== cur.quotaBytes && !cur.quotaReleased) {
         ctx.operators.record(cur.createdBy, me(req).id, actor(req), nextQuota > cur.quotaBytes ? 'user.quota_add' : 'user.quota_cut', cur.quotaBytes, nextQuota, u.username);
@@ -363,7 +361,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     s.delete('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
       const u = ownedUser(req, idParam(req));
-      const su = core.sudoku.findUserByAlias(u.username);
+      // migrate first so an installation from before the id link deletes the right account, never a namesake
+      try { await core.migrateSudokuIdentity(); } catch { /* keep the delete path working */ }
+      const su = core.sudoku.findUserByPanelId(u.id);
       if (su) { try { await core.sudoku.deleteUser(su.id); } catch (e) { ctx.logs.event('error', 'sudoku', `delete failed: ${(e as Error).message}`); } }
       core.conns.revokeUser(u.id, 'user_disabled');
       users.delete(u.id);
@@ -386,14 +386,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       core.conns.revokeUser(id, 'user_disabled');
       const u = users.get(id);
       if (u?.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: false }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ panelUserId: u.id, username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: false }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     });
     userAction('reactivate', async (id) => {
       users.setStatus(id, 'active');
       const u = users.get(id);
       if (u?.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ panelUserId: u.id, username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     });
     userAction('renew', async (id, b) => {
@@ -405,7 +405,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       db.flush();
       const nu = users.get(id)!;
       if (nu.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ panelUserId: nu.id, username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     }, z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
     userAction('reset-traffic', async (id) => core.resetUserTraffic(id));
@@ -531,6 +531,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           else if (b.action === 'reactivate') db.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(Date.now(), id);
           else if (b.action === 'delete') {
             core.conns.revokeUser(id, 'user_disabled');
+            const su = core.sudoku.findUserByPanelId(id);
+            if (su) void core.sudoku.deleteUser(su.id).catch((e) => ctx.logs.event('error', 'sudoku', `delete failed: ${(e as Error).message}`));
             // traffic_logs has no foreign key: remove its rows explicitly, like the single-user delete does
             db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
             db.prepare('DELETE FROM users WHERE id = ?').run(id);
@@ -1282,7 +1284,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       activity.log('admin', actor(req), 'backup.schedule', null, r, req.ip);
       return r;
     });
-    s.get('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async () => ({ items: ctx.snapshots.list() }));
+    s.get('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async () => ({ items: ctx.snapshots.list(), lastRestore: readRestoreResult(ctx.config.dataDir) }));
     s.post('/api/admin/backup/snapshots', { preHandler: perm('backup.manage') }, async (req) => {
       const { note } = parseBody(z.object({ note: z.string().max(200).optional() }), req.body);
       const r = ctx.snapshots.create(note ?? null);
@@ -1313,12 +1315,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       try {
         ctx.snapshots.scheduleRestore(idParam(req));
       } catch (e) {
-        throw new HttpError(404, (e as Error).message);
+        throw new HttpError(409, (e as Error).message);
       }
+      const verified = ctx.snapshots.verify(idParam(req));
       activity.log('admin', actor(req), 'backup.restore_scheduled', String((req.params as any).id), null, req.ip);
       const canRestart = ctx.updates.status().runtime?.supervised;
       if (canRestart) setTimeout(() => ctx.updates.requestRestart(), 500);
-      return { ok: true, restart: canRestart ? 'restarting automatically' : 'restart the app from your host panel to apply the restore' };
+      return { ok: true, restart: canRestart ? 'restarting automatically' : 'restart the app from your host panel to apply the restore', verified };
     });
     s.post('/api/admin/maintenance/:op', { preHandler: perm('system.manage') }, async (req) => {
       const op = (req.params as any).op;

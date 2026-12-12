@@ -87,7 +87,7 @@ describe('Unified expiry and access enforcement', () => {
 
   it('blocks the Sudoku core at the expiry date', async () => {
     const u = createUser('expired-sudoku', { expireAt: Date.now() - 1000 });
-    ctx.core.sudoku.syncUsers([{ username: 'expired-sudoku', quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }]);
+    ctx.core.sudoku.syncUsers([{ panelUserId: u.id, username: 'expired-sudoku', quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }]);
     await ctx.core.syncAdapters();
     expect(sudokuUser('expired-sudoku')!.blocked).toBe(true);
     expect(await ctx.core.configsFor(u.id)).toHaveLength(0);
@@ -95,7 +95,7 @@ describe('Unified expiry and access enforcement', () => {
 
   it('re-enables the Sudoku account after a renewal', async () => {
     const u = createUser('renewed-sudoku', { expireAt: Date.now() - 1000 });
-    ctx.core.sudoku.syncUsers([{ username: 'renewed-sudoku', quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }]);
+    ctx.core.sudoku.syncUsers([{ panelUserId: u.id, username: 'renewed-sudoku', quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }]);
     await ctx.core.syncAdapters();
     expect(sudokuUser('renewed-sudoku')!.blocked).toBe(true);
     ctx.core.users.update(u.id, { expireAt: Date.now() + 7 * 86_400_000 });

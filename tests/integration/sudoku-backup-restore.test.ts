@@ -76,11 +76,17 @@ describe('Sudoku backup/restore (temp data dir)', () => {
     fs.writeFileSync(sidecar, '{not json', { mode: 0o600 });
 
     const sched = await call3('POST', `/api/admin/backup/snapshots/${s.json.id}/restore`, { confirm: true });
-    expect(sched.status).toBe(200);
-
+    // a corrupted sidecar is refused immediately, not at boot
+    expect(sched.status).toBe(409);
+    expect(String(sched.json.error ?? sched.json.message ?? '')).toMatch(/JSON|checksum/i);
+    expect(fs.existsSync(path.join(dataDir, 'restore-pending.json'))).toBe(false);
     await third.close();
-    await expect(makeApp(dataDir)).rejects.toThrow();
-    // clean marker so later tests are not affected
-    fs.rmSync(path.join(dataDir, 'restore-pending.json'), { force: true });
+    // the app still starts and the live Sudoku data is unchanged
+    const again = await makeApp(dataDir);
+    try {
+      expect(again.ctx.core.sudoku.listUsers().map((u: any) => u.alias)).toContain('backup-user');
+    } finally {
+      await again.close();
+    }
   }, 60000);
 });

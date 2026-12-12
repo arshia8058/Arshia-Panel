@@ -115,6 +115,7 @@ export function SudokuPage({ can }: { can: Can }) {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="ltr font-medium">{u.alias}</span>
                 <Badge tone={u.blocked ? 'bad' : 'ok'}>{u.blocked ? L('مسدود', 'blocked') : L('فعال', 'active')}</Badge>
+                {u.origin === 'panel' && <Badge tone="blue">{L('متصل به پنل', 'panel-managed')}</Badge>}
                 {live && <span className="text-xs text-muted">{fa(live.conns)} {L('اتصال', 'conns')} · {fa(live.up)}/{fa(live.down)} B/s · used {fa(live.used)}/{fa(live.limit)}</span>}
                 {u.expiresAt ? <span className={`text-xs ${u.expiresAt < Date.now() ? 'text-bad' : 'text-muted'}`}>{L('انقضا', 'Expires')}: {new Date(u.expiresAt).toLocaleDateString()} {u.expiresAt < Date.now() ? L('(منقضی)', '(expired)') : ''}</span> : <span className="text-xs text-muted">{L('بدون انقضا', 'No expiry')}</span>}
                 <div className="ms-auto flex gap-1">
@@ -145,7 +146,7 @@ export function SudokuPage({ can }: { can: Can }) {
       {showNew && (
         <Modal open onClose={() => { setShowNew(false); setEditing(null); }} title={editing ? L('ویرایش کاربر', 'Edit user') : L('کاربر جدید', 'New user')} footer={<Button variant="primary" loading={busy} onClick={saveUser}>{L('ذخیره', 'Save')}</Button>}>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={L('نام', 'Alias')}><Input value={form.alias} onChange={(e) => setForm({ ...form, alias: e.target.value })} /></Field>
+            <Field label={L('نام', 'Alias')} hint={editing?.origin === 'panel' ? L('نام این حساب از نام کاربر پنل پیروی می‌کند', 'The alias follows the panel username') : undefined}><Input value={form.alias} disabled={editing?.origin === 'panel'} onChange={(e) => setForm({ ...form, alias: e.target.value })} /></Field>
             <Field label={L('حجم (GB)', 'Data (GB)')}><Input type="number" value={form.data} onChange={(e) => setForm({ ...form, data: Number(e.target.value) })} /></Field>
             <Field label={L('تاریخ انقضا', 'Expiry date')}><Input type="date" value={form.expiresAt ? new Date(form.expiresAt).toISOString().slice(0, 10) : ''} onChange={(e) => setForm({ ...form, expiresAt: e.target.value ? new Date(e.target.value + 'T23:59:59').getTime() : 0 })} /></Field>
             <Field label={L('پهنای‌باند بالا (Mbps)', 'Bandwidth up (Mbps)')}><Input type="number" value={form.bandwidthUp} onChange={(e) => setForm({ ...form, bandwidthUp: Number(e.target.value) })} /></Field>

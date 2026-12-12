@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADMIN, api, login, makeApp } from '../helpers/app.js';
+import { readRestoreResult } from '../../src/services/backup.js';
 
 describe('crash recovery (temp data dir)', () => {
   let dataDir: string;
@@ -54,9 +55,19 @@ describe('crash recovery (temp data dir)', () => {
     await tmp.close();
   }, 30000);
 
-  it('rejects startup for a stale restore marker and removes it', async () => {
+  it('starts with a stale restore marker, records the failure and removes it', async () => {
     fs.writeFileSync(path.join(dataDir, 'restore-pending.json'), JSON.stringify({ file: 'snapshot-missing.db' }));
-    await expect(makeApp(dataDir)).rejects.toThrow();
-    expect(fs.existsSync(path.join(dataDir, 'restore-pending.json'))).toBe(false);
+    const opened = await makeApp(dataDir);
+    try {
+      // a bad marker must not stop the panel: the live database stays open and the failure is reported
+      expect(fs.existsSync(path.join(dataDir, 'restore-pending.json'))).toBe(false);
+      const res = readRestoreResult(dataDir)!;
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/missing/i);
+      // the restored database is open and usable: admin login still works
+      await expect(login(opened.app)).resolves.toContain('ar_session=');
+    } finally {
+      await opened.close();
+    }
   }, 30000);
 });

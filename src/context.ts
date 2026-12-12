@@ -57,7 +57,8 @@ export interface AppContext {
 export async function createContext(config: AppConfig): Promise<AppContext> {
   ensureWritableDataDir(config.dataDir);
   const dbFile = path.join(config.dataDir, 'arshia-panel.db');
-  const restoredFrom = applyPendingRestore(config.dataDir, dbFile);
+  const restoreResult = applyPendingRestore(config.dataDir, dbFile);
+  const restoredFrom = restoreResult?.ok ? restoreResult.file : null;
   const db = await openDatabase(dbFile, { driver: config.dbDriver });
   const mk = loadMasterKey(config.dataDir, config.secretKey);
   const box = new SecretBox(mk.key);
@@ -83,7 +84,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const operatorBots = new OperatorBotManager(db, box, logs, activity, core, operators, publicUrl as any);
   notifications.onNotify((n) => bot.broadcast(n.kind, `[${n.level.toUpperCase()}] ${n.title}${n.body ? '\n' + n.body : ''}`));
   notifications.start();
-  const snapshots = new SnapshotService(db, config.dataDir, dbFile);
+  const snapshots = new SnapshotService(db, config.dataDir, dbFile, config.version);
   const backupSchedule = new BackupScheduleService({
     snapshots,
     store: { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) },

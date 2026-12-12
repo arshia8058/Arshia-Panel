@@ -23,6 +23,13 @@ Arshia-Panel gives a user exactly two official Sudoku outputs. The panel never c
   - `POST /api/admin/sudoku/users/:id/export-yaml` (JSON `{ yaml }`, used by the Sudoku page).
 - A Clash client (User-Agent) with a Sudoku-only account is served this YAML automatically. An explicit `?format=clash` never returns Sudoku.
 
+## Account identity
+
+- The link between a panel user and a Sudoku account is `panelUserId` = the panel `users.id`. The alias is only a display name and can change with the panel username.
+- A standalone account (created on the Sudoku page) has `origin: standalone` and is never linked by routine sync. A panel account whose username collides with a standalone alias is created as `name-u<id>`, so the two never share an account or a key.
+- The one-time migration `CoreService.migrateSudokuIdentity` links a legacy alias-based account only on a unique match with a panel user that has the Sudoku protocol and the same expiry. Everything else stays standalone; ambiguous, duplicate-owner, orphan and non-Sudoku collisions are counted in the report and logged once.
+- Deleting a panel user removes only its linked account. Renaming keeps the account and key.
+
 ## Formats that drop Sudoku
 
 | Format | Sudoku | Reason |
@@ -37,7 +44,7 @@ If the chosen format cannot carry the account's only configs, the subscription a
 ## Limitations (not fixed here)
 
 - Native links cannot be imported by Xray-core or sing-box apps. Those apps get a clear `409` instead of a broken list.
-- The Sudoku usage counter is not added to `users.used_up`; resetting usage in the panel does not reset the Sudoku counter.
+- A panel-linked account cannot be renamed on the Sudoku page; the panel username is the owner of that alias.
 - Sudoku is still attached to a panel user by alias (`username`), not by a foreign key.
 
 ## Tests

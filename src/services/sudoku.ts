@@ -14,6 +14,10 @@ const DEFAULT_CONTROLLER_PORT = 29090;
 interface SudokuUser {
   id: string;
   alias: string;
+  /** Panel users.id that owns this account. null = a standalone Sudoku account. */
+  panelUserId?: number | null;
+  /** 'panel' = managed by a panel account, 'standalone' = created on the Sudoku page. */
+  origin?: 'panel' | 'standalone';
   key: string; // plaintext in memory; encrypted at rest
   bandwidth: [number, number];
   data: number; // GB
@@ -231,6 +235,8 @@ export class SudokuService {
       const migrated = arr.map((u: any) => ({
         id: String(u.id),
         alias: String(u.alias ?? ''),
+        panelUserId: u.panelUserId == null || u.panelUserId === '' ? null : Number(u.panelUserId) || null,
+        origin: u.origin === 'panel' || u.origin === 'standalone' ? u.origin : undefined,
         key: this.decryptKey(String(u.key ?? '')),
         bandwidth: (Array.isArray(u.bandwidth) && u.bandwidth.length === 2 ? [Number(u.bandwidth[0]) || 0, Number(u.bandwidth[1]) || 0] : [0, 0]) as [number, number],
         data: Number(u.data) || 0,
@@ -539,6 +545,8 @@ export class SudokuService {
     const user: SudokuUser = {
       id: randomToken(8),
       alias: input.alias,
+      panelUserId: null,
+      origin: 'standalone',
       key,
       bandwidth: [input.bandwidthUp ?? 0, input.bandwidthDown ?? 0],
       data: input.data ?? 0,
@@ -564,7 +572,11 @@ export class SudokuService {
     const idx = users.findIndex((u) => u.id === id);
     if (idx < 0) throw new Error('user not found');
     const u = users[idx];
-    if (patch.alias !== undefined) u.alias = patch.alias;
+    if (patch.alias !== undefined) {
+      // a panel-linked alias is owned by the panel: the next sync would overwrite a manual rename
+      if (u.origin === 'panel') throw new Error('the alias of a panel-linked Sudoku user follows the panel username');
+      u.alias = patch.alias;
+    }
     if (patch.bandwidthUp !== undefined || patch.bandwidthDown !== undefined) {
       u.bandwidth = [patch.bandwidthUp ?? u.bandwidth[0], patch.bandwidthDown ?? u.bandwidth[1]];
     }
@@ -599,6 +611,30 @@ export class SudokuService {
 
   findUserByAlias(alias: string): SudokuUser | undefined {
     return this.readUsers().find((u) => u.alias === alias);
+  }
+
+  findUserByPanelId(panelUserId: number): SudokuUser | undefined {
+    return this.readUsers().find((u) => u.panelUserId === panelUserId);
+  }
+
+  /** Persists identity decisions taken by the safe migration (panel id or standalone marker for each account). */
+  async applyIdentity(decisions: Array<{ id: string; panelUserId: number | null; origin: 'panel' | 'standalone' }>): Promise<void> {
+    if (!decisions.length) return;
+    await this.withLock(async () => {
+      const users = this.readUsers();
+      const byId = new Map(decisions.map((d) => [d.id, d]));
+      let changed = false;
+      for (const u of users) {
+        const d = byId.get(u.id);
+        if (!d) continue;
+        if (u.panelUserId !== d.panelUserId || u.origin !== d.origin) {
+          u.panelUserId = d.panelUserId;
+          u.origin = d.origin;
+          changed = true;
+        }
+      }
+      if (changed) this.writeUsers(users);
+    });
   }
 
   userCount(): number {
@@ -664,9 +700,18 @@ export class SudokuService {
     });
   }
 
-  async syncUser(input: { username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }): Promise<SudokuUser | null> {
+  async syncUser(input: { panelUserId: number; username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }): Promise<SudokuUser | null> {
     const [u] = await this.syncUsers([input]);
     return u ?? null;
+  }
+
+  /** A free alias for a panel user. A standalone account keeps its own name; the panel account gets a suffix. */
+  private aliasFor(username: string, panelUserId: number, users: SudokuUser[], exceptId?: string): string {
+    const taken = (a: string) => users.some((u) => u.id !== exceptId && u.alias.toLowerCase() === a.toLowerCase());
+    if (!taken(username)) return username;
+    const withId = `${username}-u${panelUserId}`;
+    if (!taken(withId)) return withId;
+    return `${withId}-${randomToken(3)}`;
   }
 
   /**
@@ -675,7 +720,7 @@ export class SudokuService {
    * for accounts that were never blocked by an admin on the Sudoku page.
    */
   async syncUsers(
-    inputs: Array<{ username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }>,
+    inputs: Array<{ panelUserId: number; username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }>,
     opts: { create?: boolean } = {}
   ): Promise<Array<SudokuUser | null>> {
     if (!inputs.length) return [];
@@ -686,7 +731,8 @@ export class SudokuService {
       let changed = false;
       const now = Date.now();
       for (const input of inputs) {
-        const idx = users.findIndex((u) => u.alias === input.username);
+        // the panel id is the identity; an alias is only a display name and may change
+        const idx = users.findIndex((u) => u.panelUserId === input.panelUserId);
         if (!input.allowed) {
           if (idx >= 0 && !users[idx].blocked) {
             users[idx].blocked = true;
@@ -703,10 +749,14 @@ export class SudokuService {
         const blocked = !!users[idx]?.manualBlocked || !input.canConnect || expired;
         if (idx >= 0) {
           const u = users[idx];
-          if (u.data !== data || u.expiresAt !== expiresAt || u.blocked !== blocked) {
+          const alias = this.aliasFor(input.username, input.panelUserId, users, u.id);
+          if (u.data !== data || u.expiresAt !== expiresAt || u.blocked !== blocked || u.alias !== alias || u.origin !== 'panel') {
             u.data = data;
             u.expiresAt = expiresAt;
             u.blocked = blocked;
+            u.alias = alias;
+            u.panelUserId = input.panelUserId;
+            u.origin = 'panel';
             changed = true;
           }
           out.push(u);
@@ -723,7 +773,9 @@ export class SudokuService {
         if (!m) throw new Error('failed to generate user key');
         const user: SudokuUser = {
           id: randomToken(8),
-          alias: input.username,
+          alias: this.aliasFor(input.username, input.panelUserId, users),
+          panelUserId: input.panelUserId,
+          origin: 'panel',
           key: m[1].trim(),
           bandwidth: [0, 0],
           data,

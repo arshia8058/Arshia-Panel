@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.12.16] - 2026-12-12
+Stable Sudoku identity and portable backup/restore.
+
+- A Sudoku account is linked to its panel account by `users.id` (`panelUserId`), not by the alias. Renaming a panel user keeps the same Sudoku account and key; the alias is updated, and a standalone account with the same name is never taken over (the panel account gets a `-u<id>` alias).
+- New `origin` field: `panel` or `standalone`. Deleting a panel user deletes only its linked account, not a namesake standalone account. The bulk delete path now removes the linked Sudoku account too.
+- Safe one-time migration (`CoreService.migrateSudokuIdentity`) links a legacy account only when the alias maps to exactly one panel user with the Sudoku protocol and a matching expiry. Ambiguous names, duplicate owners, missing panel users and non-Sudoku name collisions stay standalone and are reported (linked/standalone/collisions/ambiguous/duplicates). Re-running it is idempotent and handles a partially migrated file.
+- The alias of a panel-linked account is read-only on the Sudoku page (the next sync would overwrite a manual rename).
+- Every snapshot now contains the database, `data/sudoku/users.json` (written even when empty), a `snapshot-*.db.manifest.json` with format version, app version, time, components and SHA-256 checksums.
+- Restore validates the database header, size and checksum, the manifest format/version and the Sudoku users checksum before anything is replaced, stages both files, keeps `.pre-restore` copies and rolls back on a failed swap. A failed or interrupted restore never changes live data and the result is written to `restore-result.json` and shown on the Backup page.
+- An invalid sidecar is refused immediately (409) instead of failing at the next start. Old snapshots without a manifest are still accepted; a database-only snapshot restores the database and leaves the current Sudoku users in place (reported as `not-in-backup`).
+
+Docs: docs/BACKUP-RESTORE.md, docs/SUDOKU-OUTPUTS.md
+
 ## [1.12.15] - 2026-12-12
 Unified expiry and access enforcement.
 

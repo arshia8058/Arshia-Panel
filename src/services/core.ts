@@ -550,18 +550,104 @@ export class PanelCore {
    */
   private async syncSudokuAccess(): Promise<void> {
     if (!this.protocolEnabled('sudoku') || !this.sudoku.installed()) return;
+    if (!this.sudokuIdentityMigrated) {
+      this.sudokuIdentityMigrated = true;
+      try { await this.migrateSudokuIdentity(); } catch (e) { this.logs.event('error', 'sudoku', `identity migration failed: ${(e as Error).message}`); }
+    }
     const now = Date.now();
     const rows = this.db
-      .prepare("SELECT username, quota_bytes, expire_at, status, allowed_protocols, start_on_first_use, activated_at, used_up + used_down AS used FROM users")
-      .all() as Array<{ username: string; quota_bytes: number; expire_at: number | null; status: string; allowed_protocols: string; start_on_first_use: number; activated_at: number | null; used: number }>;
+      .prepare("SELECT id, username, quota_bytes, expire_at, status, allowed_protocols, start_on_first_use, activated_at, used_up + used_down AS used FROM users")
+      .all() as Array<{ id: number; username: string; quota_bytes: number; expire_at: number | null; status: string; allowed_protocols: string; start_on_first_use: number; activated_at: number | null; used: number }>;
     const inputs = rows.map((r) => {
       const allowed = String(r.allowed_protocols || '').includes('"sudoku"');
       const expired = !!r.expire_at && r.expire_at > 0 && r.expire_at <= now;
       const limited = r.quota_bytes > 0 && r.used >= r.quota_bytes;
       const waiting = r.start_on_first_use === 1 && r.activated_at == null;
-      return { username: r.username, quotaBytes: r.quota_bytes, expireAt: r.expire_at, allowed, canConnect: r.status !== 'suspended' && !expired && !limited && !waiting };
+      return { panelUserId: r.id, username: r.username, quotaBytes: r.quota_bytes, expireAt: r.expire_at, allowed, canConnect: r.status !== 'suspended' && !expired && !limited && !waiting };
     });
     await this.sudoku.syncUsers(inputs, { create: false });
+  }
+
+  private sudokuIdentityMigrated = false;
+  sudokuIdentityReport: { at: number; linked: number; standalone: number; collisions: string[]; ambiguous: string[]; duplicates: string[] } | null = null;
+
+  /**
+   * Safe one-time migration from the old alias-based link to the panel user id.
+   *
+   * A legacy Sudoku user is linked only when its alias matches exactly one panel account that already has the
+   * Sudoku protocol. Anything ambiguous (two candidates), anything without a panel account, and any account whose
+   * name collides with a panel account that does not have Sudoku stays standalone, so two unrelated accounts are
+   * never merged. Every decision is written back once; later renames use the id, not the alias.
+   */
+  async migrateSudokuIdentity(): Promise<{ at: number; linked: number; standalone: number; collisions: string[]; ambiguous: string[]; duplicates: string[] }> {
+    const report = { at: Date.now(), linked: 0, standalone: 0, collisions: [] as string[], ambiguous: [] as string[], duplicates: [] as string[] };
+    const accounts = this.sudoku.listUsers();
+    if (!accounts.length) {
+      this.sudokuIdentityReport = report;
+      return report;
+    }
+    const panel = this.db.prepare('SELECT id, username, allowed_protocols, expire_at FROM users').all() as Array<{ id: number; username: string; allowed_protocols: string; expire_at: number | null }>;
+    const byExact = new Map<string, Array<{ id: number; username: string; allowed_protocols: string; expire_at: number | null }>>();
+    const byLower = new Map<string, Array<{ id: number; username: string; allowed_protocols: string; expire_at: number | null }>>();
+    for (const p of panel) {
+      byExact.set(p.username, [...(byExact.get(p.username) ?? []), p]);
+      const k = p.username.toLowerCase();
+      byLower.set(k, [...(byLower.get(k) ?? []), p]);
+    }
+    const owner = new Map<number, string[]>();
+    for (const a of accounts) if (a.panelUserId != null) owner.set(a.panelUserId, [...(owner.get(a.panelUserId) ?? []), a.id]);
+    const decisions: Array<{ id: string; panelUserId: number | null; origin: 'panel' | 'standalone' }> = [];
+    for (const a of accounts) {
+      if (a.panelUserId != null) {
+        report.linked++;
+        continue;
+      }
+      if (a.origin === 'standalone') {
+        report.standalone++;
+        continue;
+      }
+      const exact = byExact.get(a.alias) ?? [];
+      const loose = exact.length ? exact : byLower.get(a.alias.toLowerCase()) ?? [];
+      if (loose.length > 1) {
+        report.ambiguous.push(a.alias);
+        decisions.push({ id: a.id, panelUserId: null, origin: 'standalone' });
+        continue;
+      }
+      const p = loose[0];
+      if (!p) {
+        report.standalone++;
+        decisions.push({ id: a.id, panelUserId: null, origin: 'standalone' });
+        continue;
+      }
+      if (!String(p.allowed_protocols || '').includes('"sudoku"')) {
+        report.collisions.push(p.username);
+        report.standalone++;
+        decisions.push({ id: a.id, panelUserId: null, origin: 'standalone' });
+        continue;
+      }
+      // the stored expiry of a panel-created account is the panel expiry; a mismatch means the link is unproven
+      if ((a.expiresAt || 0) !== (p.expire_at || 0)) {
+        report.collisions.push(`${p.username} (expiry does not match)`);
+        report.standalone++;
+        decisions.push({ id: a.id, panelUserId: null, origin: 'standalone' });
+        continue;
+      }
+      if ((owner.get(p.id) ?? []).length) {
+        report.duplicates.push(p.username);
+        report.standalone++;
+        decisions.push({ id: a.id, panelUserId: null, origin: 'standalone' });
+        continue;
+      }
+      owner.set(p.id, [a.id]);
+      report.linked++;
+      decisions.push({ id: a.id, panelUserId: p.id, origin: 'panel' });
+    }
+    await this.sudoku.applyIdentity(decisions);
+    if (report.collisions.length || report.ambiguous.length || report.duplicates.length) {
+      this.logs.event('warn', 'sudoku', `identity migration: ${report.linked} linked, ${report.standalone} standalone, ${report.collisions.length} collisions, ${report.ambiguous.length} ambiguous, ${report.duplicates.length} duplicate owners`);
+    }
+    this.sudokuIdentityReport = report;
+    return report;
   }
 
   // ---------------------------------------------------------------- traffic & enforcement
@@ -872,7 +958,7 @@ export class PanelCore {
     // Sudoku is an independent Go core: append a real per-user link when the user has it and can connect.
     if (row?.allowedProtocols?.includes('sudoku') && u.allowedProtocols.includes('sudoku') && this.protocolEnabled('sudoku') && this.sudoku.state === 'running' && u.canConnect && (opts.protocol === undefined || opts.protocol === 'sudoku')) {
       try {
-        const su = await this.sudoku.syncUser({ username: row.username, quotaBytes: row.quotaBytes, expireAt: row.expireAt, allowed: true, canConnect: u.canConnect });
+        const su = await this.sudoku.syncUser({ panelUserId: row.id, username: row.username, quotaBytes: row.quotaBytes, expireAt: row.expireAt, allowed: true, canConnect: u.canConnect });
         if (su && !su.blocked && !(su.expiresAt && su.expiresAt < Date.now())) {
           const host = this.httpsName()?.name || this.directName() || '';
           const port = this.sudoku.port();
