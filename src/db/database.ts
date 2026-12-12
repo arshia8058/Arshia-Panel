@@ -429,7 +429,16 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     try { db.exec('CREATE INDEX IF NOT EXISTS idx_notifications_status_next ON notifications(status, next_attempt_at)'); } catch { /* ignore */ }
     try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event_key ON notifications(event_key) WHERE event_key IS NOT NULL'); } catch { /* ignore */ }
     try { db.prepare("UPDATE notifications SET status = 'pending', next_attempt_at = 0, processing_started_at = NULL WHERE status = 'sending'").run(); } catch { /* ignore */ }
-  }
+  },
+  // migration 12 (v1.12.14): per-user baseline of the Sudoku controller's cumulative counters. Stored with the
+  // panel database so a panel restart never re-adds traffic that was already recorded.
+  `CREATE TABLE IF NOT EXISTS sudoku_traffic (
+      user_id INTEGER PRIMARY KEY,
+      alias TEXT NOT NULL,
+      up_total INTEGER NOT NULL DEFAULT 0,
+      down_total INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );`
 ];
 
 export async function openDatabase(file: string, opts: OpenOptions = {}): Promise<DB> {

@@ -167,7 +167,7 @@ describe('users, configs and subscriptions', () => {
     expect(tr.json.days[0].down).toBe(2_002_000);
     await call('PUT', `/api/admin/users/${u2.id}`, { resetPeriod: 'daily' });
     t.ctx.db.prepare('UPDATE users SET last_reset_at = ? WHERE id = ?').run(Date.now() - 3 * 86400000, u2.id);
-    expect(users.applyPeriodicResets()).toContain('fu');
+    expect(users.applyPeriodicResets().map((r) => r.username)).toContain('fu');
     g = users.get(u2.id)!;
     expect(g.used).toBe(0);
     expect(g.lifetimeUsed).toBe(2_003_000);

@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.12.14] - 2026-12-12
+Unified traffic accounting: Sudoku joins the panel quota.
+
+- Sudoku controller counters are added to `users.used_up` / `users.used_down` and `traffic_logs` as per-protocol deltas.
+- New `sudoku_traffic` table stores each account baseline; the delta and the baseline are written in one transaction, so a crash or a second tick cannot count traffic twice.
+- A counter reset (core restart) is detected and handled without negative usage or a re-add of old traffic. A failed controller read is reported as an error, never as zero traffic.
+- Reset Traffic now flushes pending counters, zeroes the account, rebases the Sudoku core quota (`dataOffsetGb`) and re-syncs every adapter; the API returns one result per protocol.
+- Periodic quota resets use the same reset path.
+- The Sudoku page shows the last controller traffic error; the Users page shows a failed reset per protocol.
+
+Docs: docs/TRAFFIC-ACCOUNTING.md
+
 ## [1.12.13] - 2026-12-12
 Sudoku output architecture: exactly two official outputs.
 

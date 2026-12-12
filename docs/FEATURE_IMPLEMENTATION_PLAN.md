@@ -13,7 +13,8 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 - Status: TESTING
 - Files: src/services/sudoku.ts, src/services/core.ts, src/adapters/sudoku/yaml.ts, src/admin/routes.ts, tests/services/sudoku.test.ts
 - Output architecture (native `sudoku://` + mihomo YAML, no other formats): COMPLETE — see docs/SUDOKU-OUTPUTS.md.
-- Remaining: Sudoku usage is not added to `users.used_up` (shared quota and reset), user attachment is alias-based, and portable backup of Sudoku users outside snapshots.
+- Unified traffic accounting (v1.12.14): COMPLETE — Sudoku deltas join `users.used_up`, one transaction per tick, reset rebases the core quota. See docs/TRAFFIC-ACCOUNTING.md.
+- Remaining: user attachment is alias-based; the core monthly counter reset gives a small extra allowance in that month; portable backup of Sudoku users outside snapshots.
 - Tests: unit/integration for configsFor, subscription formats and YAML.
 
 2. Config volume/time display

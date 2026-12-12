@@ -95,6 +95,8 @@ export function SudokuPage({ can }: { can: Can }) {
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('پورت', 'Port')}</div><div className="ltr">{d.port} / ctrl {d.controllerPort}</div></Card>
       </div>
       {d.lastError && <div className="text-xs text-bad">{L('خطا', 'Error')}: {d.lastError}</div>}
+      {d.trafficError && <div className="text-xs text-bad">{L('خطای خواندن مصرف از Controller', 'Controller traffic read failed')}: {d.trafficError}</div>}
+      {!d.trafficError && d.trafficCheckedAt && <div className="text-xs text-muted">{L('آخرین خواندن موفق مصرف', 'Last valid traffic read')}: {new Date(d.trafficCheckedAt).toLocaleTimeString()}</div>}
       <Card title={L('منابع', 'Resources')}>
         <div className="grid gap-3 sm:grid-cols-3 text-sm">
           <div><div className="text-xs text-muted">Memory inuse</div><div className="ltr">{d.memory ? fa(d.memory.inuse) : '—'}</div></div>

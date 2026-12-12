@@ -507,8 +507,10 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
   const action = async (name: string, body: any = {}, danger = false, msg?: string) => {
     if (msg && !(await confirm({ title: name, message: msg, danger }))) return;
     try {
-      await post(`/api/admin/users/${id}/${name}`, body);
-      toast(L('انجام شد', 'Done'));
+      const r = await post<any>(`/api/admin/users/${id}/${name}`, body);
+      const bad = (r?.protocols ?? []).filter((p: any) => !p.ok);
+      if (name === 'reset-traffic' && bad.length) toast(`${L('ریست ناقص', 'Reset incomplete')}: ${bad.map((p: any) => `${p.protocol} — ${p.detail}`).join(' · ')}`, 'bad');
+      else toast(L('انجام شد', 'Done'));
       reload();
       cfgs.reload();
       onChanged();

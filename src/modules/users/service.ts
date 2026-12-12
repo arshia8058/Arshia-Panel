@@ -357,6 +357,7 @@ export class UserService {
     let ok = false;
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
+      try { this.db.prepare('DELETE FROM sudoku_traffic WHERE user_id = ?').run(id); } catch { /* table exists after migration 12 */ }
       this.db.prepare('DELETE FROM configurations WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM clients WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(id);
@@ -478,8 +479,8 @@ export class UserService {
   }
 
   /** Applies periodic quota resets. Returns usernames that were reset. */
-  applyPeriodicResets(now = Date.now()): string[] {
-    const done: string[] = [];
+  applyPeriodicResets(now = Date.now()): Array<{ id: number; username: string }> {
+    const done: Array<{ id: number; username: string }> = [];
     // only users with a reset period: the periodic tick no longer reads and maps the whole table
     const rows = this.db.prepare("SELECT id, username, reset_period, last_reset_at, created_at FROM users WHERE reset_period != 'none'").all() as any[];
     for (const u of rows) {
@@ -487,7 +488,7 @@ export class UserService {
       if (start === null) continue;
       if ((u.last_reset_at ?? u.created_at) < start) {
         this.resetTraffic(u.id, false);
-        done.push(u.username);
+        done.push({ id: u.id, username: u.username });
       }
     }
     if (done.length) this.changed();

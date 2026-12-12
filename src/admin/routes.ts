@@ -408,7 +408,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         try { await core.sudoku.syncUser({ username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     }, z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
-    userAction('reset-traffic', (id) => users.resetTraffic(id));
+    userAction('reset-traffic', async (id) => core.resetUserTraffic(id));
     userAction('regenerate-token', (id) => ({ urls: subUrls(ctx, users.regenerateToken(id)) }));
     userAction('regenerate-credentials', (id) => users.regenerateCredentials(id));
 
@@ -499,6 +499,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         req.body
       );
       let done = 0;
+      const resetIds: number[] = [];
       const names: string[] = [];
       if (b.action === 'renew' && !b.days) throw new HttpError(400, 'days required');
       // set-protocols changes how many configs each user generates: check every creator's quota delta first
@@ -537,7 +538,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           else if (b.action === 'renew') {
             const base = u.expireAt && u.expireAt > Date.now() ? u.expireAt : Date.now();
             db.prepare('UPDATE users SET expire_at = ?, updated_at = ? WHERE id = ?').run(base + b.days! * 86_400_000, Date.now(), id);
-          } else if (b.action === 'reset-traffic') db.prepare('UPDATE users SET used_up = 0, used_down = 0, last_reset_at = ? WHERE id = ?').run(Date.now(), id);
+          } else if (b.action === 'reset-traffic') {
+            // the core reset runs after this transaction: only the panel counters belong in it
+            resetIds.push(id);
+          }
           else if (b.action === 'set-protocols') {
             if (!b.protocols) throw new HttpError(400, 'protocols required');
             db.prepare('UPDATE users SET allowed_protocols = ?, config_count = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(b.protocols), planned.get(id) ?? u.configCount, Date.now(), id);
@@ -546,10 +550,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         }
       })();
       if (b.action === 'regenerate-token') for (const id of b.ids) if (users.get(id)) users.regenerateToken(id);
+      // a reset also flushes pending counters and rebases the Sudoku quota; the result names every protocol
+      const resets = resetIds.length ? await core.resetUsersTraffic(resetIds) : [];
       db.flush();
       users.changed();
       activity.log('admin', actor(req), `users.bulk_${b.action.replace(/-/g, '_')}`, `${done} users`, { users: names.slice(0, 100), days: b.days, protocols: b.protocols }, req.ip);
-      return { ok: true, affected: done };
+      return { ok: true, affected: done, ...(resets.length ? { resets } : {}) };
     });
 
     s.post('/api/admin/qr', { preHandler: perm('users.read') }, async (req) => {

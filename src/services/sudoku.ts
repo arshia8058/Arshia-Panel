@@ -17,6 +17,8 @@ interface SudokuUser {
   key: string; // plaintext in memory; encrypted at rest
   bandwidth: [number, number];
   data: number; // GB
+  /** GB already used in the core's own monthly counter when the panel last reset the account. */
+  dataOffsetGb?: number;
   blocked: boolean;
   createdAt: number;
   expiresAt: number; // 0 = no expiry
@@ -43,6 +45,9 @@ export interface SudokuStatus {
   pid: number | null;
   startedAt: number | null;
   lastError: string | null;
+  /** Last error from the Sudoku controller when reading the per-user counters (null = last read was valid). */
+  trafficError: string | null;
+  trafficCheckedAt: number | null;
   port: number;
   controllerPort: number;
   controllerUrl: string;
@@ -71,6 +76,8 @@ export class SudokuService {
   pid: number | null = null;
   startedAt: number | null = null;
   lastError: string | null = null;
+  lastTrafficError: string | null = null;
+  lastTrafficCheckedAt: number | null = null;
   private autoRestart = true;
   private restartAttempts = 0;
   private readonly maxRestartAttempts = 5;
@@ -225,6 +232,7 @@ export class SudokuService {
         key: this.decryptKey(String(u.key ?? '')),
         bandwidth: (Array.isArray(u.bandwidth) && u.bandwidth.length === 2 ? [Number(u.bandwidth[0]) || 0, Number(u.bandwidth[1]) || 0] : [0, 0]) as [number, number],
         data: Number(u.data) || 0,
+        dataOffsetGb: Number(u.dataOffsetGb) || 0,
         blocked: !!u.blocked,
         createdAt: Number(u.createdAt) || Date.now(),
         expiresAt: Number(u.expiresAt) || 0
@@ -531,6 +539,7 @@ export class SudokuService {
       key,
       bandwidth: [input.bandwidthUp ?? 0, input.bandwidthDown ?? 0],
       data: input.data ?? 0,
+      dataOffsetGb: 0,
       blocked: !!input.blocked || (expiresAt > 0 && expiresAt < Date.now()),
       createdAt: Date.now(),
       expiresAt
@@ -590,11 +599,72 @@ export class SudokuService {
     return this.readUsers().length;
   }
 
+  /**
+   * Real per-user counters from the Sudoku controller. `upTotal`/`downTotal` are cumulative since the core
+   * started; a read that fails or has an invalid shape returns ok:false — it is never treated as zero traffic.
+   */
+  async trafficSnapshot(): Promise<{ ok: boolean; users: Array<{ name: string; upTotal: number; downTotal: number; used: number; limit: number }>; error: string | null }> {
+    if (this.state !== 'running') {
+      const error = this.state === 'stopped' ? 'service is stopped' : `service state: ${this.state}`;
+      this.lastTrafficError = error;
+      this.lastTrafficCheckedAt = Date.now();
+      return { ok: false, users: [], error };
+    }
+    try {
+      const data = await this.fetchUsers();
+      if (!data || !Array.isArray(data.users)) throw new Error('controller /users did not return a users array');
+      const out: Array<{ name: string; upTotal: number; downTotal: number; used: number; limit: number }> = [];
+      for (const r of data.users) {
+        const name = typeof r?.name === 'string' ? r.name : '';
+        const up = Number(r?.upTotal);
+        const down = Number(r?.downTotal);
+        if (!name || !Number.isFinite(up) || !Number.isFinite(down) || up < 0 || down < 0) {
+          throw new Error(`controller returned invalid counters for ${name || 'an unnamed user'}`);
+        }
+        const used = Number(r?.used);
+        const limit = Number(r?.limit);
+        out.push({ name, upTotal: Math.floor(up), downTotal: Math.floor(down), used: Number.isFinite(used) && used >= 0 ? used : 0, limit: Number.isFinite(limit) && limit >= 0 ? limit : 0 });
+      }
+      this.lastTrafficError = null;
+      this.lastTrafficCheckedAt = Date.now();
+      return { ok: true, users: out, error: null };
+    } catch (e) {
+      this.lastTrafficError = (e as Error).message;
+      this.lastTrafficCheckedAt = Date.now();
+      return { ok: false, users: [], error: this.lastTrafficError };
+    }
+  }
+
+  /**
+   * Rebase the core's own monthly quota after a panel reset. Returns ok:false when the controller could not
+   * report the usage, so the caller never reports a successful Sudoku reset without evidence.
+   */
+  async resetQuotaForUser(alias: string, quotaBytes: number): Promise<{ ok: boolean; detail: string }> {
+    return this.withLock(async () => {
+      const users = this.readUsers();
+      const u = users.find((x) => x.alias === alias);
+      if (!u) return { ok: true, detail: 'no Sudoku user for this account' };
+      if (this.state !== 'running') return { ok: true, detail: 'service is stopped; no live Sudoku counter to rebase' };
+      const snap = await this.trafficSnapshot();
+      if (!snap.ok) return { ok: false, detail: `controller did not report the Sudoku usage: ${snap.error}` };
+      const live = snap.users.find((x) => x.name === alias);
+      if (!live) return { ok: false, detail: 'controller does not list this user' };
+      if (quotaBytes > 0) u.dataOffsetGb = live.used / 1e9;
+      u.data = quotaBytes > 0 ? quotaBytes / 1e9 + (u.dataOffsetGb ?? 0) : 0;
+      this.writeUsers(users);
+      const cfgChanged = this.writeConfig();
+      if (cfgChanged && this.state === 'running') await this.restart();
+      return { ok: true, detail: quotaBytes > 0 ? `Sudoku quota rebased after ${Math.round(live.used)} bytes` : 'Sudoku has no quota limit' };
+    });
+  }
+
   async syncUser(input: { username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }): Promise<SudokuUser | null> {
     return this.withLock(async () => {
       const users = this.readUsers();
     const idx = users.findIndex((u) => u.alias === input.username);
-    const data = input.quotaBytes > 0 ? input.quotaBytes / 1e9 : 0;
+    // a panel reset moves the core quota start with it (dataOffsetGb), so old Sudoku usage is not counted twice
+    const offsetGb = input.quotaBytes > 0 ? Number(users[idx]?.dataOffsetGb) || 0 : 0;
+    const data = input.quotaBytes > 0 ? input.quotaBytes / 1e9 + offsetGb : 0;
     const expiresAt = input.expireAt ?? 0;
     const blocked = !input.allowed || !input.canConnect || (expiresAt > 0 && expiresAt < Date.now());
     if (!input.allowed) {
@@ -654,6 +724,8 @@ export class SudokuService {
       pid: this.pid,
       startedAt: this.startedAt,
       lastError: this.lastError,
+      trafficError: this.lastTrafficError,
+      trafficCheckedAt: this.lastTrafficCheckedAt,
       port: this.port(),
       controllerPort: this.controllerPort(),
       controllerUrl: `http://127.0.0.1:${this.controllerPort()}`,

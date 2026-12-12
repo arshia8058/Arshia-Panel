@@ -166,7 +166,7 @@ export class PanelCore {
       probe: () => this.probe(),
       egressLink: () => settings.network.egressLink,
       log,
-      beforeRestart: () => this.collectTraffic(),
+      beforeRestart: async () => { await this.collectTraffic(); },
       testResults: () => this.testResults('xray'),
       remark: (u, ib, ep, v) => this.remark(u.username, ib.protocol, v.label, this.serverLabel(ep)),
       reality: () => this.realityKeys(),
@@ -541,9 +541,21 @@ export class PanelCore {
 
   // ---------------------------------------------------------------- traffic & enforcement
 
-  async collectTraffic(): Promise<void> {
+  /**
+   * One traffic collection at a time: two overlapping collections would read the same counters and record the
+   * same traffic twice (Xray counters are consumed on read, the Sudoku controller counters are cumulative).
+   */
+  private trafficQueue: Promise<unknown> = Promise.resolve();
+  collectTraffic(): Promise<{ sudokuError: string | null; xrayError: string | null }> {
+    const next = this.trafficQueue.then(() => this.collectTrafficOnce(), () => this.collectTrafficOnce());
+    this.trafficQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  private async collectTrafficOnce(): Promise<{ sudokuError: string | null; xrayError: string | null }> {
     const tagProto = new Map(this.listInbounds().map((i) => [i.tag, i.protocol]));
     const entries: Array<{ userId: number; protocol: string; up: number; down: number }> = [];
+    let xrayError: string | null = null;
     if (this.xray.state === 'running') {
       try {
         for (const t of await this.xray.collectTraffic()) {
@@ -552,17 +564,111 @@ export class PanelCore {
           entries.push({ userId: e.userId, protocol: tagProto.get(e.tag) || e.tag, up: t.up, down: t.down });
         }
       } catch (e) {
-        this.logs.event('debug', 'traffic', `xray stats: ${(e as Error).message}`);
+        // the pending Xray traffic stays unread; it must not be reported as success by a reset either
+        xrayError = (e as Error).message;
+        this.logs.event('debug', 'traffic', `xray stats: ${xrayError}`);
       }
     }
     for (const t of this.mtproto.collectTraffic()) entries.push({ userId: t.userId, protocol: 'mtproto', up: t.up, down: t.down });
     if (this.users.addTraffic(entries)) void this.syncAdapters();
+    // Sudoku reports cumulative counters through its controller; a failed or invalid read returns no traffic
+    let sudokuError: string | null = null;
+    if (this.protocolEnabled('sudoku')) {
+      const snap = await this.sudoku.trafficSnapshot();
+      if (!snap.ok) sudokuError = snap.error;
+      else if (this.recordSudokuTraffic(snap.users)) void this.syncAdapters();
+    }
+    return { sudokuError, xrayError };
+  }
+
+  /**
+   * Adds the Sudoku delta of every panel user and stores the new baseline in the same transaction, so a crash
+   * can never record the same traffic twice. A lower counter means the core restarted (new epoch): the traffic
+   * of the new epoch is the delta, never a negative value.
+   */
+  private recordSudokuTraffic(users: Array<{ name: string; upTotal: number; downTotal: number }>): boolean {
+    if (!users.length) return false;
+    const ids = new Map<string, number>();
+    for (const r of this.db.prepare('SELECT id, username FROM users').all() as Array<{ id: number; username: string }>) ids.set(r.username, r.id);
+    let changed = false;
+    this.db.transaction(() => {
+      const prev = this.db.prepare('SELECT up_total, down_total FROM sudoku_traffic WHERE user_id = ?');
+      const advance = this.db.prepare("INSERT INTO sudoku_traffic(user_id, alias, up_total, down_total, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET alias = excluded.alias, updated_at = excluded.updated_at, up_total = CASE WHEN excluded.up_total >= up_total THEN excluded.up_total ELSE up_total END, down_total = CASE WHEN excluded.down_total >= down_total THEN excluded.down_total ELSE down_total END");
+      const rebase = this.db.prepare('UPDATE sudoku_traffic SET alias = ?, up_total = ?, down_total = ?, updated_at = ? WHERE user_id = ?');
+      for (const s of users) {
+        const userId = ids.get(s.name);
+        // a Sudoku-only user created on the Sudoku page has no panel account to charge
+        if (!userId) continue;
+        const row = prev.get(userId) as { up_total: number; down_total: number } | undefined;
+        if (!row) {
+          // first observation stores only the baseline: traffic measured before this upgrade is not backfilled
+          this.db.prepare('INSERT INTO sudoku_traffic(user_id, alias, up_total, down_total, updated_at) VALUES (?, ?, ?, ?, ?)').run(userId, s.name, s.upTotal, s.downTotal, Date.now());
+          continue;
+        }
+        const up = counterDelta(s.upTotal, row.up_total);
+        const down = counterDelta(s.downTotal, row.down_total);
+        if (up || down) changed = this.users.addTraffic([{ userId, protocol: 'sudoku', up, down }]) || changed;
+        if (s.upTotal < row.up_total || s.downTotal < row.down_total) rebase.run(s.name, s.upTotal, s.downTotal, Date.now(), userId);
+        else advance.run(userId, s.name, s.upTotal, s.downTotal, Date.now());
+      }
+    })();
+    return changed;
+  }
+
+  /**
+   * Reset the usage of one or more accounts across every protocol. Pending counters are collected first, so
+   * traffic measured before the reset cannot land in the account after it. Returns one result per protocol.
+   */
+  async resetUsersTraffic(userIds: number[]): Promise<Array<{ userId: number; protocols: Array<{ protocol: string; ok: boolean; detail: string }> }>> {
+    const flush = await this.collectTraffic();
+    const out: Array<{ userId: number; protocols: Array<{ protocol: string; ok: boolean; detail: string }> }> = [];
+    for (const id of userIds) {
+      const row = this.users.get(id);
+      if (!row) continue;
+      this.users.resetTraffic(id);
+      const protocols: Array<{ protocol: string; ok: boolean; detail: string }> = [
+        { protocol: 'panel', ok: true, detail: 'usage set to 0' },
+        {
+          protocol: 'xray',
+          ok: !flush.xrayError,
+          detail: flush.xrayError ? `pending Xray traffic could not be read: ${flush.xrayError}` : 'pending traffic collected; Xray counters are consumed on read'
+        },
+        { protocol: 'mtproto', ok: true, detail: 'pending traffic collected; in-memory counters cleared' }
+      ];
+      if (row.allowedProtocols.includes('sudoku')) {
+        try {
+          const r = await this.sudoku.resetQuotaForUser(row.username, row.quotaBytes);
+          protocols.push({ protocol: 'sudoku', ok: r.ok, detail: r.detail });
+        } catch (e) {
+          protocols.push({ protocol: 'sudoku', ok: false, detail: (e as Error).message });
+        }
+      } else {
+        protocols.push({ protocol: 'sudoku', ok: true, detail: 'not enabled for this account' });
+      }
+      out.push({ userId: id, protocols });
+    }
+    // the old usage probably blocked the account: every adapter re-reads the user's access
+    await this.syncAdapters().catch(() => undefined);
+    this.invalidatePreview();
+    return out;
+  }
+
+  async resetUserTraffic(userId: number): Promise<{ protocols: Array<{ protocol: string; ok: boolean; detail: string }> }> {
+    const [r] = await this.resetUsersTraffic([userId]);
+    return { protocols: r?.protocols ?? [] };
   }
 
   async trafficTick() {
-    await this.collectTraffic();
+    const traffic = await this.collectTraffic();
+    if (traffic.sudokuError && this.protocolEnabled('sudoku')) {
+      this.notes.add('warn', 'sudoku.traffic', 'Sudoku traffic could not be read', traffic.sudokuError, `sudokutraffic:${Math.floor(Date.now() / 3_600_000)}`);
+    }
     const resets = this.users.applyPeriodicResets();
-    if (resets.length) this.activity.log('system', 'scheduler', 'users.periodic_reset', resets.join(', ').slice(0, 200));
+    if (resets.length) {
+      this.activity.log('system', 'scheduler', 'users.periodic_reset', resets.map((r) => r.username).join(', ').slice(0, 200));
+      // a periodic reset must also rebase the Sudoku counters, exactly like the Reset Traffic button
+      await this.resetUsersTraffic(resets.map((r) => r.id)).catch((e) => this.logs.event('error', 'traffic', `periodic reset failed: ${(e as Error).message}`));
+    }
     // online users: Xray live sessions + MTProto connections (both measured)
     const online = new Set<number>();
     if (this.xray.state === 'running') {
@@ -1506,3 +1612,12 @@ export class PanelCore {
 }
 
 export type { UserRow };
+/**
+ * Delta of a cumulative counter. A smaller current value means the counter was reset (new epoch), so the
+ * current value is the traffic of the new epoch — never a negative number and never a re-add of old usage.
+ */
+export function counterDelta(current: number, previous: number): number {
+  if (!Number.isFinite(current) || current < 0) return 0;
+  if (!Number.isFinite(previous) || previous < 0) return 0;
+  return Math.floor(current >= previous ? current - previous : current);
+}
