@@ -49,9 +49,11 @@ export function detectFormat(ua: string, accept: string, explicit?: string): Sub
  *  sing-box profile can carry them, and the core that speaks them is not xray. */
 export const isXrayConfig = (e: Pick<ConfigEntry, 'protocol'>): boolean => e.protocol !== 'mtproto' && e.protocol !== 'sudoku';
 
-export function clientSupports(client: SubClient, e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
+export function clientSupports(client: SubClient, e: Pick<ConfigEntry, 'protocol' | 'params'> & { link?: string }): boolean {
   if (client === 'unknown' || client === 'browser') return true;
-  if (e.protocol === 'mtproto' || e.protocol === 'sudoku') return false;
+  if (e.protocol === 'mtproto') return false;
+  // Sudoku has a native mihomo type; no other client family can read it.
+  if (e.protocol === 'sudoku') return client === 'clash' ? clashSupports(e) : false;
   const p = e.params as XrayParams;
   switch (client) {
     case 'v2rayng':
@@ -76,14 +78,57 @@ export function tailorFor(client: SubClient, entries: ConfigEntry[]): ConfigEntr
 const yq = (s: string | number | boolean) => (typeof s === 'string' ? JSON.stringify(s) : String(s));
 
 /** Clash Meta (mihomo) form: no XHTTP and no gRPC "multi" mode there, so those configs are left out of Clash profiles. */
-export function clashSupports(e: Pick<ConfigEntry, 'protocol' | 'params'>): boolean {
-  if (e.protocol === 'mtproto' || e.protocol === 'sudoku') return false;
+export function clashSupports(e: Pick<ConfigEntry, 'protocol' | 'params'> & { link?: string }): boolean {
+  // Mihomo (Clash.Meta) has a native `type: sudoku`; it needs the link to carry the client key.
+  if (e.protocol === 'sudoku') return !!e.link && parseSudokuLink(e.link) !== null;
+  if (e.protocol === 'mtproto') return false;
   const p = e.params as XrayParams;
   return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
 }
 
+/** Sudoku link payload from the core: h host, p port, k client key, a ascii mode, e aead, x packed downlink, hd/hm/ht/hh/hy/hx httpmask. */
+export function parseSudokuLink(link: string): Record<string, any> | null {
+  if (!link || !link.startsWith('sudoku://')) return null;
+  try {
+    const p = JSON.parse(Buffer.from(link.slice('sudoku://'.length), 'base64url').toString('utf8'));
+    if (!p || !p.h || !p.p || !p.k) return null;
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+/** One Sudoku proxy in mihomo's own schema (not disguised as another protocol). */
+function clashSudoku(e: ConfigEntry, name: string): string | null {
+  const p = parseSudokuLink(e.link);
+  if (!p) return null;
+  const ascii = String(p.a || 'entropy');
+  const tableType = ascii === 'ascii' ? 'prefer_ascii' : ascii === 'entropy' ? 'prefer_entropy' : ascii;
+  return [
+    `  - name: ${yq(name)}`,
+    '    type: sudoku',
+    `    server: ${yq(p.h)}`,
+    `    port: ${Number(p.p)}`,
+    `    key: ${yq(p.k)}`,
+    `    aead-method: ${yq(p.e || 'chacha20-poly1305')}`,
+    // the core writes 5/15 for every server it manages; the client must match it
+    '    padding-min: 5',
+    '    padding-max: 15',
+    `    table-type: ${yq(tableType)}`,
+    '    httpmask:',
+    `      disable: ${p.hd === true}`,
+    `      mode: ${yq(p.hm || 'legacy')}`,
+    `      tls: ${p.ht === true}`,
+    `      host: ${yq(p.hh || '')}`,
+    `      path-root: ${yq(p.hy || '')}`,
+    `      multiplex: ${yq(p.hx || 'off')}`,
+    `    enable-pure-downlink: ${p.x !== true}`
+  ].join('\n');
+}
+
 function clashProxy(e: ConfigEntry, name: string): string | null {
   if (!clashSupports(e)) return null;
+  if (e.protocol === 'sudoku') return clashSudoku(e, name);
   const p = e.params as XrayParams;
   const L: string[] = [`  - name: ${yq(name)}`, `    server: ${yq(p.address)}`, `    port: ${p.port}`, '    udp: true'];
   if (p.protocol === 'shadowsocks') {
