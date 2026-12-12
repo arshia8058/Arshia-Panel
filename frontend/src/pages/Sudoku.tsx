@@ -67,15 +67,6 @@ export function SudokuPage({ can }: { can: Can }) {
     try { await del(`/api/admin/sudoku/users/${u.id}`); toast(L('حذف شد', 'Deleted')); reload(); }
     catch (e) { toast((e as Error).message, 'bad'); }
   };
-  const exportLink = async () => {
-    try {
-      const r = await post<any>('/api/admin/sudoku/export-link', {});
-      if (r.link) {
-        await navigator.clipboard.writeText(r.link).catch(() => {});
-        toast(L('لینک کپی شد', 'Link copied'));
-      }
-    } catch (e) { toast((e as Error).message, 'bad'); }
-  };
   const liveUsers = d.live?.users ?? [];
   const liveMap = new Map(liveUsers.map((u: any) => [u.name, u]));
   return (
@@ -104,8 +95,11 @@ export function SudokuPage({ can }: { can: Can }) {
           <div><div className="text-xs text-muted">Users</div><div className="ltr">{d.live ? `${fa(d.live.active)} active / ${fa(d.live.count)} total` : fa(d.users.length)}</div></div>
         </div>
       </Card>
-      <Card title={L('لینک کلاینت', 'Client link')} action={manage && <Button size="sm" onClick={exportLink}>{L('کپی لینک', 'Copy link')}</Button>}>
-        <div className="text-xs text-muted">{L('لینک کوتاه سرور برای کلاینت Sudoku.', 'Server short link for Sudoku clients.')}</div>
+      <Card title={L('لینک کلاینت', 'Client link')}>
+        <div className="text-xs text-muted">
+          {L('لینک کارپذیر فقط برای هر کاربر ساخته می‌شود — دکمهٔ Export در ردیف همان کاربر. لینک سطح سرور کلید عمومی مَستر را حمل می‌کرد و هیچ کاربری را احراز نمی‌کرد (اتصال باز، ترافیک صفر)، پس حذف شد.',
+            'A working link is per user — the Export button on that user’s row. The old server-level link carried the master public key and could not authenticate anyone (open connection, zero traffic), so it is gone.')}
+        </div>
       </Card>
       <Card title={L('کاربران', 'Users')} action={manage && <Button size="sm" icon="plus" onClick={() => { setEditing(null); setForm({ alias: '', bandwidthUp: 0, bandwidthDown: 0, data: 0, blocked: false, expiresAt: 0 }); setShowNew(true); }}>{L('کاربر جدید', 'New user')}</Button>} bodyClass="p-0">
         {!d.users.length ? <EmptyState title={L('کاربری نیست', 'No users')} /> : d.users.map((u: any) => {

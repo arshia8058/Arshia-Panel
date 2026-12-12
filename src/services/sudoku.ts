@@ -700,20 +700,25 @@ export class SudokuService {
   }
 
   async exportLink(publicHost: string): Promise<string> {
-    if (!this.installed()) throw new Error('not installed');
-    this.writeConfig();
-    const args = ['-c', this.configFile, '-export-link'];
-    if (publicHost) args.push('-public-host', publicHost);
-    const out = execFileSync(this.binaryPath, args, { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
-    const m = /Short link .*?:\s*(sudoku:\/\/\S+)/.exec(out);
-    if (!m) throw new Error('failed to export link');
-    return m[1].trim();
+    // `-export-link` on a *server* config packs config.key — the master PUBLIC key — into the link.
+    // A client built from it has no user identity, so the core rejects the handshake or falls back
+    // (open TCP, no traffic, nothing attributed). Only a per-user link can authenticate.
+    void publicHost;
+    throw new Error('a server link carries the master public key and cannot authenticate any user — export the link of a specific user instead');
   }
 
   exportUserLink(userId: string, publicHost: string): string {
     const users = this.readUsers();
     const u = users.find((x) => x.id === userId);
     if (!u) throw new Error('user not found');
+    // The core rejects a blocked or expired user after the handshake, which the client sees as a
+    // connection that never carries traffic; do not hand out a link that cannot work.
+    if (u.blocked) throw new Error('user is blocked: the core rejects this key, so the link would carry no traffic');
+    if (u.expiresAt && u.expiresAt < Date.now()) throw new Error('user is expired: the core rejects this key, so the link would carry no traffic');
+    // A user link must carry the user's private key. Handing out a link whose key is the master
+    // public key (or any non-hex/odd length value) produces a client that can never authenticate:
+    // the core sees an unknown handshake and either drops it or sends it to the fallback address.
+    assertUserLinkKey(u.key, this.masterPublicKey());
     if (!this.installed()) throw new Error('not installed');
     const cfg: any = {
       mode: 'client',
@@ -783,6 +788,23 @@ export function summarizeTraffic(traffic: any, users: LiveUser[] | null): Traffi
     return { traffic: t, source: 'users' };
   }
   return { traffic: null, source: null };
+}
+
+/**
+ * A user link is built from a *client* config, so its key must be that user's private key
+ * (32 or 64 bytes, 64/128 hex). The server config's key is the master public key: a link carrying
+ * it has no user identity, and the core treats the connection as unknown — it drops it, or with
+ * suspicious_action=fallback turns it into an open TCP connection with zero traffic and zero
+ * attribution. That is exactly the "connected but nothing works" report, so refuse it here.
+ */
+export function assertUserLinkKey(key: string, masterPublicKey: string | null): void {
+  const k = String(key || '').trim().toLowerCase();
+  if (!/^([0-9a-f]{64}|[0-9a-f]{128})$/.test(k)) {
+    throw new Error('user key is not a hex private key (32 or 64 bytes) — the exported link could not authenticate');
+  }
+  if (masterPublicKey && k === String(masterPublicKey).trim().toLowerCase()) {
+    throw new Error('user key equals the master public key — the exported link could not authenticate any user');
+  }
 }
 
 async function download(url: string, dest: string): Promise<void> {
