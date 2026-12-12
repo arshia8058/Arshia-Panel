@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.12.21] - 2026-12-12
+Sudoku now tells you what is wrong instead of silently disappearing from the subscription.
+
+- **"Test Sudoku" on the Sudoku page.** One click runs a backend self-test and prints every step with
+  PASS / FAIL / WARNING / NOT VERIFIED: core installed, process running, listener on the expected port
+  (read from /proc, no socket is opened), advertised address, master key + AEAD, HTTPMask/table, panel
+  vs core users, the chosen account, quota and expiry, the core API, per-user link minting and the real
+  subscription render. The verdict is Sudoku Ready / Needs Attention / Not Working, with the reason and
+  a hint on every failing step. A real client connection is always shown as NOT VERIFIED.
+- **Why a Sudoku proxy can be missing from the YAML.** It is only added while the core is running and
+  the protocol is enabled, so a stopped core used to produce a valid Clash profile with no Sudoku entry
+  and no explanation. The test names that gate; the export path itself was already correct and is now
+  covered by a route-level test (Fastify inject, no core, no network).
+- **No key material in the UI:** the diagnostic preview masks every `key:` line and the user list no
+  longer prints a key prefix.
+
+Still not verified: loading the profile in a real Mihomo build and a real Sudoku connection.
+
 ## [1.12.20] - 2026-12-12
 Sudoku is a first-class proxy in Mihomo/Clash.Meta profiles.
 
