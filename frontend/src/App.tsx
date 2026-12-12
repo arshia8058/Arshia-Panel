@@ -15,7 +15,6 @@ const SubscriptionsPage = lazy(() => import('./pages/Subscriptions').then((m) =>
 const ProtocolsPage = lazy(() => import('./pages/Protocols').then((m) => ({ default: m.ProtocolsPage })));
 const MtprotoPage = lazy(() => import('./pages/Mtproto').then((m) => ({ default: m.MtprotoPage })));
 const SudokuPage = lazy(() => import('./pages/Sudoku').then((m) => ({ default: m.SudokuPage })));
-const ExternalPanelsPage = lazy(() => import('./pages/ExternalPanels').then((m) => ({ default: m.ExternalPanelsPage })));
 const ServersPage = lazy(() => import('./pages/Servers').then((m) => ({ default: m.ServersPage })));
 const AnalyticsPage = lazy(() => import('./pages/Analytics').then((m) => ({ default: m.AnalyticsPage })));
 const LogsPage = lazy(() => import('./pages/Logs').then((m) => ({ default: m.LogsPage })));
@@ -138,8 +137,6 @@ function Page({ route, navigate, role, can, onChanged }: { route: string; naviga
       return <MtprotoPage can={can} />;
     case 'sudoku':
       return <SudokuPage can={can} />;
-    case 'external':
-      return <ExternalPanelsPage can={can} />;
     case 'servers':
       return <ServersPage can={can} />;
     case 'analytics':

@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.12.22] - 2026-12-12
+Arshia-Panel is a single-panel product again.
+
+- **Removed:** the external-panel integration (second Arshia-Panel instance), its manager, HTTPS client,
+  encrypted credentials, sync scheduler and jobs, external user mapping, config snapshots, health
+  monitoring and the subscription aggregation that merged another panel's configs.
+- **Removed:** the External Panels page, its API routes and the per-user "service source" selector
+  (main / external / both). The subscription is local-only again: same tokens, same URL, same formats.
+- **Database:** migration 12 drops the tables the experimental build created and the `service_source`
+  column; user rows, tokens, quotas and expiry are untouched. A database that never ran that build has
+  nothing to drop.
+- **Kept:** VLESS, VMess, Trojan, Shadowsocks, the Sudoku core (including the self-test), the Telegram
+  MTProto proxy, user management, limits, backup/restore, monitoring and notifications.
+
+Not changed: subscription output for existing users, and every protocol's config generation.
+
 ## [1.12.21] - 2026-12-12
 Sudoku now tells you what is wrong instead of silently disappearing from the subscription.
 
