@@ -3,10 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeApp } from '../helpers/app.js';
+import { SUDOKU_BIN, SUDOKU_BIN_MISSING, hasSudokuBin } from '../helpers/sudoku-bin.js';
 
-const PROJECT_BIN = '/workspace/chats/c68a7ef8ac97ceb574150fb0/data/bin/sudoku';
+// The core is an external binary; without SUDOKU_BIN (or ./data/bin/sudoku) this suite is skipped.
+const binReady = hasSudokuBin();
+if (!binReady) console.warn(`[sudoku] ${SUDOKU_BIN_MISSING}`);
 
-describe('Sudoku expired access', () => {
+describe.skipIf(!binReady)('Sudoku expired access', () => {
   let app: any;
   let ctx: any;
   let dataDir: string;
@@ -19,7 +22,7 @@ describe('Sudoku expired access', () => {
     const binDir = path.join(dataDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
     if (!fs.existsSync(path.join(binDir, 'sudoku'))) {
-      fs.copyFileSync(PROJECT_BIN, path.join(binDir, 'sudoku'));
+      fs.copyFileSync(SUDOKU_BIN, path.join(binDir, 'sudoku'));
       fs.chmodSync(path.join(binDir, 'sudoku'), 0o755);
     }
     const s = ctx.core.sudoku;

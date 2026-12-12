@@ -5,8 +5,11 @@ import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeApp } from '../helpers/app.js';
 import { SudokuService } from '../../src/services/sudoku.js';
+import { SUDOKU_BIN, SUDOKU_BIN_MISSING, hasSudokuBin } from '../helpers/sudoku-bin.js';
 
-const PROJECT_BIN = '/workspace/chats/c68a7ef8ac97ceb574150fb0/data/bin/sudoku';
+// The core is an external binary; without SUDOKU_BIN (or ./data/bin/sudoku) this suite is skipped.
+const binReady = hasSudokuBin();
+if (!binReady) console.warn(`[sudoku] ${SUDOKU_BIN_MISSING}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let app: any;
@@ -25,7 +28,7 @@ function ensureBinary() {
   const binDir = path.join(dataDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   if (!fs.existsSync(path.join(binDir, 'sudoku'))) {
-    fs.copyFileSync(PROJECT_BIN, path.join(binDir, 'sudoku'));
+    fs.copyFileSync(SUDOKU_BIN, path.join(binDir, 'sudoku'));
     fs.chmodSync(path.join(binDir, 'sudoku'), 0o755);
   }
 }
@@ -41,7 +44,7 @@ async function ensureStopped() {
   }
 }
 
-describe('SudokuService reliability', () => {
+describe.skipIf(!binReady)('SudokuService reliability', () => {
   beforeAll(async () => {
     const r = await makeApp();
     app = r.app;

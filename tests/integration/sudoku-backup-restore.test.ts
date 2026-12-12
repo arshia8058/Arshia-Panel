@@ -3,10 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ADMIN, api, login, makeApp } from '../helpers/app.js';
+import { SUDOKU_BIN, SUDOKU_BIN_MISSING, hasSudokuBin } from '../helpers/sudoku-bin.js';
 
-const PROJECT_BIN = '/workspace/chats/c68a7ef8ac97ceb574150fb0/data/bin/sudoku';
+// The core is an external binary; without SUDOKU_BIN (or ./data/bin/sudoku) this suite is skipped.
+const binReady = hasSudokuBin();
+if (!binReady) console.warn(`[sudoku] ${SUDOKU_BIN_MISSING}`);
 
-describe('Sudoku backup/restore (temp data dir)', () => {
+describe.skipIf(!binReady)('Sudoku backup/restore (temp data dir)', () => {
   let dataDir: string;
   let first: Awaited<ReturnType<typeof makeApp>>;
   let second: Awaited<ReturnType<typeof makeApp>> | null = null;
@@ -19,7 +22,7 @@ describe('Sudoku backup/restore (temp data dir)', () => {
     const binDir = path.join(dataDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
     if (!fs.existsSync(path.join(binDir, 'sudoku'))) {
-      fs.copyFileSync(PROJECT_BIN, path.join(binDir, 'sudoku'));
+      fs.copyFileSync(SUDOKU_BIN, path.join(binDir, 'sudoku'));
       fs.chmodSync(path.join(binDir, 'sudoku'), 0o755);
     }
     const s = first.ctx.core.sudoku;
