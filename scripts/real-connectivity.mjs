@@ -169,7 +169,11 @@ record('subscription (base64, unknown client) returns the full list', links.leng
     if (l.startsWith('tg://')) return { host: u.searchParams.get('server'), port: +u.searchParams.get('port') };
     return { host: u.hostname.replace(/^\[|\]$/g, ''), port: +u.port };
   };
-  const all = links.map((l) => ({ l, ...addrOf(l) }));
+  // sudoku:// is a separate TCP listener with its own scheme and its own port: new URL() would read
+  // the base64 payload as a hostname, so those links are checked on their own terms instead.
+  const sudokuLinks = links.filter((l) => l.startsWith('sudoku://'));
+  const xrayLinks = links.filter((l) => !l.startsWith('sudoku://'));
+  const all = xrayLinks.map((l) => ({ l, ...addrOf(l) }));
   const eh = args['expect-host'], ep = args['expect-port'] ? Number(args['expect-port']) : null;
   const isEdge = (a) => edgeName && a.host === edgeName && a.port === 443 && !a.l.startsWith('tg://');
   const bad = all.filter((a) => !isEdge(a) && (/trycloudflare/i.test(a.l) || a.host === '0.0.0.0' || a.host === '::' || (eh && eh !== '127.0.0.1' && a.host.startsWith('127.')) || (eh && a.host !== eh) || (ep && a.port !== ep)));
@@ -181,6 +185,18 @@ record('subscription (base64, unknown client) returns the full list', links.leng
     else record('HTTPS name, "XHTTP on HTTPS domain" OFF: no XHTTP on <name>:443, XHTTP only direct', xh.length === 0 && all.some((a) => !isEdge(a) && /type=xhttp/.test(a.l)), `${xh.length} XHTTP edge configs`);
   }
   record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
+  if (sudokuLinks.length) {
+    const addrs = sudokuLinks.map((l) => {
+      try {
+        const o = JSON.parse(Buffer.from(l.slice('sudoku://'.length), 'base64url').toString('utf8'));
+        return { host: String(o.h || ''), port: Number(o.p || 0) };
+      } catch {
+        return { host: '', port: 0 };
+      }
+    });
+    const badSudoku = addrs.filter((a) => !a.host || !a.port || a.host === '0.0.0.0' || a.host === '::' || a.host.startsWith('127.'));
+    record('every Sudoku link points at its own public host:port', badSudoku.length === 0, addrs.map((a) => `${a.host}:${a.port}`).join(', '));
+  }
   const sh = subUrl.hostname.replace(/^\[|\]$/g, '');
   record('subscription URL uses the direct public IP:port', (!eh || sh === eh) && (!ep || Number(subUrl.port || 80) === ep) && sh !== '0.0.0.0' && !/trycloudflare/.test(subUrl.host), subUrl.origin);
 }
