@@ -57,7 +57,9 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
     }
     // per-app tailoring (Amyrax-style): each recognised client gets only the configs it can import and run
     const client = detectClient(ua);
-    if (single === null && format !== 'html' && format !== 'json') entries = tailorFor(client, entries);
+    // An explicit ?proto= is the operator asking for that protocol (the SS-only link for a client with
+    // the v2ray-plugin, for example). User-Agent guessing must not silently empty it.
+    if (single === null && !proto && format !== 'html' && format !== 'json') entries = tailorFor(client, entries);
     reply.header('x-subscription-client', client);
     const expire = u.expireAt ? Math.floor(u.expireAt / 1000) : 0;
     reply
