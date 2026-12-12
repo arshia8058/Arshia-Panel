@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.12.19] - 2026-12-12
+Shadowsocks links a client can actually read, and Sudoku links pointing at the right listener.
+
+- **Shadowsocks share links were unparseable.** `shareLink()` base64url'd the whole
+  `method:password@host:port/?plugin=…` string (tag included), so the link had no visible host or port:
+  clients either dropped the config or imported garbage, which is why SS configs never showed up in a
+  subscription. Only the userinfo is base64url now (SIP002); host, port, plugin and tag stay in the
+  clear, and the panel's own parser round-trips again.
+- **`?proto=` is no longer emptied by User-Agent tailoring.** A client link that explicitly asks for
+  `shadowsocks` was filtered out for v2rayNG-like apps, so an SS-only subscription could not be handed
+  out even where the v2ray-plugin is installed. The explicit request now wins over the UA guess.
+- **Sudoku advertises a direct address.** The core listens on its own raw TCP port; the HTTPS name
+  usually resolves to an edge that only speaks HTTP/TLS on 443, so the link pointed at the wrong
+  listener. The link now prefers the direct A record, then the panel's public IP, then the HTTPS name.
+
+Still not verified here: real Sudoku traffic and how a real client renders an SS subscription.
+
 ## [1.12.18] - 2026-12-12
 Sudoku tells the truth about traffic, and every link it hands out can authenticate.
 
