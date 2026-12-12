@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.12.23] - 2026-12-12
+The subscription page now installs the profile instead of only listing links.
+
+- **"Add to an app" section** on `/sub/<token>`: 14 clients as cards, ordered for the detected platform
+  (Android / iOS / Windows / macOS / Linux) with an "all apps" button. Every card shows the format it
+  needs, its platforms, a Download link and — where the app documents one — a one-tap Open button.
+- **Only documented deep links are emitted**, each with its source in the catalogue: v2rayNG
+  (`v2rayng://install-sub?url=`), NekoBox (`sn://subscription`), Hiddify (`hiddify://import/…`),
+  v2RayTun, Happ, FlClash, Clash Meta for Android, Clash Verge Rev, sing-box
+  (`sing-box://import-remote-profile`), Shadowrocket (`shadowrocket://add/sub://<base64>`), Streisand,
+  V2Box. Mihomo Party and NekoRay have no documented scheme, so they get copy + QR and a manual note.
+- **Format per client:** Clash-family cards fetch `?format=clash` (Sudoku included), sing-box cards
+  `?format=singbox`, everything else the base64 link. The user's token, host and path are untouched.
+- **QR:** the subscription QR can be downloaded as SVG, and each config keeps its own QR and copy.
+- **Fallback:** if a deep link opens nothing, the copy button and QR remain — no dead ends, and a
+  failed deep link cannot break the page.
+
+Not verified: the deep links were not executed on real phones in this environment; each is traceable
+to the client's documentation, and copy/QR works independently of it.
+
 ## [1.12.22] - 2026-12-12
 Arshia-Panel is a single-panel product again.
 

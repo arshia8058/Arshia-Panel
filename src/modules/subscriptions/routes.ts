@@ -11,6 +11,7 @@ import { singboxSupports } from '../../adapters/singbox/format.js';
 import { subUrls } from '../../admin/routes.js';
 import { TZ_OFFSET_MS } from '../users/service.js';
 import { entryProfile } from '../../services/catalog.js';
+import { CLIENT_CATALOG, clientDeepLink, clientSubUrl } from './clients.js';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 /** Bundled SVG flag as an inline data: image (the page's CSP only allows data: images; works offline and on Windows). */
@@ -127,7 +128,12 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
       .type('application/javascript; charset=utf-8')
       .header('cache-control', 'public, max-age=86400')
       .send(
-        "function done(b){var h=b.innerHTML;b.classList.add('ok');b.innerHTML='\u2713';setTimeout(function(){b.innerHTML=h;b.classList.remove('ok')},1400)}document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;var t=b.getAttribute('data-copy');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){done(b)},function(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();done(b)});});document.addEventListener('toggle',function(e){var d=e.target;if(d.tagName==='DETAILS'&&d.open)document.querySelectorAll('details.qrd[open]').forEach(function(x){if(x!==d)x.open=false})},true);"
+        "function done(b){var h=b.innerHTML;b.classList.add('ok');b.innerHTML='\u2713';setTimeout(function(){b.innerHTML=h;b.classList.remove('ok')},1400)}document.addEventListener('click',function(e){var b=e.target.closest('[data-copy]');if(!b)return;var t=b.getAttribute('data-copy');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){done(b)},function(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();done(b)});});document.addEventListener('toggle',function(e){var d=e.target;if(d.tagName==='DETAILS'&&d.open)document.querySelectorAll('details.qrd[open]').forEach(function(x){if(x!==d)x.open=false})},true);" +
+        "var ua=navigator.userAgent||'';var pf=/android/i.test(ua)?'android':/iphone|ipad|ipod/i.test(ua)?'ios':/macintosh|mac os x/i.test(ua)?'macos':/windows/i.test(ua)?'windows':/linux|x11/i.test(ua)?'linux':'other';" +
+        "var lbl={android:'Android',ios:'iOS',macos:'macOS',windows:'Windows',linux:'Linux'};var chip=document.getElementById('plat');if(chip)chip.textContent=lbl[pf]||'—';" +
+        "var grid=document.getElementById('apps'),all=document.getElementById('showall'),expanded=false;" +
+        "function apply(){if(!grid)return;var cards=[].slice.call(grid.children);cards.sort(function(a,b){var A=(a.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0?0:1;var B=(b.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0?0:1;return A-B});cards.forEach(function(c){grid.appendChild(c);var m=(c.getAttribute('data-plat')||'').split(' ').indexOf(pf)>=0;c.classList.toggle('off',!expanded&&!m)});if(all)all.style.display=expanded?'none':''}" +
+        "if(all)all.addEventListener('click',function(){expanded=true;apply()});apply();"
       )
   );
 }
@@ -239,6 +245,25 @@ ${links.length ? `<div class="pills">${links.join('')}</div>` : ''}</div>
   ]
     .map(([f, label]) => `<button class="fmt" data-copy="${esc(subUrl)}?format=${f}" data-label="${esc(label)}"><span class="nw">${esc(label)}</span>${ICON.copy}</button>`)
     .join('');
+  const qrDownload = qrSub ? `data:image/svg+xml;base64,${Buffer.from(qrSub, 'utf8').toString('base64')}` : '';
+  const PLATFORM_LABEL: Record<string, string> = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+  const appCards = CLIENT_CATALOG.map((c) => {
+    const deep = clientDeepLink(c, subUrl, u.username);
+    const target = clientSubUrl(subUrl, c.format);
+    const plats = c.platforms.map((p) => PLATFORM_LABEL[p] ?? p).join(' · ');
+    const note = c.note ? `<div class="app-note">${esc(c.note[lang])}</div>` : '';
+    const fmtName = c.format === 'clash' ? 'Clash YAML' : c.format === 'singbox' ? 'sing-box JSON' : 'base64';
+    return `<div class="app" data-plat="${c.platforms.join(' ')}">
+<div class="app-head"><span class="app-name" dir="ltr">${esc(c.name)}</span><span class="app-fmt">${fmtName}</span></div>
+<div class="app-sub">${esc(c.tagline[lang])}</div>
+<div class="app-plat">${esc(plats)}</div>
+${note}
+<div class="app-act">
+${deep ? `<a class="main-btn app-go" href="${esc(deep)}" rel="noopener">${lang === 'fa' ? 'افزودن به' : 'Open in'} ${esc(c.name)}</a>` : `<span class="app-manual">${lang === 'fa' ? 'افزودن دستی از داخل برنامه' : 'Add manually inside the app'}</span>`}
+<button class="fmt" data-copy="${esc(target)}" data-label="${esc(c.name)}">${lang === 'fa' ? 'کپی لینک' : 'Copy link'}</button>
+<a class="pill" href="${esc(c.download)}" target="_blank" rel="noopener">${lang === 'fa' ? 'دانلود' : 'Download'}</a>
+</div></div>`;
+  }).join('');
   const allLinks = entries.map((e) => e.link).join('\n');
   const otherLang = lang === 'fa' ? 'en' : 'fa';
   const expiry = u.expireAt ? `${Math.max(0, Math.ceil((u.expireAt - Date.now()) / 86_400_000))} ${t.days}` : u.startOnFirstUse && !u.activatedAt ? `${u.durationDays} ${t.fromFirst}` : t.unlimited;
@@ -269,13 +294,38 @@ button{font:inherit;cursor:pointer}.main-btn{background:linear-gradient(90deg,va
 .cfg-act{display:flex;gap:8px;flex:none}.ib{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:var(--card2);border:1px solid var(--line);color:var(--fg);list-style:none}.ib::-webkit-details-marker{display:none}
 .qrd{position:relative}.qrd summary{cursor:pointer}.qrpop{position:absolute;inset-inline-end:0;top:48px;z-index:5;background:#fff;border-radius:16px;padding:8px;box-shadow:0 20px 40px rgba(0,0,0,.6)}.qrpop svg{width:210px;height:210px;display:block}
 .chart svg{width:100%;height:120px;display:block;margin-top:8px}footer{text-align:center;color:var(--mut);font-size:12px;margin-top:22px;line-height:2}footer b{color:var(--fg);letter-spacing:.2em;font-size:11px}
+.apps-grid{display:grid;gap:10px;grid-template-columns:1fr;margin-top:10px}
+@media(min-width:560px){.apps-grid{grid-template-columns:1fr 1fr}}
+.app{border:1px solid var(--line);background:var(--card2);border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:6px;animation:fade .25s ease both}
+.app-head{display:flex;align-items:center;gap:8px}
+.app-name{font-weight:700;font-size:15px}
+.app-fmt{margin-inline-start:auto;font-size:10.5px;color:var(--ac);border:1px solid rgba(57,255,136,.3);background:rgba(57,255,136,.08);border-radius:999px;padding:2px 8px}
+.app-sub{font-size:12.5px;color:var(--fg)}
+.app-plat{font-size:11px;color:var(--mut);direction:ltr;text-align:start}
+.app-note{font-size:11px;color:var(--warn)}
+.app-act{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.app-go{flex:1 1 100%}
+.app-manual{font-size:11px;color:var(--mut);flex:1 1 100%}
+.app-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.chip{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;color:var(--ac)}
+.qrline{margin-top:10px}
+.app.off{display:none}
+.mut2{font-size:11px;color:var(--mut)}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.app{animation:none}}
 </style></head><body><main>
 <div class="card"><div class="top"><span class="brand">${esc(ctx.settings.general.instanceName)}</span><a class="lang" href="?lang=${otherLang}">${t.lang}</a></div><h1>${esc(u.username)}</h1><span class="st ${ok ? '' : 'bad'}">${esc(status)}</span>
 ${notices}
 <div class="grid"><div class="kv"><div class="k">${t.usage}</div><div class="v" dir="ltr"><span class="nw">${fmtB(u.used)}</span>${u.quotaBytes ? ` / <span class="nw">${fmtB(u.quotaBytes)}</span>` : ''}</div></div><div class="kv"><div class="k">${t.remain}</div><div class="v" dir="ltr">${u.quotaBytes ? fmtB(Math.max(0, u.quotaBytes - u.used)) : '∞'}</div></div><div class="kv"><div class="k">${t.expiry}</div><div class="v">${esc(expiry)}</div></div><div class="kv"><div class="k">${t.updown}</div><div class="v" dir="ltr"><span class="nw">↑ ${fmtB(u.usedUp)}</span> <span class="nw">↓ ${fmtB(u.usedDown)}</span></div></div></div>
 ${u.quotaBytes ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}</div>
 <div class="card chart"><div class="h"><span>${t.chart}</span><span class="mut">${t.tehran}</span></div><svg viewBox="0 0 310 100" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#39ff88"/><stop offset="1" stop-color="#00d26a" stop-opacity=".35"/></linearGradient></defs>${bars}</svg></div>
-<div class="card"><div class="h"><span>${t.sub}</span></div><p class="mut" style="margin:6px 0 0">${t.subHint}</p><div class="subrow"><div class="qr">${qrSub}</div><div class="btns">${urls.map((x, i) => `<button class="${i === 0 ? 'main-btn' : 'fmt'}" data-copy="${esc(x.url)}" data-label="${esc(x.name)}">${esc(x.name)}</button>`).join('')}<div class="mut" style="margin-top:4px">${t.apps}</div>${fmtLinks}</div></div></div>
+<div class="card"><div class="h"><span>${t.sub}</span></div><p class="mut" style="margin:6px 0 0">${t.subHint}</p><div class="subrow"><div class="qr">${qrSub}</div><div class="btns">${urls.map((x, i) => `<button class="${i === 0 ? 'main-btn' : 'fmt'}" data-copy="${esc(x.url)}" data-label="${esc(x.name)}">${esc(x.name)}</button>`).join('')}</div></div></div>
+<div class="card apps"><div class="h"><span>${lang === 'fa' ? 'افزودن به اپلیکیشن' : 'Add to an app'}</span><span class="mut2">${lang === 'fa' ? 'یک بار انتخاب کن، تمام' : 'Pick once'}</span></div>
+<p class="mut" style="margin:6px 0 10px">${lang === 'fa' ? 'دکمهٔ «افزودن» سابسکریپشن را با Deep Link رسمی همان برنامه باز می‌کند. اگر برنامه باز نشد، «کپی لینک» را بزن و داخل برنامه Import from URL/Clipboard.' : 'The Open button uses the app’s own documented deep link. If nothing opens, copy the link and use the app’s Import from URL/Clipboard.'}</p>
+  <div class="app-tools"><span class="mut">${lang === 'fa' ? 'پیشنهاد برای دستگاه تو:' : 'Suggested for this device:'}</span><span id="plat" class="chip">…</span><button class="fmt" id="showall" type="button">${lang === 'fa' ? 'همهٔ برنامه‌ها' : 'All apps'}</button></div>
+  <div class="apps-grid" id="apps">${appCards}</div>
+  <div class="qrline">${qrSub ? `<a class="fmt" download="subscription-qr.svg" href="${qrDownload}">${lang === 'fa' ? 'دانلود QR سابسکریپشن' : 'Download subscription QR'}</a>` : ''}</div>
+</div>
 <div class="card"><div class="cfgs-head"><span class="ico">${ICON.layers}</span><div class="grow"><div style="font-weight:800">${t.configs}</div><div class="mut">${entries.length} ${t.items}</div></div>${entries.length ? `<button class="ib" data-copy="${esc(allLinks)}" data-label="" aria-label="${t.copyAll}" title="${t.copyAll}">${ICON.copy}</button>` : ''}</div>
 ${entries.length ? cfgs.join('') : `<p class="mut">${t.none}</p>`}</div>
 <footer>${t.foot}<br><b>ARSHIA PANEL</b></footer>
