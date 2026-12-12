@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.12.15] - 2026-12-12
+Unified expiry and access enforcement.
+
+- `syncAdapters` now applies the panel access decision (suspended, expired, limited, Sudoku removed) to every existing Sudoku user, with one config write and one restart instead of one restart per user.
+- The Sudoku core receives the panel expiry date and the shared quota; the panel status is the only source of truth.
+- A hand-made block on the Sudoku page is stored as `manualBlocked` and is no longer cleared by a subscription fetch or a panel sync. Only the admin unblock clears it.
+- A blocked, expired or limited user gets no Native or YAML output, and an already-issued link stops working in the core.
+- Blocked state survives a Sudoku core restart and a panel restart.
+
+Docs: docs/TRAFFIC-ACCOUNTING.md
+
 ## [1.12.14] - 2026-12-12
 Unified traffic accounting: Sudoku joins the panel quota.
 

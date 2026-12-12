@@ -14,6 +14,7 @@ MISSING / PARTIAL / UI ONLY / BACKEND ONLY / BROKEN / IMPLEMENTING / TESTING / C
 - Files: src/services/sudoku.ts, src/services/core.ts, src/adapters/sudoku/yaml.ts, src/admin/routes.ts, tests/services/sudoku.test.ts
 - Output architecture (native `sudoku://` + mihomo YAML, no other formats): COMPLETE — see docs/SUDOKU-OUTPUTS.md.
 - Unified traffic accounting (v1.12.14): COMPLETE — Sudoku deltas join `users.used_up`, one transaction per tick, reset rebases the core quota. See docs/TRAFFIC-ACCOUNTING.md.
+- Unified expiry and access enforcement (v1.12.15): COMPLETE — the panel status is applied to the Sudoku core on every sync; an admin block on the Sudoku page is never cleared by a sync.
 - Remaining: user attachment is alias-based; the core monthly counter reset gives a small extra allowance in that month; portable backup of Sudoku users outside snapshots.
 - Tests: unit/integration for configsFor, subscription formats and YAML.
 

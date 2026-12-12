@@ -530,6 +530,10 @@ export class PanelCore {
         const list = this.users.adapterUsers();
         await this.mtproto.sync(list);
         await this.xray.sync(list);
+        // Sudoku is an independent core: it needs the same access decision (suspended, expired, limited, removed)
+        try { await this.syncSudokuAccess(); } catch (e) {
+          this.notes.add('warn', 'sudoku.sync', 'Sudoku access sync failed', (e as Error).message, `sudokusync:${Math.floor(Date.now() / 3_600_000)}`);
+        }
       } while (this.syncAgain);
     })()
       .catch((e) => this.logs.event('warn', 'protocol', `adapter sync failed: ${(e as Error).message}`))
@@ -537,6 +541,27 @@ export class PanelCore {
         this.syncing = null;
       });
     return this.syncing;
+  }
+
+  /**
+   * Applies the panel's access decision to every Sudoku user that already exists in the core. A hand-made block
+   * on the Sudoku page stays. Missing users are not created here (that happens when a config is requested), so a
+   * sync never installs or starts the Sudoku core on its own.
+   */
+  private async syncSudokuAccess(): Promise<void> {
+    if (!this.protocolEnabled('sudoku') || !this.sudoku.installed()) return;
+    const now = Date.now();
+    const rows = this.db
+      .prepare("SELECT username, quota_bytes, expire_at, status, allowed_protocols, start_on_first_use, activated_at, used_up + used_down AS used FROM users")
+      .all() as Array<{ username: string; quota_bytes: number; expire_at: number | null; status: string; allowed_protocols: string; start_on_first_use: number; activated_at: number | null; used: number }>;
+    const inputs = rows.map((r) => {
+      const allowed = String(r.allowed_protocols || '').includes('"sudoku"');
+      const expired = !!r.expire_at && r.expire_at > 0 && r.expire_at <= now;
+      const limited = r.quota_bytes > 0 && r.used >= r.quota_bytes;
+      const waiting = r.start_on_first_use === 1 && r.activated_at == null;
+      return { username: r.username, quotaBytes: r.quota_bytes, expireAt: r.expire_at, allowed, canConnect: r.status !== 'suspended' && !expired && !limited && !waiting };
+    });
+    await this.sudoku.syncUsers(inputs, { create: false });
   }
 
   // ---------------------------------------------------------------- traffic & enforcement

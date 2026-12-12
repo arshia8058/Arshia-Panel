@@ -19,6 +19,8 @@ interface SudokuUser {
   data: number; // GB
   /** GB already used in the core's own monthly counter when the panel last reset the account. */
   dataOffsetGb?: number;
+  /** An admin blocked this Sudoku user by hand; a panel sync must never clear it. */
+  manualBlocked?: boolean;
   blocked: boolean;
   createdAt: number;
   expiresAt: number; // 0 = no expiry
@@ -233,6 +235,7 @@ export class SudokuService {
         bandwidth: (Array.isArray(u.bandwidth) && u.bandwidth.length === 2 ? [Number(u.bandwidth[0]) || 0, Number(u.bandwidth[1]) || 0] : [0, 0]) as [number, number],
         data: Number(u.data) || 0,
         dataOffsetGb: Number(u.dataOffsetGb) || 0,
+        manualBlocked: !!u.manualBlocked,
         blocked: !!u.blocked,
         createdAt: Number(u.createdAt) || Date.now(),
         expiresAt: Number(u.expiresAt) || 0
@@ -540,6 +543,7 @@ export class SudokuService {
       bandwidth: [input.bandwidthUp ?? 0, input.bandwidthDown ?? 0],
       data: input.data ?? 0,
       dataOffsetGb: 0,
+      manualBlocked: !!input.blocked,
       blocked: !!input.blocked || (expiresAt > 0 && expiresAt < Date.now()),
       createdAt: Date.now(),
       expiresAt
@@ -572,6 +576,8 @@ export class SudokuService {
         throw new Error('cannot activate expired user; extend expiry first');
       }
       u.blocked = patch.blocked;
+      // a hand-made block/unblock is remembered, so the next panel sync does not undo it
+      u.manualBlocked = patch.blocked;
     }
     if (this.isExpired(u)) u.blocked = true;
     users[idx] = u;
@@ -659,58 +665,84 @@ export class SudokuService {
   }
 
   async syncUser(input: { username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }): Promise<SudokuUser | null> {
+    const [u] = await this.syncUsers([input]);
+    return u ?? null;
+  }
+
+  /**
+   * One panel sync for every account. Applies all changes with one config write and one restart (the old
+   * per-user sync restarted the core for every user). A hand-made block is kept: the panel decides access only
+   * for accounts that were never blocked by an admin on the Sudoku page.
+   */
+  async syncUsers(
+    inputs: Array<{ username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }>,
+    opts: { create?: boolean } = {}
+  ): Promise<Array<SudokuUser | null>> {
+    if (!inputs.length) return [];
+    const create = opts.create !== false;
     return this.withLock(async () => {
       const users = this.readUsers();
-    const idx = users.findIndex((u) => u.alias === input.username);
-    // a panel reset moves the core quota start with it (dataOffsetGb), so old Sudoku usage is not counted twice
-    const offsetGb = input.quotaBytes > 0 ? Number(users[idx]?.dataOffsetGb) || 0 : 0;
-    const data = input.quotaBytes > 0 ? input.quotaBytes / 1e9 + offsetGb : 0;
-    const expiresAt = input.expireAt ?? 0;
-    const blocked = !input.allowed || !input.canConnect || (expiresAt > 0 && expiresAt < Date.now());
-    if (!input.allowed) {
-      if (idx >= 0 && !users[idx].blocked) {
-        users[idx].blocked = true;
-        this.writeUsers(users);
-        const cfgChanged = this.writeConfig();
-        if (cfgChanged && this.state === 'running') await this.restart();
+      const out: Array<SudokuUser | null> = [];
+      let changed = false;
+      const now = Date.now();
+      for (const input of inputs) {
+        const idx = users.findIndex((u) => u.alias === input.username);
+        if (!input.allowed) {
+          if (idx >= 0 && !users[idx].blocked) {
+            users[idx].blocked = true;
+            changed = true;
+          }
+          out.push(idx >= 0 ? users[idx] : null);
+          continue;
+        }
+        // a panel reset moves the core quota start with it (dataOffsetGb), so old Sudoku usage is not counted twice
+        const offsetGb = input.quotaBytes > 0 ? Number(users[idx]?.dataOffsetGb) || 0 : 0;
+        const data = input.quotaBytes > 0 ? input.quotaBytes / 1e9 + offsetGb : 0;
+        const expiresAt = input.expireAt ?? 0;
+        const expired = expiresAt > 0 && expiresAt < now;
+        const blocked = !!users[idx]?.manualBlocked || !input.canConnect || expired;
+        if (idx >= 0) {
+          const u = users[idx];
+          if (u.data !== data || u.expiresAt !== expiresAt || u.blocked !== blocked) {
+            u.data = data;
+            u.expiresAt = expiresAt;
+            u.blocked = blocked;
+            changed = true;
+          }
+          out.push(u);
+          continue;
+        }
+        if (!create) {
+          out.push(null);
+          continue;
+        }
+        if (!this.masterPrivateKey()) await this.ensureKeys();
+        const priv = this.masterPrivateKey()!;
+        const gen = execFileSync(this.binaryPath, ['-keygen', '-more', priv], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
+        const m = /Split Private Key:\s*([0-9a-fA-F]+)/.exec(gen);
+        if (!m) throw new Error('failed to generate user key');
+        const user: SudokuUser = {
+          id: randomToken(8),
+          alias: input.username,
+          key: m[1].trim(),
+          bandwidth: [0, 0],
+          data,
+          dataOffsetGb: 0,
+          manualBlocked: false,
+          blocked,
+          createdAt: now,
+          expiresAt
+        };
+        users.push(user);
+        changed = true;
+        out.push(user);
       }
-      return idx >= 0 ? users[idx] : null;
-    }
-    if (idx >= 0) {
-      const u = users[idx];
-      const changed = u.data !== data || u.expiresAt !== expiresAt || u.blocked !== blocked;
       if (changed) {
-        u.data = data;
-        u.expiresAt = expiresAt;
-        u.blocked = blocked;
-        users[idx] = u;
         this.writeUsers(users);
         const cfgChanged = this.writeConfig();
         if (cfgChanged && this.state === 'running') await this.restart();
       }
-      return users[idx];
-    }
-    if (!this.masterPrivateKey()) await this.ensureKeys();
-    const priv = this.masterPrivateKey()!;
-    const out = execFileSync(this.binaryPath, ['-keygen', '-more', priv], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
-    const m = /Split Private Key:\s*([0-9a-fA-F]+)/.exec(out);
-    if (!m) throw new Error('failed to generate user key');
-    const key = m[1].trim();
-    const user: SudokuUser = {
-      id: randomToken(8),
-      alias: input.username,
-      key,
-      bandwidth: [0, 0],
-      data,
-      blocked,
-      createdAt: Date.now(),
-      expiresAt
-    };
-    users.push(user);
-    this.writeUsers(users);
-    const cfgChanged = this.writeConfig();
-    if (cfgChanged && this.state === 'running') await this.restart();
-    return user;
+      return out;
     });
   }
 

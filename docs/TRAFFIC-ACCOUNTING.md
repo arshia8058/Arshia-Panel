@@ -23,7 +23,18 @@ One account has one quota (`users.quota_bytes`), one usage pair (`users.used_up`
 - A failed or invalid controller read returns `ok: false` and a message. No traffic is recorded, the previous baseline and the account values stay, and `SudokuService.lastTrafficError` exposes the error. The panel raises a warning note and the Sudoku page shows the error.
 - A Sudoku user that has no panel account (created directly on the Sudoku page) is not charged to any panel user.
 
+## Access enforcement (v1.12.15)
+
+- The panel user is the only access decision. `effectiveStatus` (status, expiry, shared quota, first-use) decides.
+- `CoreService.syncAdapters` now also applies that decision to every Sudoku user that already exists in the core: suspended, expired, limited, or Sudoku removed from the account sets `blocked: true`; an active account clears it.
+- The Sudoku user's `expiresAt` is the panel `users.expire_at`; the `data` quota is the panel quota (+ the reset offset).
+- Missing Sudoku users are not created during a sync, so an ordinary sync never installs, starts or restarts the core.
+- A block set by an admin on the Sudoku page is stored as `manualBlocked` in the Sudoku users file. A panel sync keeps it; only an admin unblock on the Sudoku page clears it. A panel-driven limit is stored in `blocked` only and is re-evaluated on each sync.
+- After a core or panel restart the blocked flags are read from the Sudoku users file, so an expired or blocked user stays blocked. The core also enforces its own `expiresAt` every minute.
+- The subscription and the native/YAML exports are only produced for a user that can connect; already-issued links stop working because the core blocks the user, not only because the link is hidden.
+
 ## Reset Traffic
+
 
 `POST /api/admin/users/:id/reset-traffic` now calls `CoreService.resetUserTraffic`:
 
