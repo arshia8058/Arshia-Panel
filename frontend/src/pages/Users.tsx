@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useApi, useDebounced } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
-import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Input, Loading, Modal, NumberInput, PageHeader, Pagination, SearchInput, Select, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
+import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Input, Loading, Modal, NumberInput, PageHeader, Pagination, SearchInput, Select, Tabs, Textarea, Toggle, cx, useConfirm, usePrompt, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, bytes, dateTime, fa } from '../lib/format';
 import { CopyButton, GB, QrButton, UserStatus } from '../lib/common';
@@ -26,6 +26,7 @@ export function UsersPage({ can }: { can: Can }) {
   const [view, setView] = useState<number | null>(null);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const confirm = useConfirm();
+  const prompt = usePrompt();
   const toast = useToast();
   const write = can('users.write');
 
@@ -77,7 +78,7 @@ export function UsersPage({ can }: { can: Can }) {
           <span className="text-sm">{fa(sel.size)} {L('انتخاب‌شده', 'selected')}</span>
           <Button size="sm" onClick={() => bulk('suspend')}>{L('تعلیق', 'Suspend')}</Button>
           <Button size="sm" onClick={() => bulk('reactivate')}>{L('فعال‌سازی', 'Reactivate')}</Button>
-          <Button size="sm" onClick={async () => { const d = Number(prompt(L('چند روز تمدید؟', 'Renew by how many days?'), '30')); if (d > 0) bulk('renew', { days: d }); }}>{L('تمدید', 'Renew')}</Button>
+          <Button size="sm" onClick={async () => { const v = await prompt({ title: L('تمدید گروهی', 'Bulk renew'), label: L('چند روز تمدید شود؟', 'Renew by how many days?'), value: '30', type: 'number', min: 1, max: 3650, confirmText: L('تمدید', 'Renew') }); const d = Number(v); if (d > 0) bulk('renew', { days: d }); }}>{L('تمدید', 'Renew')}</Button>
           <Button size="sm" onClick={() => bulk('reset-traffic')}>{L('صفر کردن مصرف', 'Reset usage')}</Button>
           <Button size="sm" onClick={() => bulk('regenerate-token')}>{L('لینک جدید', 'New links')}</Button>
           <Button size="sm" variant="danger" onClick={() => bulk('delete')}>{L('حذف', 'Delete')}</Button>
@@ -90,34 +91,34 @@ export function UsersPage({ can }: { can: Can }) {
       ) : (
         <Card bodyClass="p-0">
           <div className="hidden overflow-x-auto md:block">
-            <table className="w-full text-sm">
-              <thead className="text-xs text-muted">
-                <tr className="border-b border-line">
-                  <th className="w-8 p-3"><input type="checkbox" checked={data.items.every((u: any) => sel.has(u.id))} onChange={(e) => setSel(e.target.checked ? new Set(data.items.map((u: any) => u.id)) : new Set())} /></th>
-                  <th className="p-3 text-start">{L('کاربر', 'User')}</th>
-                  <th className="p-3 text-start">{L('وضعیت', 'Status')}</th>
-                  <th className="p-3 text-start">{L('مصرف', 'Usage')}</th>
-                  <th className="p-3 text-start">{L('انقضا', 'Expiry')}</th>
-                  {isOwner && <th className="hidden p-3 text-start lg:table-cell">{L('سازنده / اپراتور', 'Creator')}</th>}
-                  <th className="hidden p-3 text-start md:table-cell">{L('آخرین فعالیت', 'Last activity')}</th>
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th className="w-10"><input type="checkbox" aria-label={L('انتخاب همه', 'Select all')} checked={data.items.every((u: any) => sel.has(u.id))} onChange={(e) => setSel(e.target.checked ? new Set(data.items.map((u: any) => u.id)) : new Set())} /></th>
+                  <th>{L('کاربر', 'User')}</th>
+                  <th>{L('وضعیت', 'Status')}</th>
+                  <th className="num-cell">{L('مصرف', 'Usage')}</th>
+                  <th>{L('انقضا', 'Expiry')}</th>
+                  {isOwner && <th className="hidden lg:table-cell">{L('سازنده / اپراتور', 'Creator')}</th>}
+                  <th className="hidden md:table-cell">{L('آخرین فعالیت', 'Last activity')}</th>
                 </tr>
               </thead>
               <tbody>
                 {data.items.map((u: any) => (
-                  <tr key={u.id} className="cursor-pointer border-b border-line last:border-0 hover:bg-panel2/60" onClick={() => setView(u.id)}>
-                    <td className="p-3" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={sel.has(u.id)} onChange={(e) => { const s = new Set(sel); e.target.checked ? s.add(u.id) : s.delete(u.id); setSel(s); }} /></td>
-                    <td className="p-3">
-                      <div className="ltr flex items-center gap-2 font-medium">{u.online && <span className="h-2 w-2 rounded-full bg-accent shadow shadow-accent" title="online" />}{u.username}</div>
-                      <div className="ltr text-[11px] text-muted">{u.allowedProtocols.join(' · ')}{u.configCount > 0 ? ` · ${u.configCount} cfg` : ''}</div>
+                  <tr key={u.id} className={cx('cursor-pointer', sel.has(u.id) && 'is-selected')} onClick={() => setView(u.id)}>
+                    <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={u.username} checked={sel.has(u.id)} onChange={(e) => { const s = new Set(sel); e.target.checked ? s.add(u.id) : s.delete(u.id); setSel(s); }} /></td>
+                    <td>
+                      <div className="ltr flex items-center gap-2 font-medium text-fg">{u.online && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent shadow shadow-accent" title="online" />}{u.username}</div>
+                      <div className="ltr text-[11px] text-fg3">{u.allowedProtocols.join(' · ')}{u.configCount > 0 ? ` · ${u.configCount} cfg` : ''}</div>
                     </td>
-                    <td className="p-3"><UserStatus s={u.effectiveStatus} /></td>
-                    <td className="p-3">
-                      <div className="ltr text-xs">{bytes(u.used)} / {u.quotaBytes ? bytes(u.quotaBytes) : '∞'}</div>
-                      {u.quotaBytes > 0 && <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-panel2"><div className="h-full bg-accent" style={{ width: `${Math.min(100, (u.used / u.quotaBytes) * 100)}%` }} /></div>}
+                    <td><UserStatus s={u.effectiveStatus} /></td>
+                    <td className="num-cell">
+                      <div className="ltr text-[12px]">{bytes(u.used)} / {u.quotaBytes ? bytes(u.quotaBytes) : '∞'}</div>
+                      {u.quotaBytes > 0 && <div className="ms-auto mt-1.5 h-1 w-24 overflow-hidden rounded-full bg-s2"><div className={cx('h-full', u.used / u.quotaBytes >= 1 ? 'bg-bad' : u.used / u.quotaBytes > 0.85 ? 'bg-warn' : 'bg-accent')} style={{ width: `${Math.min(100, (u.used / u.quotaBytes) * 100)}%` }} /></div>}
                     </td>
-                    <td className="p-3 text-xs">{expiryLabel(u)}</td>
-                    {isOwner && <td className="hidden p-3 text-xs lg:table-cell"><span className={u.createdBy ? 'text-accent' : 'text-muted'}>{u.creatorName ?? 'Owner'}</span></td>}
-                    <td className="hidden p-3 text-xs text-muted md:table-cell">{ago(u.lastActivityAt)}</td>
+                    <td className="text-[12px]">{expiryLabel(u)}</td>
+                    {isOwner && <td className="hidden text-[12px] lg:table-cell"><span className={u.createdBy ? 'text-accent' : 'text-fg3'}>{u.creatorName ?? 'Owner'}</span></td>}
+                    <td className="hidden text-[12px] text-fg3 md:table-cell">{ago(u.lastActivityAt)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -556,6 +557,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
   const act = useApi<any>(`/api/admin/users/${id}/activity`);
   const [tab, setTab] = useState<'overview' | 'configs' | 'traffic' | 'activity'>('overview');
   const confirm = useConfirm();
+  const prompt = usePrompt();
   const toast = useToast();
   const write = can('users.write');
   const action = async (name: string, body: any = {}, danger = false, msg?: string) => {
@@ -584,7 +586,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
           <div className="space-y-4">
             <SubscriptionStatusCard data={{ username: u.username, effectiveStatus: u.effectiveStatus, used: u.used, usedUp: u.usedUp, usedDown: u.usedDown, quotaBytes: u.quotaBytes, expireAt: u.expireAt, remainingBytes: u.quotaBytes > 0 ? Math.max(0, u.quotaBytes - u.used) : null, remainingDays: u.expireAt ? Math.max(0, Math.ceil((u.expireAt - Date.now()) / 86400000)) : (u.startOnFirstUse && !u.activatedAt ? u.durationDays : null), unlimitedVolume: u.quotaBytes <= 0, unlimitedTime: !u.expireAt, expired: u.effectiveStatus === 'expired' || u.effectiveStatus === 'limited', configs: (cfgs.data?.items ?? []).map((c: any) => ({ protocol: c.protocol, transport: c.transport, security: c.security, variant: c.variant })) }} onAction={async (a) => {
               if (a === 'copy') { const url = u.subscription?.urls?.[0]?.url; if (url) { await (await import('../lib/format')).copyText(url); } }
-              else if (a === 'renew') { const d = Number(prompt(L('چند روز تمدید؟', 'Renew by how many days?'), '30')); if (d > 0) action('renew', { days: d }); }
+              else if (a === 'renew') { const v = await prompt({ title: L('تمدید اشتراک', 'Renew subscription'), label: L('چند روز تمدید شود؟', 'Renew by how many days?'), value: '30', type: 'number', min: 1, max: 3650, confirmText: L('تمدید', 'Renew') }); const d = Number(v); if (d > 0) action('renew', { days: d }); }
               else if (a === 'reset-traffic') action('reset-traffic', {}, false, L('مصرف این کاربر صفر شود؟', 'Reset this user’s usage?'));
               else if (a === 'regenerate-token') action('regenerate-token', {}, true, L('لینک فعلی اشتراک باطل می‌شود.', 'The current subscription link will stop working.'));
             }} />
@@ -645,7 +647,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
                     </Button>
                     {u.telegramProxy?.enabled && (
                       <Button size="sm" onClick={async () => {
-                        const s = prompt(L('Secret جدید (۳۲ hex) — خالی = تصادفی:', 'New secret (32 hex) — empty = random:'), '');
+                        const s = await prompt({ title: L('Secret جدید پروکسی تلگرام', 'New Telegram proxy secret'), label: L('Secret (۳۲ کاراکتر hex)', 'Secret (32 hex chars)'), hint: L('خالی = ساخت تصادفی و اختصاص به همین کاربر', 'Empty = generate one and assign it to this user'), value: '', placeholder: 'dd… / 32 hex' });
                         if (s === null) return;
                         action('telegram-proxy', { enabled: true, secret: s.trim() }, true, L('Secret فعلی باطل می‌شود و کلاینت‌ها باید لینک جدید بگیرند.', 'The current secret stops working; clients must use the new link.'));
                       }}>{L('تغییر Secret', 'Change secret')}</Button>
@@ -659,7 +661,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" icon="edit" onClick={() => onEdit(u)}>{L('ویرایش', 'Edit')}</Button>
                 {u.status === 'suspended' ? <Button size="sm" onClick={() => action('reactivate')}>{L('فعال‌سازی', 'Reactivate')}</Button> : <Button size="sm" onClick={() => action('suspend')}>{L('تعلیق', 'Suspend')}</Button>}
-                <Button size="sm" onClick={async () => { const d = Number(prompt(L('چند روز تمدید؟', 'Renew by how many days?'), '30')); if (d > 0) action('renew', { days: d }); }}>{L('تمدید', 'Renew')}</Button>
+                <Button size="sm" onClick={async () => { const v = await prompt({ title: L('تمدید اشتراک', 'Renew subscription'), label: L('چند روز تمدید شود؟', 'Renew by how many days?'), value: '30', type: 'number', min: 1, max: 3650, confirmText: L('تمدید', 'Renew') }); const d = Number(v); if (d > 0) action('renew', { days: d }); }}>{L('تمدید', 'Renew')}</Button>
                 <Button size="sm" onClick={() => action('reset-traffic', {}, false, L('مصرف این کاربر صفر شود؟', 'Reset this user’s usage?'))}>{L('صفر کردن مصرف', 'Reset usage')}</Button>
                 <Button size="sm" onClick={() => action('regenerate-token', {}, true, L('لینک فعلی اشتراک باطل می‌شود.', 'The current subscription link will stop working.'))}>{L('لینک اشتراک جدید', 'New sub link')}</Button>
                 <Button size="sm" onClick={() => action('regenerate-credentials', {}, true, L('همهٔ کانفیگ‌های فعلی این کاربر باطل می‌شوند.', 'All current configs of this user will stop working.'))}>{L('کلیدهای جدید', 'New credentials')}</Button>
