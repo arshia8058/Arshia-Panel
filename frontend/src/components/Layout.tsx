@@ -66,8 +66,8 @@ function Logo({ version, collapsed, dense }: { version?: string; collapsed?: boo
       <img src="favicon.svg" alt="" className={cx('shrink-0 rounded', dense ? 'h-7 w-7' : 'h-8 w-8')} />
       {!collapsed && (
         <div className="min-w-0 leading-tight">
-          <div className="ltr truncate text-[13.5px] font-semibold">Arshia-Panel</div>
-          <div className="ltr truncate font-mono text-[8.5px] uppercase tracking-[0.18em] text-muted/80">
+          <div className="ltr truncate text-[14px] font-semibold tracking-tight text-fg">Arshia-Panel</div>
+          <div className="ltr truncate text-[10.5px] font-medium uppercase tracking-[0.1em] text-fg4">
             Xray · MTProto{version ? ` · v${version}` : ''}
           </div>
         </div>
@@ -98,10 +98,11 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
   const nav = (
     <nav className="flex flex-col px-2 pb-2" aria-label="menu">
       {GROUPS.map((g) => (
-        <div key={g.id} className="pt-4 first:pt-1">
-          <div className={cx('mb-1 flex items-baseline gap-2 px-2', collapsed && 'justify-center px-0')}>
-            <span className="font-mono text-[8.5px] tracking-[0.08em] text-muted/45">{g.n}</span>
-            {!collapsed && <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-muted/70">{g.label}</span>}
+        <div key={g.id} className="pt-5 first:pt-1">
+          <div className={cx('mb-1.5 flex items-center gap-2 px-2.5', collapsed && 'justify-center px-0')}>
+            {!collapsed && <span className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-fg4">{g.label}</span>}
+            {!collapsed && <span className="h-px flex-1 bg-line-soft" aria-hidden />}
+            {collapsed && <span className="h-px w-5 bg-line-soft" aria-hidden />}
           </div>
           <div className="flex flex-col">
             {items.filter((n) => n.group === g.id).map((n) => {
@@ -113,13 +114,13 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
                   onClick={() => go(n.id)}
                   aria-current={active ? 'page' : undefined}
                   className={cx(
-                    'relative flex items-center gap-2.5 rounded px-2 text-[12.5px] transition-colors',
-                    collapsed ? 'h-9 justify-center' : 'h-8',
-                    active ? 'bg-panel2 text-fg' : 'text-muted hover:bg-panel2/60 hover:text-fg'
+                    'group relative flex items-center gap-2.5 rounded-[7px] text-[13px] transition-colors duration-150',
+                    collapsed ? 'mx-auto h-9 w-9 justify-center' : 'h-9 px-2.5',
+                    active ? 'bg-s2 font-medium text-fg' : 'text-fg2 hover:bg-s2/60 hover:text-fg'
                   )}
                 >
-                  {active && <span className="absolute inset-y-1.5 end-0 w-[2px] rounded-sm bg-accent" aria-hidden />}
-                  <Icon name={n.icon} className={cx('h-[15px] w-[15px] shrink-0', active ? 'text-accent' : 'text-muted/80')} />
+                  {active && <span className="absolute inset-y-2 start-0 w-[2px] rounded-full bg-accent" aria-hidden />}
+                  <Icon name={n.icon} className={cx('h-4 w-4 shrink-0', active ? 'text-accent' : 'text-fg4 group-hover:text-fg3')} />
                   {!collapsed && <span className="truncate">{isOp && n.id === 'users' ? L('کاربران من', 'My users') : n.label}</span>}
                   {!collapsed && n.id === 'notifications' && !!notes.data?.unread && (
                     <span className="ms-auto font-mono text-[10px] text-accent">{notes.data.unread}</span>
@@ -133,29 +134,29 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
     </nav>
   );
   const foot = (
-    <div className="border-t border-line/70 p-2.5">
+    <div className="border-t border-line-soft p-2.5">
       {!collapsed && (
-        <div className="mb-2 flex items-center gap-2 px-1">
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded bg-panel2 text-[10.5px] font-semibold text-fg/80">
+        <div className="mb-2.5 flex items-center gap-2.5 rounded-[8px] bg-s2/60 px-2 py-1.5">
+          <span className="relative grid h-7 w-7 shrink-0 place-items-center rounded-full bg-s3 text-[12px] font-semibold text-fg ring-1 ring-line">
             {p.username.slice(0, 1).toUpperCase()}
+            <span className={cx('absolute -bottom-0.5 -end-0.5 h-2 w-2 rounded-full ring-2 ring-side', p.online ? 'bg-ok' : 'bg-bad')} />
           </span>
           <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-[11.5px]">{p.username}</div>
-            <div className="ltr truncate font-mono text-[8.5px] uppercase tracking-[0.14em] text-muted/70">{p.role}</div>
+            <div className="truncate text-[12.5px] font-medium text-fg">{p.username}</div>
+            <div className="ltr truncate text-[10px] uppercase tracking-[0.1em] text-fg4">{p.role}</div>
           </div>
-          <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', p.online ? 'bg-ok' : 'bg-bad')} title={p.online ? 'online' : 'offline'} />
         </div>
       )}
       <div className={cx('flex gap-1', collapsed && 'flex-col items-center')}>
-        <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={L('تم', 'Theme')} onClick={toggleTheme} className="h-7 w-7" />
+        <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={L('تم', 'Theme')} onClick={toggleTheme} className="h-8 w-8" />
         <button
-          className={cx('rounded px-1.5 font-mono text-[10px] text-muted hover:bg-panel2 hover:text-fg', collapsed ? 'h-7' : 'h-8')}
+          className={cx('rounded-[7px] px-2 text-[11px] font-semibold text-fg3 transition-colors hover:bg-s2 hover:text-fg', collapsed ? 'h-8' : 'h-8 flex-1')}
           onClick={() => setLang(isFa ? 'en' : 'fa')}
           title={isFa ? 'English' : 'فارسی'}
         >
           {isFa ? 'EN' : 'FA'}
         </button>
-        <IconButton icon="logout" label={L('خروج', 'Log out')} onClick={p.onLogout} className="h-7 w-7" />
+        <IconButton icon="logout" label={L('خروج', 'Log out')} onClick={p.onLogout} className="h-8 w-8" />
       </div>
     </div>
   );
@@ -165,11 +166,11 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
       {/* desktop rail */}
       <aside
         className={cx(
-          'sticky top-0 hidden h-screen shrink-0 flex-col border-e border-line/70 bg-side lg:flex',
-          collapsed ? 'w-[58px]' : 'w-[232px]'
+          'sticky top-0 hidden h-screen shrink-0 flex-col border-e border-line-soft bg-side lg:flex',
+          collapsed ? 'w-[64px]' : 'w-[244px]'
         )}
       >
-        <div className={cx('flex items-center gap-2 border-b border-line/70 px-3', collapsed ? 'h-14 justify-center' : 'h-14 justify-between')}>
+        <div className={cx('flex items-center gap-2 border-b border-line-soft px-3', collapsed ? 'h-16 justify-center' : 'h-16 justify-between')}>
           <Logo version={p.version} collapsed={collapsed} dense />
           {!collapsed && <IconButton icon="chevron" label={L('جمع کردن', 'Collapse')} onClick={() => setCollapsed(true)} className="h-7 w-7" />}
         </div>
@@ -182,12 +183,12 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
         <div className="fixed inset-0 z-50 lg:hidden" onClick={() => setOpen(false)}>
           <div className="absolute inset-0 bg-black/65" />
           <aside
-            className="absolute inset-y-0 end-0 flex w-[268px] flex-col border-s border-line bg-side animate-fadeIn"
+            className="absolute inset-y-0 end-0 flex w-[280px] flex-col border-s border-line-soft bg-side shadow-e2 animate-fadeIn"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
           >
-            <div className="flex h-14 items-center justify-between border-b border-line/70 px-3">
+            <div className="flex h-16 items-center justify-between border-b border-line-soft px-3">
               <Logo version={p.version} dense />
               <IconButton icon="close" label={L('بستن', 'Close')} onClick={() => setOpen(false)} />
             </div>
@@ -198,18 +199,21 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-12 items-center gap-2 border-b border-line/70 bg-bg px-3 lg:hidden">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line-soft bg-bg/95 px-3 backdrop-blur lg:hidden">
           <IconButton icon="menu" label="menu" onClick={() => setOpen(true)} />
           <Logo version={p.version} dense />
-          <span className={cx('ms-auto h-1.5 w-1.5 rounded-full', p.online ? 'bg-ok' : 'bg-bad')} title={p.online ? 'online' : 'offline'} />
+          <span className={cx('ms-auto inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10.5px] font-medium', p.online ? 'border-ok/30 bg-ok/10 text-ok' : 'border-bad/30 bg-bad/10 text-bad')}>
+            <span className={cx('h-1.5 w-1.5 rounded-full', p.online ? 'bg-ok' : 'bg-bad')} />
+            {p.online ? L('آنلاین', 'Online') : L('قطع', 'Offline')}
+          </span>
         </header>
         {!p.online && (
           <div className="border-b border-bad/25 bg-bad/10 px-4 py-1.5 text-center text-[11px] text-bad">
             {L('ارتباط با سرور قطع است؛ اطلاعات قبلی نمایش داده می‌شود.', 'Connection lost — showing the last loaded data.')}
           </div>
         )}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pb-24 pt-4 lg:px-6 lg:pb-8">{p.children}</main>
-        <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-side pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pb-24 pt-4 sm:px-4 lg:px-7 lg:pb-10 lg:pt-6">{p.children}</main>
+        <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line-soft bg-side/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
           {MOBILE_NAV.filter((id) => items.some((n) => n.id === id)).map((id) => {
             const n = NAV.find((x) => x.id === id)!;
             const active = p.route === id;
@@ -218,15 +222,15 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
                 key={id}
                 onClick={() => go(id)}
                 aria-current={active ? 'page' : undefined}
-                className={cx('flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[9.5px] transition-colors', active ? 'text-accent' : 'text-muted')}
+                className={cx('flex min-h-[52px] flex-1 flex-col items-center justify-center gap-1 text-[10.5px] font-medium transition-colors', active ? 'text-accent' : 'text-fg3')}
               >
-                <Icon name={n.icon} className="h-[17px] w-[17px]" />
+                <Icon name={n.icon} className={cx('h-[19px] w-[19px]', active && 'text-accent')} />
                 {n.label.split(' ')[0]}
               </button>
             );
           })}
-          <button onClick={() => setOpen(true)} className="flex flex-col items-center justify-center gap-0.5 py-2 text-[9.5px] text-muted">
-            <Icon name="dots" className="h-[17px] w-[17px]" />
+          <button onClick={() => setOpen(true)} className="flex min-h-[52px] flex-1 flex-col items-center justify-center gap-1 text-[10.5px] font-medium text-fg3">
+            <Icon name="dots" className="h-[19px] w-[19px]" />
             {L('بیشتر', 'More')}
           </button>
         </nav>

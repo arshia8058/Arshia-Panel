@@ -20,17 +20,18 @@ export function Button({
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: BtnVariant; size?: 'sm' | 'md'; loading?: boolean; icon?: string }) {
   const v = {
-    primary: 'bg-accent text-black dark:text-black hover:brightness-105 border-transparent',
-    secondary: 'bg-transparent border-line text-fg hover:border-line hover:bg-panel2',
-    ghost: 'border-transparent text-muted hover:text-fg hover:bg-panel2',
-    danger: 'bg-transparent border-bad/40 text-bad hover:bg-bad/10'
+    // the accent fill carries the primary action only; everything else stays quiet so one button leads the eye
+    primary: 'border-transparent bg-accent font-semibold text-accent-fg hover:brightness-110 active:brightness-95',
+    secondary: 'border-line bg-s2/70 text-fg hover:border-line-strong hover:bg-s2',
+    ghost: 'border-transparent text-fg3 hover:bg-s2 hover:text-fg',
+    danger: 'border-bad/35 bg-bad/[0.07] text-bad hover:bg-bad/15'
   }[variant];
   return (
     <button
       type="button"
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded border font-medium transition active:scale-[.99] disabled:cursor-not-allowed disabled:opacity-50',
-        size === 'sm' ? 'h-7 px-2 text-[11.5px]' : 'h-8 px-3 text-[12.5px]',
+        'inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45',
+        size === 'sm' ? 'h-8 px-2.5 text-[12px]' : 'h-9 px-3.5 text-[13px]',
         v,
         className
       )}
@@ -45,7 +46,7 @@ export function Button({
 
 export function IconButton({ icon, label, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: string; label: string }) {
   return (
-    <button type="button" aria-label={label} title={label} className={cx('inline-flex h-8 w-8 items-center justify-center rounded text-muted transition hover:bg-panel2 hover:text-fg disabled:opacity-40', className)} {...rest}>
+    <button type="button" aria-label={label} title={label} className={cx('inline-flex h-9 w-9 items-center justify-center rounded-[7px] text-fg3 transition-colors hover:bg-s2 hover:text-fg disabled:opacity-40', className)} {...rest}>
       <Icon name={icon} className="h-4 w-4" />
     </button>
   );
@@ -65,11 +66,8 @@ export function Card({ title, action, children, className, bodyClass }: { title?
   return (
     <section className={cx('card min-w-0 animate-fadeIn', className)}>
       {(title || action) && (
-        <div className="flex items-center justify-between gap-3 border-b border-line/60 px-4 py-2.5">
-          <h2 className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-fg/90">
-            <span className="h-2.5 w-[2px] shrink-0 bg-accent" aria-hidden />
-            <span className="truncate">{title}</span>
-          </h2>
+        <div className="flex items-center justify-between gap-3 border-b border-line-soft px-4 py-3">
+          <h2 className="min-w-0 truncate text-[13px] font-semibold text-fg">{title}</h2>
           {action}
         </div>
       )}
@@ -81,13 +79,14 @@ export function Card({ title, action, children, className, bodyClass }: { title?
 export function StatCard({ label, value, hint, tone = 'default', icon }: { label: string; value: ReactNode; hint?: ReactNode; tone?: 'default' | 'ok' | 'bad' | 'warn' | 'accent'; icon?: string }) {
   const toneCls = { default: 'text-fg', ok: 'text-ok', bad: 'text-bad', warn: 'text-warn', accent: 'text-accent' }[tone];
   return (
-    <div className="card min-w-0 px-3.5 py-3">
+    <div className={cx('card relative min-w-0 overflow-hidden px-4 py-3.5', tone !== 'default' && 'pl-4')}>
+      <span className={cx('absolute inset-y-0 start-0 w-[2px]', tone === 'default' ? 'bg-line' : tone === 'accent' ? 'bg-accent' : tone === 'ok' ? 'bg-ok' : tone === 'bad' ? 'bg-bad' : 'bg-warn')} aria-hidden />
       <div className="flex items-center gap-1.5">
-        {icon && <Icon name={icon} className="h-3.5 w-3.5 shrink-0 text-muted/80" />}
-        <span className="truncate text-[11px] text-muted">{label}</span>
+        {icon && <Icon name={icon} className="h-3.5 w-3.5 shrink-0 text-fg4" />}
+        <span className="truncate text-[11px] font-medium uppercase tracking-[0.06em] text-fg4">{label}</span>
       </div>
-      <div className={cx('figure-sm mt-1.5 truncate num', toneCls)}>{value}</div>
-      {hint && <div className="mt-1 truncate text-[10.5px] text-muted/80">{hint}</div>}
+      <div className={cx('figure-sm mt-2 truncate num', toneCls)}>{value}</div>
+      {hint && <div className="mt-1.5 truncate text-[11.5px] text-fg3">{hint}</div>}
     </div>
   );
 }
@@ -98,11 +97,11 @@ export const HeaderExtra = createContext<ReactNode>(null);
 export function PageHeader({ eyebrow, title, desc, actions }: { eyebrow: string; title: string; desc?: string; actions?: ReactNode }) {
   const extra = useContext(HeaderExtra);
   return (
-    <div className="mb-4 flex animate-fadeIn flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className="mb-5 flex animate-fadeIn flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
-        <div className="mk">{eyebrow}</div>
-        <h1 className="mt-1 text-[20px] font-semibold tracking-tight sm:text-[22px]">{title}</h1>
-        {desc && <p className="mt-1 max-w-2xl text-[11.5px] leading-6 text-muted">{desc}</p>}
+        <div className="eyebrow">{eyebrow}</div>
+        <h1 className="page-title">{title}</h1>
+        {desc && <p className="page-desc">{desc}</p>}
         {extra && <div className="mt-3">{extra}</div>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -113,7 +112,7 @@ export function PageHeader({ eyebrow, title, desc, actions }: { eyebrow: string;
 // ---------- Badge ----------
 export function Badge({ tone = 'default', children, className }: { tone?: 'default' | 'ok' | 'bad' | 'warn' | 'accent' | 'blue'; children: ReactNode; className?: string }) {
   const t = {
-    default: 'bg-panel2 text-muted border-line',
+    default: 'bg-s2 text-fg3 border-line',
     ok: 'bg-ok/10 text-ok border-ok/25',
     bad: 'bg-bad/10 text-bad border-bad/25',
     warn: 'bg-warn/10 text-warn border-warn/25',
@@ -122,8 +121,8 @@ export function Badge({ tone = 'default', children, className }: { tone?: 'defau
   }[tone];
   const dot = { default: 'bg-muted', ok: 'bg-ok', bad: 'bg-bad', warn: 'bg-warn', accent: 'bg-accent', blue: 'bg-accent2' }[tone];
   return (
-    <span className={cx('inline-flex items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-1.5 py-[1px] text-[10.5px] font-medium', t, className)}>
-      <i className={cx('h-1 w-1 shrink-0 rounded-full', dot)} aria-hidden />
+    <span className={cx('inline-flex items-center gap-1.5 whitespace-nowrap rounded-[5px] border px-2 py-[2px] text-[11px] font-medium', t, className)}>
+      <i className={cx('h-1.5 w-1.5 shrink-0 rounded-full', dot)} aria-hidden />
       {children}
     </span>
   );
@@ -269,18 +268,18 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
   const style = vv ? { top: vv.top, height: vv.h, bottom: 'auto' } : undefined;
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" style={style} role="dialog" aria-modal="true" aria-label={title}>
-      <div className="absolute inset-0 bg-black/60" onClick={() => closeRef.current()} />
+      <div className="absolute inset-0 bg-black/65 backdrop-blur-[1px]" onClick={() => closeRef.current()} />
       <div
         ref={ref}
         tabIndex={-1}
-        className={cx('relative flex max-h-[calc(100%-1rem)] w-full animate-pop flex-col overscroll-contain rounded-t-lg border border-line bg-panel outline-none sm:max-h-[92%] sm:rounded-lg', wide ? 'sm:max-w-3xl' : 'sm:max-w-lg')}
+        className={cx('relative flex max-h-[calc(100%-1rem)] w-full animate-pop flex-col overscroll-contain rounded-t-[14px] border border-line-soft bg-s3 outline-none shadow-e2 sm:max-h-[90%] sm:rounded-[14px]', wide ? 'sm:max-w-3xl' : 'sm:max-w-lg')}
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-line px-4 py-2.5">
-          <h3 className="text-[13px] font-medium">{title}</h3>
+        <div className="flex shrink-0 items-center justify-between border-b border-line-soft px-4 py-3">
+          <h3 className="text-[14px] font-semibold text-fg">{title}</h3>
           <IconButton icon="close" label={L('بستن', 'Close')} onClick={() => closeRef.current()} />
         </div>
         <div ref={bodyRef} data-dialog-body className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">{children}</div>
-        {footer && <div data-dialog-footer className="flex shrink-0 flex-wrap justify-start gap-2 border-t border-line px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</div>}
+        {footer && <div data-dialog-footer className="flex shrink-0 flex-wrap justify-start gap-2 border-t border-line-soft bg-s3/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</div>}
       </div>
     </div>
   );
@@ -358,12 +357,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 // ---------- Misc ----------
 export function EmptyState({ title, desc, action, icon = 'dots' }: { title: string; desc?: string; action?: ReactNode; icon?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center px-4 py-10 text-center">
-      <div className="mb-3 flex h-9 w-9 items-center justify-center rounded border border-line/70 text-muted">
-        <Icon name={icon} className="h-4 w-4" />
+    <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
+      <div className="mb-3.5 flex h-11 w-11 items-center justify-center rounded-full border border-line-soft bg-s2 text-fg4">
+        <Icon name={icon} className="h-5 w-5" />
       </div>
-      <div className="text-[12.5px] font-medium">{title}</div>
-      {desc && <p className="mt-1 max-w-sm text-[11.5px] text-muted">{desc}</p>}
+      <div className="text-[13.5px] font-semibold text-fg">{title}</div>
+      {desc && <p className="mt-1.5 max-w-sm text-[12px] leading-relaxed text-fg3">{desc}</p>}
       {action && <div className="mt-3">{action}</div>}
     </div>
   );
@@ -372,7 +371,7 @@ export function EmptyState({ title, desc, action, icon = 'dots' }: { title: stri
 export function ErrorBanner({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
   return (
-    <div className="mb-4 flex items-center justify-between gap-3 rounded border border-bad/30 bg-bad/10 px-3 py-2 text-[11.5px] text-bad">
+    <div className="mb-4 flex items-center justify-between gap-3 rounded-[8px] border border-bad/30 bg-bad/[0.08] px-3 py-2.5 text-[12px] text-bad">
       <span className="flex items-center gap-2">
         <Icon name="alert" className="h-3.5 w-3.5" />
         {error}
@@ -397,7 +396,7 @@ export function Loading() {
 export function Pagination({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2 text-[11px] text-muted">
+    <div className="flex items-center justify-between gap-2 border-t border-line-soft px-3 py-2.5 text-[11.5px] text-fg3">
       <span>
         {L(`${fa(total)} مورد · صفحهٔ ${fa(page)} از ${fa(pages)}`, `${fa(total)} items · page ${fa(page)} of ${fa(pages)}`)}
       </span>
@@ -415,15 +414,17 @@ export function Pagination({ page, pageSize, total, onPage }: { page: number; pa
 
 export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: T) => void; items: Array<{ value: T; label: string }> }) {
   return (
-    <div className="flex max-w-full gap-1 overflow-x-auto border-b border-line">
+    <div className="flex max-w-full gap-1 overflow-x-auto border-b border-line-soft">
       {items.map((i) => (
         <button
           key={i.value}
           type="button"
           onClick={() => onChange(i.value)}
+          aria-selected={value === i.value}
+          role="tab"
           className={cx(
-            '-mb-px min-h-[34px] whitespace-nowrap border-b px-3 py-2 text-[11.5px] font-medium transition',
-            value === i.value ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg'
+            '-mb-px min-h-[38px] whitespace-nowrap border-b-2 px-3.5 py-2 text-[12.5px] font-medium transition-colors',
+            value === i.value ? 'border-accent text-fg' : 'border-transparent text-fg3 hover:border-line-strong hover:text-fg'
           )}
         >
           {i.label}
@@ -436,8 +437,8 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
 export function SearchInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
   return (
     <div className="relative min-w-0 flex-1 basis-full sm:max-w-xs sm:basis-auto">
-      <Icon name="search" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-      <input className="input pr-9" type="search" value={value} placeholder={placeholder ?? 'جست‌وجو…'} onChange={(e) => onChange(e.target.value)} />
+      <Icon name="search" className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg4" />
+      <input className="input pe-9" type="search" value={value} placeholder={placeholder ?? 'جست‌وجو…'} onChange={(e) => onChange(e.target.value)} />
     </div>
   );
 }
@@ -452,7 +453,7 @@ export function Flag({ c, withName = false }: { c?: { code: string | null; name?
       {code ? (
         <img src={`flags/${code}.svg`} alt={code.toUpperCase()} width={20} height={15} className="h-[15px] w-5 shrink-0 rounded-[3px] object-cover ring-1 ring-line/60" loading="lazy" />
       ) : (
-        <span aria-label={label} className="inline-flex h-[15px] w-5 shrink-0 items-center justify-center rounded-[3px] border border-dashed border-line text-[9px] text-muted">?</span>
+        <span aria-label={label} className="inline-flex h-[15px] w-5 shrink-0 items-center justify-center rounded-[3px] border border-dashed border-line text-[10px] text-fg4">?</span>
       )}
       {withName && <span className="text-xs text-muted">{label}</span>}
     </span>

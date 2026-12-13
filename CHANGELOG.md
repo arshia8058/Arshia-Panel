@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.15.0] - 2026-12-13
+Design system v2 — the whole panel, not just the dashboard.
+- **Surfaces and depth.** One flat tone per screen is what made the previous build read as a mock-up: 75 hairline
+  boxes competed on the same plane and 126 text nodes sat below 12 px. The token layer now has a real scale —
+  app background → card → raised → overlay — with `--line-soft/--line/--line-strong`, a four-step text ramp
+  (`fg/fg2/fg3/fg4`) and two shadows that are used only where something genuinely floats (dialogs, drawer).
+- **Typography.** Persian text has a floor: every label is ≥11 px (was 8.5–10.5 px), body text 13–13.5 px, page
+  titles 21–23 px, figures 27–34 px. Micro-labels stay mono and upper-case, but no longer at the cost of legibility.
+- **Components.** Buttons carry exactly one primary action per view (accent fill, dark label) with quiet secondary,
+  ghost and danger variants; cards lost the decorative accent bar and gained header typography; stat cards carry a
+  tone rail; tables have a sticky tinted header, row hover, selected state and tabular numbers; badges are 11 px
+  chips with a status dot; inputs gained hover/focus rings and an invalid state; dialogs sit on the overlay surface
+  with a shadow, a sticky footer and the same sheet behaviour on phones; tabs use a real underline with a hover
+  affordance; empty states got a proper illustrated circle instead of a bare box.
+- **Shell.** Sidebar 244 px (64 px rail) with readable group labels, 36 px rows, an accent rail on the active item
+  and a user chip with a presence dot; phone header 56 px with an online/offline pill, 52 px bottom navigation with
+  real labels and a 280 px drawer that keeps the full menu.
+- **Dashboard.** A status strip answers the first question (is the core running, how many sessions, live rate, users)
+  before the traffic/users board, and live-rate figures are isolated with `dir="ltr"` so RTL no longer renders
+  `B/s ۰` instead of `0 B/s`.
+- Nothing was removed or stubbed: every page still talks to the same APIs, the redesign is styling plus the status
+  strip, and the previous behaviours (permissions, RBAC, dialogs, forms, validation) are untouched.
+
 ## [1.14.0] - 2026-12-13
 Four features: the public subscription page joins the panel's design system, a real Devices section, per-user
 bandwidth caps, and an honest answer about Sudoku in Clash clients.

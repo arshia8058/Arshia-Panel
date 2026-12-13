@@ -25,6 +25,28 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         desc={L('همهٔ اعداد از داده‌های واقعی همین سرور خوانده می‌شوند.', 'Every number below is measured on this server.')}
       />
 
+      {/* status strip: the one question a dashboard must answer first — is the service healthy? */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[
+          {
+            k: L('هستهٔ Xray', 'Xray core'),
+            v: d.services?.xray === 'running' ? L('در حال اجرا', 'Running') : d.services?.xray === 'stopped' ? L('متوقف', 'Stopped') : L('نامشخص', 'Unknown'),
+            tone: d.services?.xray === 'running' ? 'ok' : d.services?.xray === 'stopped' ? 'bad' : 'warn',
+            hint: d.version ? `v${d.version}` : ''
+          },
+          { k: L('اتصال‌های فعال', 'Active connections'), v: fa(d.activeTunnels ?? 0), tone: 'accent', hint: L(`${fa(d.online?.count ?? 0)} کاربر آنلاین`, `${fa(d.online?.count ?? 0)} users online`) },
+          { k: L('نرخ زنده', 'Live rate'), v: `${bytes(d.liveRate.down)}/s`, hint: `↑ ${bytes(d.liveRate.up)}/s`, ltr: true },
+          { k: L('کاربران', 'Users'), v: fa(u.total), tone: 'default', hint: L(`${fa(u.active)} فعال`, `${fa(u.active)} active`) }
+        ].map((it) => (
+          <div key={it.k} className="relative flex min-w-0 flex-col gap-1 overflow-hidden rounded-[10px] border border-line-soft bg-s1 px-3.5 py-3">
+            <span className={cx('absolute inset-y-0 start-0 w-[2px]', it.tone === 'ok' ? 'bg-ok' : it.tone === 'bad' ? 'bg-bad' : it.tone === 'warn' ? 'bg-warn' : it.tone === 'accent' ? 'bg-accent' : 'bg-line')} aria-hidden />
+            <span className="truncate text-[11px] font-medium uppercase tracking-[0.06em] text-fg4">{it.k}</span>
+            <span className="truncate text-[15px] font-semibold text-fg num" dir={(it as any).ltr ? 'ltr' : undefined}>{it.v}</span>
+            {it.hint && <span className="truncate text-[11.5px] text-fg3 num" dir={(it as any).ltr ? 'ltr' : undefined}>{it.hint}</span>}
+          </div>
+        ))}
+      </div>
+
       <div className="board">
         {/* ---------- band 1: traffic + users ---------- */}
         <div className="band lg:grid-cols-[1.62fr_1fr]">
@@ -32,11 +54,11 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="mk">Traffic · 30d</span>
-                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('مصرف ترافیک', 'Traffic')}</h2>
+                <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('مصرف ترافیک', 'Traffic')}</h2>
               </div>
               <div className="text-end">
                 <span className="mk">Live rate</span>
-                <div className="mt-0.5 font-mono text-[10.5px] text-fg/80" dir="ltr">
+                <div className="mt-0.5 font-mono text-[11.5px] text-fg2" dir="ltr">
                   {bytes(d.liveRate.down)}/s ↓ · {bytes(d.liveRate.up)}/s ↑
                 </div>
               </div>
@@ -44,7 +66,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
 
             <div className="mt-2.5 flex flex-wrap items-end gap-x-4 gap-y-1">
               <div className="figure">{traffic}</div>
-              <div className="flex items-center gap-2.5 pb-1 font-mono text-[10px] text-muted">
+              <div className="flex items-center gap-2.5 pb-1 font-mono text-[11px] text-fg3">
                 <span>↓ {bytes(d.traffic30d.down)}</span>
                 <span>↑ {bytes(d.traffic30d.up)}</span>
                 <span className="text-muted/40">·</span>
@@ -71,7 +93,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="mk">Users</span>
-                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('کاربران', 'Users')}</h2>
+                <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('کاربران', 'Users')}</h2>
               </div>
               <button className="inline-flex min-h-[30px] items-center text-[11px] text-accent hover:underline" onClick={() => navigate('users')}>
                 {L('مدیریت', 'Manage')}
@@ -166,7 +188,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         <div className="band md:grid-cols-2 xl:grid-cols-[1fr_1.15fr_1fr]">
           <section className="cell">
             <span className="mk">Configs</span>
-            <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('کانفیگ‌ها و عمر پنل', 'Configs & panel')}</h2>
+            <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('کانفیگ‌ها و عمر پنل', 'Configs & panel')}</h2>
             <div className="figure mt-2.5">{fa(d.configs)}</div>
             <div className="ledger mt-2">
               <div>
@@ -192,9 +214,9 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="mk">Vitals</span>
-                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('سرویس‌ها', 'Services')}</h2>
+                <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('سرویس‌ها', 'Services')}</h2>
               </div>
-              <span className="font-mono text-[10px] text-muted/70">3/4</span>
+              <span className="font-mono text-[11px] text-fg3/70">3/4</span>
             </div>
             <div className="ledger mt-2">
               <div>
@@ -236,7 +258,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
 
           <section className="cell md:col-span-2 xl:col-span-1">
             <span className="mk">Protocol mix · users</span>
-            <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('توزیع پروتکل', 'Distribution')}</h2>
+            <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('توزیع پروتکل', 'Distribution')}</h2>
             <div className="mt-3">
               <BarList items={mix} format={(n) => fa(n)} />
             </div>
@@ -249,7 +271,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="mk">Protocols</span>
-                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('وضعیت پروتکل‌ها', 'Protocol status')}</h2>
+                <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('وضعیت پروتکل‌ها', 'Protocol status')}</h2>
               </div>
               <button className="inline-flex min-h-[30px] items-center text-[11px] text-accent hover:underline" onClick={() => navigate('protocols')}>
                 {L('جزئیات', 'Details')}
@@ -272,7 +294,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="mk">Activity</span>
-                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('آخرین رویدادها', 'Recent activity')}</h2>
+                <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('آخرین رویدادها', 'Recent activity')}</h2>
               </div>
               <button className="inline-flex min-h-[30px] items-center text-[11px] text-accent hover:underline" onClick={() => navigate('logs')}>
                 {L('همه', 'All')}
@@ -299,7 +321,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="mk">Alerts</span>
-                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">
+                <h2 className="mt-1 text-[13.5px] font-semibold text-fg">
                   {L('اعلان‌ها', 'Notifications')}
                   {!!d.notifications.unread && <span className="ms-1.5 font-mono text-[10px] text-accent">{fa(d.notifications.unread)}</span>}
                 </h2>
@@ -374,7 +396,7 @@ export function SpecsCard({ s, rss, location }: { s: any; rss: number; location?
           <div className="text-[10.5px] text-muted">{L('مصرف منابع', 'Usage')}</div>
           <Meter label="RAM" pct={memPct} />
           {s.disk && <Meter label={L('دیسک', 'Disk')} pct={diskPct} />}
-          <div className="mt-1 font-mono text-[10px] text-muted/80" dir="ltr">
+          <div className="mt-1 font-mono text-[11px] text-fg3/80" dir="ltr">
             load {s.load.map((x: number) => x.toFixed(2)).join(' / ')}
           </div>
         </div>
