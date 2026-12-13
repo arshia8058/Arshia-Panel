@@ -171,7 +171,7 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={cx('relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50', checked ? 'border-accent bg-accent' : 'border-line bg-panel2')}
+      className={cx('relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:opacity-50 after:absolute after:-inset-x-1.5 after:-inset-y-2 after:content-[""]', checked ? 'border-accent bg-accent' : 'border-line bg-panel2')}
     >
       <span className={cx('inline-block h-3.5 w-3.5 rounded-full bg-white transition', isFa ? (checked ? '-translate-x-[18px]' : '-translate-x-0.5') : checked ? 'translate-x-[18px]' : 'translate-x-0.5')} />
     </button>

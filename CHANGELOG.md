@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.13.1] - 2026-12-13
+Mobile-touch correction found during the end-to-end audit of 1.13.0.
+- **Switch hit area.** The toggle in the new design system was 36×20 px — small enough to mis-tap on a phone. Its
+  visual size is unchanged, but a pseudo-element now extends the tappable area to roughly 48×32 px, so the protocol
+  toggles on the Protocols page respond to a finger tap 6 px outside the switch body (verified in the running build at
+  390 px with `elementFromPoint`).
+- No other change: pages, API, data and configs are untouched.
+
 ## [1.13.0] - 2026-12-13
 A new visual language for the panel — same palette, same features, a professional product surface.
 - **Design system instead of a reskin.** One token layer now drives every surface: a flat hairline panel replaces the
