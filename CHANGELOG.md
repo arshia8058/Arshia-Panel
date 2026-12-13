@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.16.0] - 2026-12-13
+Consistent tables, and real dialogs where the browser's own prompt used to be.
+- **No more `window.prompt`.** Seven actions (bulk and single renew, the Telegram proxy secret, the inbound
+  path, the admin config limit and password) used to open the browser's native prompt: unstyled, LTR-only,
+  page-blocking and unable to validate anything. They now open the panel's own one-field dialog — same
+  question, right-to-left, Enter to submit, and a numeric field that refuses a value outside its range
+  before the request is sent. The dialog is the same `Modal` every other form uses, so it keeps the phone
+  sheet behaviour and the visual-viewport handling for the soft keyboard.
+- **User list on the design-system table.** The list used a hand-rolled table; it now uses the shared table
+  style — a real header row on the raised surface, hairline row separators, hover, a selected tint and
+  right-aligned tabular numbers. The usage bar turns amber past 85 % and red at the cap, instead of always
+  being green. Columns, filters, sorting, bulk actions, pagination and the row-click detail dialog are
+  unchanged, as are the mobile cards below the tablet breakpoint.
+- **Protocol tables on the same style.** Inbounds, Connection profiles and Per-config health all use it,
+  so the three tables in Protocols read as one family instead of three.
+- No API, protocol, permission or data change; nothing was removed.
+
+### Not verified in this release
+- The visual sweep of the remaining pages: only dashboard, users, protocols and settings were checked at
+  360/390/430/768/1024/1440 px in both directions. The remaining pages still mix some older styling with
+  the current tokens (they resolve to the same palette, so nothing is broken).
+- The admin "config limit" dialog renders only for a non-owner admin; with a single owner account it could
+  not be exercised. The reset-password dialog next to it, which shares the same code, was tested.
+
 ## [1.15.0] - 2026-12-13
 Design system v2 — the whole panel, not just the dashboard.
 - **Surfaces and depth.** One flat tone per screen is what made the previous build read as a mock-up: 75 hairline
