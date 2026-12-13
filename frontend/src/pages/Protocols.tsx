@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApi } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
-import { Badge, Button, Card, Field, Input, Loading, Modal, PageHeader, Select, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
+import { Badge, Button, Card, Field, Input, Loading, Modal, PageHeader, Select, Textarea, Toggle, useConfirm, usePrompt, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, fa, ms } from '../lib/format';
 import { StatusLabel } from '../lib/common';
@@ -16,6 +16,7 @@ export function ProtocolsPage({ can }: { can: Can }) {
   const [egressCheck, setEgressCheck] = useState<any>(null);
   const toast = useToast();
   const confirm = useConfirm();
+  const prompt = usePrompt();
   const manage = can('protocols.manage');
   if (!d) return <Loading />;
   const test = async (key: string) => {
@@ -56,19 +57,19 @@ export function ProtocolsPage({ can }: { can: Can }) {
       <ConfigHealth manage={manage} />
       <Card title={L('ورودی‌ها (Inbounds)', 'Inbounds')} action={manage && <Button size="sm" icon="plus" onClick={() => setAdd(true)}>{L('ورودی جدید', 'Add inbound')}</Button>} bodyClass="p-0">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-xs text-muted"><tr className="border-b border-line"><th className="p-3 text-start">Tag</th><th className="p-3 text-start">{L('مسیر', 'Path')}</th><th className="p-3 text-start">{L('آخرین آزمون واقعی', 'Last real test')}</th><th className="p-3" /></tr></thead>
+          <table className="tbl">
+            <thead><tr><th>Tag</th><th>{L('مسیر', 'Path')}</th><th>{L('آخرین آزمون واقعی', 'Last real test')}</th><th /></tr></thead>
             <tbody>
               {d.inbounds.map((i: any) => (
-                <tr key={i.id} className="border-b border-line last:border-0">
-                  <td className="ltr p-3"><div className="font-medium">{i.tag}</div><div className="text-[11px] text-muted">{i.protocol} / {i.transport}{i.settings.method ? ` / ${i.settings.method}` : ''}</div></td>
-                  <td className="ltr p-3 font-mono text-xs">{i.path}</td>
-                  <td className="p-3 text-xs">{i.test ? <span className={i.test.ok ? 'text-ok' : 'text-bad'}>{i.test.ok ? `✓ ${ms(i.test.ms)}` : `✗ ${i.test.error}`} <span className="text-muted">· {ago(i.test.at)}</span></span> : <span className="text-muted">{L('آزمایش‌نشده', 'not tested')}</span>}{i.test?.detail && <div className="ltr text-[10px] text-muted">{i.test.detail}</div>}</td>
-                  <td className="p-3">
+                <tr key={i.id}>
+                  <td className="ltr"><div className="font-medium">{i.tag}</div><div className="text-[11px] text-muted">{i.protocol} / {i.transport}{i.settings.method ? ` / ${i.settings.method}` : ''}</div></td>
+                  <td className="ltr font-mono text-[12px]">{i.path}</td>
+                  <td className="text-[12px]">{i.test ? <span className={i.test.ok ? 'text-ok' : 'text-bad'}>{i.test.ok ? `✓ ${ms(i.test.ms)}` : `✗ ${i.test.error}`} <span className="text-muted">· {ago(i.test.at)}</span></span> : <span className="text-muted">{L('آزمایش‌نشده', 'not tested')}</span>}{i.test?.detail && <div className="ltr text-[10px] text-muted">{i.test.detail}</div>}</td>
+                  <td>
                     <div className="flex items-center justify-end gap-1">
                       {manage && <Toggle checked={i.enabled} onChange={async (v) => { await put(`/api/admin/inbounds/${i.id}`, { enabled: v }); reload(); }} />}
                       {manage && <Button size="sm" variant="ghost" icon="play" loading={busy === i.tag} onClick={() => test(i.tag)}>{L('آزمون', 'Test')}</Button>}
-                      {manage && <Button size="sm" variant="ghost" icon="edit" onClick={async () => { const p = prompt(L('مسیر جدید', 'New path'), i.path); if (p && p !== i.path) { try { await put(`/api/admin/inbounds/${i.id}`, { path: p }); reload(); } catch (e) { toast((e as Error).message, 'bad'); } } }} />}
+                      {manage && <Button size="sm" variant="ghost" icon="edit" onClick={async () => { const p = await prompt({ title: L('ویرایش مسیر ورودی', 'Edit inbound path'), label: L('مسیر جدید', 'New path'), hint: i.tag, value: i.path, placeholder: '/ws' }); if (p && p !== i.path) { try { await put(`/api/admin/inbounds/${i.id}`, { path: p }); reload(); } catch (e) { toast((e as Error).message, 'bad'); } } }} />}
                       {manage && <Button size="sm" variant="ghost" icon="trash" onClick={async () => { if (await confirm({ title: L('حذف ورودی', 'Delete inbound'), message: i.tag, danger: true })) { await del(`/api/admin/inbounds/${i.id}`); reload(); } }} />}
                     </div>
                   </td>
@@ -128,13 +129,13 @@ function ProfilesCard() {
     <Card title={L('پروفایل‌های اتصال', 'Connection profiles')}>
       <div className="mb-2 text-xs text-muted ltr">Xray-core {data.xrayVersion ?? '—'}</div>
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
+        <table className="tbl">
           <tbody>
             {data.profiles.map((p: any) => (
-              <tr key={p.id} className="border-b border-line last:border-0">
-                <td className="p-2"><div className="ltr font-medium">{L(p.name.fa, p.name.en)}</div><div className="ltr text-[11px] text-muted">{p.id}</div></td>
-                <td className="p-2">{p.availability.active ? <span className="text-ok">{L('فعال‌پذیر', 'Available')}</span> : <span className="text-muted">{p.availability.reason}{p.availability.upgrade ? ` — ${p.availability.upgrade}` : ''}</span>}</td>
-                <td className="p-2">{p.status === 'supported' && <Toggle checked={p.adminEnabled} onChange={async (v) => { try { await put(`/api/admin/profiles/${p.id}`, { enabled: v }); reload(); } catch (e) { toast((e as Error).message, 'bad'); } }} />}</td>
+              <tr key={p.id}>
+                <td><div className="ltr font-medium">{L(p.name.fa, p.name.en)}</div><div className="ltr text-[11px] text-muted">{p.id}</div></td>
+                <td>{p.availability.active ? <span className="text-ok">{L('فعال‌پذیر', 'Available')}</span> : <span className="text-muted">{p.availability.reason}{p.availability.upgrade ? ` — ${p.availability.upgrade}` : ''}</span>}</td>
+                <td>{p.status === 'supported' && <Toggle checked={p.adminEnabled} onChange={async (v) => { try { await put(`/api/admin/profiles/${p.id}`, { enabled: v }); reload(); } catch (e) { toast((e as Error).message, 'bad'); } }} />}</td>
               </tr>
             ))}
           </tbody>
@@ -182,16 +183,16 @@ function ConfigHealth({ manage }: { manage: boolean }) {
       </div>
       {!h.data ? <Loading /> : (
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-xs text-muted"><tr className="border-b border-line"><th className="p-2 text-start">{L('کانفیگ', 'Config')}</th><th className="p-2 text-start">{L('امنیت', 'Security')}</th><th className="p-2 text-start">{L('وضعیت', 'Status')}</th><th className="p-2 text-start">{L('آخرین آزمون', 'Last test')}</th><th className="p-2" /></tr></thead>
+          <table className="tbl">
+            <thead><tr><th>{L('کانفیگ', 'Config')}</th><th>{L('امنیت', 'Security')}</th><th>{L('وضعیت', 'Status')}</th><th>{L('آخرین آزمون', 'Last test')}</th><th /></tr></thead>
             <tbody>
               {items.map((r) => (
-                <tr key={r.tag + r.variant} className="border-b border-line/60 last:border-0">
-                  <td className="p-2"><span className="ltr font-medium">{r.protocol === 'shadowsocks' ? 'SS' : r.protocol.toUpperCase()}-{r.variant}</span><div className="ltr text-[11px] text-muted">{r.transport}</div></td>
-                  <td className="ltr p-2 text-xs">{r.security}</td>
-                  <td className="p-2"><Badge tone={tone(r.status) as any}>{label[r.status] ? L(label[r.status][0], label[r.status][1]) : r.status}</Badge>{r.error && <div className="mt-0.5 max-w-[220px] truncate text-[11px] text-bad" title={r.error}>{r.error}</div>}</td>
-                  <td className="p-2 text-xs text-muted">{r.testedAt ? <>{ago(r.testedAt)}{r.ms != null ? ` · ${ms(r.ms)}` : ''}</> : '—'}</td>
-                  <td className="p-2 text-end">{manage && <Button size="sm" variant="ghost" icon="play" loading={busy === r.tag} onClick={() => test(r.tag)} />}</td>
+                <tr key={r.tag + r.variant}>
+                  <td><span className="ltr font-medium">{r.protocol === 'shadowsocks' ? 'SS' : r.protocol.toUpperCase()}-{r.variant}</span><div className="ltr text-[11px] text-muted">{r.transport}</div></td>
+                  <td className="ltr text-[12px]">{r.security}</td>
+                  <td><Badge tone={tone(r.status) as any}>{label[r.status] ? L(label[r.status][0], label[r.status][1]) : r.status}</Badge>{r.error && <div className="mt-0.5 max-w-[220px] truncate text-[11px] text-bad" title={r.error}>{r.error}</div>}</td>
+                  <td className="text-[12px] text-fg3">{r.testedAt ? <>{ago(r.testedAt)}{r.ms != null ? ` · ${ms(r.ms)}` : ''}</> : '—'}</td>
+                  <td className="num-cell">{manage && <Button size="sm" variant="ghost" icon="play" loading={busy === r.tag} onClick={() => test(r.tag)} />}</td>
                 </tr>
               ))}
             </tbody>
