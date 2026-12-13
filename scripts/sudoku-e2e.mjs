@@ -9,6 +9,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -22,7 +23,7 @@ async function waitPort(port, ms = 20000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     const ok = await new Promise((res) => {
-      const s = require('node:net').connect(port, '127.0.0.1');
+      const s = net.connect(port, '127.0.0.1');
       s.on('connect', () => { s.destroy(); res(true); });
       s.on('error', () => res(false));
     });
@@ -104,12 +105,18 @@ async function main() {
   console.log('[e2e] user', u.id, u.username);
 
   // the exact subscription a Clash client would import
-  const sub = await inject({ method: 'GET', url: `/sub/${u.subscription?.urls?.[0]?.url?.split('/sub/')[1] || ''}?format=clash`, headers: { 'user-agent': 'clash-verge/2.0' } });
-  let yaml = String(sub.body);
-  if (!/type:\s*sudoku/.test(yaml)) {
+  // the subscription URL of this user, exactly as the panel advertises it
+  let subUrl = u.subscription?.urls?.[0]?.url || '';
+  if (!subUrl) {
     const again = await api('GET', '/api/admin/users/' + u.id);
-    console.log('[e2e] sub fallback', again.statusCode, String(again.body).slice(0, 200));
+    try {
+      subUrl = JSON.parse(again.body).subscription?.urls?.[0]?.url || '';
+    } catch {}
   }
+  const token = subUrl.split('/sub/')[1] || '';
+  console.log('[e2e] sub url', subUrl.replace(/\/sub\/.*/, '/sub/<token>'), 'token len', token.length);
+  const sub = await inject({ method: 'GET', url: `/sub/${token}?format=clash`, headers: { 'user-agent': 'clash-verge/2.0' } });
+  const yaml = String(sub.body);
   console.log('[e2e] clash profile bytes', yaml.length, 'has sudoku:', /type:\s*sudoku/.test(yaml));
 
   const fx = await fixtureServer();
@@ -175,7 +182,6 @@ async function main() {
 /** Minimal HTTP CONNECT tunnel: ask the proxy to open a socket to host:port, then speak HTTP/1.1 through it. */
 function tunnel(proxyPort, host, port) {
   return new Promise((resolve, reject) => {
-    const net = require('node:net');
     const s = net.connect(proxyPort, '127.0.0.1');
     s.on('error', reject);
     s.on('connect', () => s.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`));
