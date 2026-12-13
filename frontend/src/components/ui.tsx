@@ -354,6 +354,101 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// ---------- Prompt (a real dialog instead of window.prompt) ----------
+/**
+ * One-field dialog for the small "ask for a value" actions (renew for N days, new path, new secret).
+ * window.prompt is not styled, ignores RTL, blocks the page and cannot validate; this returns the
+ * trimmed value or null when cancelled, and validates numbers before the caller sees them.
+ */
+type PromptOpts = {
+  title: string;
+  label?: string;
+  hint?: ReactNode;
+  value?: string;
+  placeholder?: string;
+  type?: 'text' | 'number';
+  min?: number;
+  max?: number;
+  step?: number;
+  confirmText?: string;
+};
+const PromptCtx = createContext<(o: PromptOpts) => Promise<string | null>>(async () => null);
+export const usePrompt = () => useContext(PromptCtx);
+
+export function PromptProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<(PromptOpts & { resolve: (v: string | null) => void }) | null>(null);
+  const [val, setVal] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const prompt = useCallback((o: PromptOpts) => {
+    setVal(o.value ?? '');
+    setErr(null);
+    return new Promise<string | null>((resolve) => setState({ ...o, resolve }));
+  }, []);
+  const close = (v: string | null) => {
+    state?.resolve(v);
+    setState(null);
+  };
+  const submit = () => {
+    if (!state) return;
+    const t = val.trim();
+    if (state.type === 'number') {
+      if (!/^-?\d+(\.\d+)?$/.test(t)) return setErr(L('یک عدد وارد کنید', 'Enter a number'));
+      const n = Number(t);
+      if (state.min !== undefined && n < state.min) return setErr(L(`کمتر از ${fa(state.min)} مجاز نیست`, `Must be at least ${state.min}`));
+      if (state.max !== undefined && n > state.max) return setErr(L(`بیشتر از ${fa(state.max)} مجاز نیست`, `Must be at most ${state.max}`));
+    }
+    close(t);
+  };
+  return (
+    <PromptCtx.Provider value={prompt}>
+      {children}
+      <Modal
+        open={!!state}
+        onClose={() => close(null)}
+        title={state?.title ?? ''}
+        footer={
+          <>
+            <Button variant="primary" onClick={submit}>
+              {state?.confirmText ?? L('تأیید', 'Confirm')}
+            </Button>
+            <Button variant="ghost" onClick={() => close(null)}>
+              {L('انصراف', 'Cancel')}
+            </Button>
+          </>
+        }
+      >
+        <div onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), submit())}>
+          <Field label={state?.label ?? ''} hint={state?.hint} error={err}>
+            {state?.type === 'number' ? (
+              <NumberInput
+                value={val === '' ? null : Number(val)}
+                onChange={(v) => {
+                  setErr(null);
+                  setVal(v === null ? '' : String(v));
+                }}
+                min={state?.min}
+                max={state?.max}
+                step={state?.step}
+                placeholder={state?.placeholder}
+              />
+            ) : (
+              <Input
+                className="ltr"
+                value={val}
+                placeholder={state?.placeholder}
+                onChange={(e) => {
+                  setErr(null);
+                  setVal(e.target.value);
+                }}
+              />
+            )}
+          </Field>
+        </div>
+      </Modal>
+    </PromptCtx.Provider>
+  );
+}
+
 // ---------- Misc ----------
 export function EmptyState({ title, desc, action, icon = 'dots' }: { title: string; desc?: string; action?: ReactNode; icon?: string }) {
   return (
