@@ -39,7 +39,7 @@ module.exports = {
         mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace']
       },
       /* one tight radius scale for the whole product (no 20px pillows) */
-      borderRadius: { sm: '3px', DEFAULT: '4px', md: '6px', lg: '8px', xl: '10px', '2xl': '12px', '3xl': '14px', xl2: '10px' },
+      borderRadius: { sm: '4px', DEFAULT: '8px', md: '10px', lg: '12px', xl: '16px', '2xl': '16px', '3xl': '16px', xl2: '10px' },
       fontSize: { '2xs': ['11px', '1.5'], '2sm': ['12.5px', '1.55'] },
       boxShadow: { e1: 'var(--shadow-1)', e2: 'var(--shadow-2)' },
       keyframes: {

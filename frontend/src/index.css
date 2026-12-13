@@ -13,57 +13,58 @@
  */
 
 :root {
-  /* light */
+  /* light mirror of the same spec: emerald darkens to #006D3E for contrast on white */
   --bg: 247 247 246;
   --side: 252 252 251;
-  --s1: 255 255 255; /* card */
-  --s2: 246 246 244; /* raised / hover */
-  --s3: 255 255 255; /* overlay (modal, popover) */
+  --s1: 255 255 255;
+  --s2: 246 246 244;
+  --s3: 255 255 255;
   --field: 250 250 249;
   --line-soft: 235 235 232;
   --line: 222 222 218;
   --line-strong: 200 200 195;
-  --fg: 20 21 20;
+  --fg: 22 23 22;
   --fg2: 66 68 66;
   --fg3: 118 120 116;
   --fg4: 158 160 155;
-  --accent: 0 158 80;
+  --accent: 0 109 62;
   --accent-fg: 255 255 255;
-  --accent-soft: 0 158 80;
-  --accent2: 46 120 230;
-  --ok: 22 163 90;
-  --warn: 176 116 12;
-  --bad: 200 50 64;
-  --ring: 0 158 80;
+  --accent-soft: 0 109 62;
+  --accent2: 0 105 150;
+  --ok: 0 140 80;
+  --warn: 120 64 0;
+  --bad: 147 0 19;
+  --ring: 0 109 62;
   --shadow-1: 0 1px 2px rgb(16 24 20 / 0.06), 0 1px 3px rgb(16 24 20 / 0.04);
   --shadow-2: 0 12px 32px -8px rgb(16 24 20 / 0.18), 0 2px 8px rgb(16 24 20 / 0.06);
   color-scheme: light;
 }
 
 .dark {
-  --bg: 7 10 12;
-  --side: 10 14 16;
-  --s1: 15 20 23;
-  --s2: 21 27 31;
-  --s3: 25 32 37;
-  --field: 12 16 19;
-  --line-soft: 26 33 38;
-  --line: 36 45 51;
-  --line-strong: 55 67 76;
-  --fg: 234 239 237;
-  --fg2: 178 188 184;
-  --fg3: 137 149 145;
-  --fg4: 104 116 112;
-  --accent: 57 255 136;
-  --accent-fg: 4 20 10;
-  --accent-soft: 57 255 136;
-  --accent2: 96 165 250;
-  --ok: 52 199 120;
-  --warn: 240 178 76;
-  --bad: 240 97 109;
-  --ring: 57 255 136;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
-  --shadow-2: 0 16px 40px -12px rgb(0 0 0 / 0.65), 0 2px 8px rgb(0 0 0 / 0.35);
+  /* "Precision Obsidian" (design spec v2): obsidian surfaces stepped by tone, neon-emerald reserved for state */
+  --bg: 17 19 22; /* #111316 */
+  --side: 12 14 17; /* #0C0E11 */
+  --s1: 26 28 31; /* #1A1C1F card */
+  --s2: 30 32 35; /* #1E2023 raised */
+  --s3: 40 42 45; /* #282A2D overlay */
+  --field: 12 14 17;
+  --line-soft: 26 28 31;
+  --line: 47 48 52; /* #2F3034 */
+  --line-strong: 69 71 74; /* #45474A */
+  --fg: 226 226 230; /* #E2E2E6 */
+  --fg2: 186 203 188; /* #BACBBC */
+  --fg3: 144 144 148; /* #909094 */
+  --fg4: 118 120 124;
+  --accent: 69 249 156; /* #45F99C */
+  --accent-fg: 0 57 29; /* #00391D */
+  --accent-soft: 69 249 156;
+  --accent2: 123 208 255; /* info #7BD0FF */
+  --ok: 69 249 156;
+  --warn: 255 185 95; /* #FFB95F */
+  --bad: 255 179 173; /* #FFB3AD */
+  --ring: 69 249 156;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.45);
+  --shadow-2: 0 16px 40px -12px rgb(0 0 0 / 0.7), 0 2px 8px rgb(0 0 0 / 0.4);
   color-scheme: dark;
 }
 
