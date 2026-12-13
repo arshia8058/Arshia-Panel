@@ -35,8 +35,10 @@ module.exports = {
         ring: v('ring')
       },
       fontFamily: {
-        sans: ['Vazirmatn', 'system-ui', 'Segoe UI', 'Tahoma', 'sans-serif'],
-        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace']
+        // per-glyph fallback: Latin renders in Instrument Sans, every Persian glyph falls through to Vazirmatn
+        sans: ['Instrument Sans Variable', 'Instrument Sans', 'Vazirmatn', 'system-ui', 'Segoe UI', 'Tahoma', 'sans-serif'],
+        display: ['Alata', 'Instrument Sans Variable', 'Vazirmatn', 'system-ui', 'sans-serif'],
+        mono: ['Spline Sans Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Vazirmatn', 'monospace']
       },
       /* one tight radius scale for the whole product (no 20px pillows) */
       borderRadius: { sm: '4px', DEFAULT: '8px', md: '10px', lg: '12px', xl: '16px', '2xl': '16px', '3xl': '16px', xl2: '10px' },
