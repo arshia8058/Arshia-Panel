@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import QRCode from 'qrcode';
+import { qrSvgOrNull } from '../../utils/qr.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppContext } from '../../context.js';
@@ -178,7 +178,10 @@ export const qrCacheSize = (): number => qrCache.size;
 export async function qrSvg(text: string): Promise<string> {
   const hit = qrCache.get(text);
   if (hit) return hit;
-  const svg = await QRCode.toString(text, { type: 'svg', margin: 1 });
+  // A link longer than a QR can hold simply gets no QR code; it must never take the whole public page
+  // down with a 500. (`qrSvgOrNull` tries the lower error-correction level before giving up.)
+  const svg = await qrSvgOrNull(text);
+  if (!svg) return '';
   if (qrCache.size >= 4000) qrCache.delete(qrCache.keys().next().value!);
   qrCache.set(text, svg);
   return svg;

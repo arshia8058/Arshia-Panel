@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.16.1] - 2026-12-13
+Fix: «خطای داخلی سرور» when a config link is too long for a QR code.
+- Every config link and the subscription URL are rendered as a QR code. The `qrcode` library throws when the text
+  does not fit, and that exception escaped the route: `POST /api/admin/qr` answered **500** with the generic
+  «خطای داخلی سرور» (reproduced with a ~3 KB link), and the public subscription page could fail the same way.
+- A link is now encoded at error-correction level M and, if it still does not fit, at L. If neither fits, the admin
+  endpoint answers **413** with a message the admin can act on («از دکمهٔ کپی استفاده کنید»), and the public page
+  omits that one QR instead of failing. The QR dialog shows the message instead of an empty white box.
+- Regression test: `tests/integration/qr-capacity.test.ts` — a normal link returns 200 + SVG, an oversized link
+  returns 413, and the public helper returns an empty string instead of throwing.
+
 ## [1.16.0] - 2026-12-13
 Consistent tables, and real dialogs where the browser's own prompt used to be.
 - **No more `window.prompt`.** Seven actions (bulk and single renew, the Telegram proxy secret, the inbound

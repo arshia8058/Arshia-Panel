@@ -66,8 +66,13 @@ export function protocolTone(p: string): 'accent' | 'blue' | 'warn' | 'default' 
 export function QrButton({ text, title }: { text: string; title?: string }) {
   const [open, setOpen] = useState(false);
   const [svg, setSvg] = useState('');
+  const [err, setErr] = useState('');
   useEffect(() => {
-    if (open && !svg) post<{ svg: string }>('/api/admin/qr', { text }).then((r) => setSvg(r.svg)).catch(() => setSvg(''));
+    if (!open || svg) return;
+    setErr('');
+    post<{ svg: string }>('/api/admin/qr', { text })
+      .then((r) => setSvg(r.svg))
+      .catch((e) => setErr((e as Error).message));
   }, [open, svg, text]);
   return (
     <>
@@ -75,7 +80,12 @@ export function QrButton({ text, title }: { text: string; title?: string }) {
         QR
       </Button>
       <Modal open={open} onClose={() => setOpen(false)} title={title ?? 'QR'}>
-        <div className="mx-auto w-64 rounded-xl bg-white p-2 [&_svg]:h-auto [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: svg }} />
+        {err ? (
+          // a link longer than a QR can hold is the answer, not a failure to hide behind an empty box
+          <div className="py-6 text-center text-[12.5px] leading-6 text-warn">{err}</div>
+        ) : (
+          <div className="mx-auto w-64 rounded-xl bg-white p-2 [&_svg]:h-auto [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: svg }} />
+        )}
         <div className="ltr mt-3 break-all text-center text-[11px] text-muted">{text.slice(0, 160)}{text.length > 160 ? '…' : ''}</div>
       </Modal>
     </>

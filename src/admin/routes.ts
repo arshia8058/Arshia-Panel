@@ -8,7 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import QRCode from 'qrcode';
+import { qrSvgOrNull } from '../utils/qr.js';
 import type { AppContext } from '../context.js';
 import { HttpError, idParam, parseBody, patchOf, perm, requireSession } from './common.js';
 import { ALL_PROTOCOLS, GiB, RESET_PERIODS, TZ_OFFSET_MS, type UserInput } from '../modules/users/service.js';
@@ -557,7 +557,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     s.post('/api/admin/qr', { preHandler: perm('users.read') }, async (req) => {
       const { text } = parseBody(z.object({ text: z.string().min(1).max(4000) }), req.body);
-      return { svg: await QRCode.toString(text, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }) };
+      const svg = await qrSvgOrNull(text);
+      // The library throws when the text cannot fit in a QR code. That is the length of the link the admin
+      // asked to encode, not a server fault, so answer 413 with something they can act on.
+      if (!svg) throw new HttpError(413, 'این لینک برای QR کد خیلی بلند است — از دکمهٔ کپی استفاده کنید / this link is too long for a QR code — use Copy instead');
+      return { svg };
     });
 
     // ------------------------------------------------------------ subscriptions
