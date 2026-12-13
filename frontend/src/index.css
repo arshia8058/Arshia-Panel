@@ -74,6 +74,13 @@ body,
   min-height: 100%;
 }
 
+h1,
+h2,
+.font-display {
+  font-family: 'Alata', 'Instrument Sans Variable', 'Vazirmatn', system-ui, sans-serif;
+  letter-spacing: -0.01em;
+}
+
 body {
   -webkit-tap-highlight-color: transparent;
   overflow-wrap: normal;
