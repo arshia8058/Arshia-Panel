@@ -123,14 +123,51 @@ artefact of the half-finished shared setup, not a credit-calculation bug. No pro
 
 ---
 
-## Phase 4 — Fonts (M3 typography) — in progress
+## Phase 4 — Fonts (M3 typography) — DONE
 
-Restoring only the font parts of `a0b4315` ("design(M3): self-hosted Instrument Sans, Alata and Spline
-Sans Mono; per-glyph Vazirmatn fallback"), which `590e689` reverted. That commit contains **only**
-font work (index.css, main.tsx, tailwind.config.cjs, package.json, package-lock.json), so a clean
-re-apply restores nothing unrelated. Targets: Vazirmatn (Persian), Instrument Sans (Latin UI),
-Alata (headings), Spline Sans Mono (values) — all `@fontsource`, self-hosted, licence-checked.
+Restored only the font half of `a0b4315` (the whole commit was font work), which `590e689` reverted:
+three source edits + three `@fontsource` devDependencies. Commit `812c472`.
 
-## Phase 5–10 — M4…M8 + release
+* Vazirmatn (Persian, every Arabic-script glyph) · Instrument Sans (Latin UI/body) ·
+  Alata (Latin headings) · Spline Sans Mono (identifiers/values).
+* Licences: **SIL Open Font License 1.1** for all four, read from each package's `LICENSE`.
+* Self-hosted only, no CDN — verified against the real build and the served page:
+  * `dist/web/assets/*.woff2` → 14 files, every CSS `url()` same-origin, no `fonts.googleapis`/CDN host;
+  * in the browser the page requested only `/assets/{instrument-sans|alata|vazirmatn|spline-sans-mono}-*.woff2`;
+  * `document.fonts.check(...)` true for all four families.
+* RTL and LTR both verified in a real browser: `dir=rtl, lang=fa` → body `Instrument Sans Variable`,
+  headings `Alata`; `dir=ltr, lang=en` → same, mono `Spline Sans Mono`. Persian heading «داشبورد»
+  renders with correct letterforms (screenshot reviewed).
+* After the restore: `typecheck` exit 0, `build:web` exit 0, full suite still 443 passed / 31 skipped.
 
-Not started yet. Resume point: Phase 4.
+## Phase 5–9 — M4…M8: audit of what is already there — IN PROGRESS
+
+The shell and design system are **not** greenfield: v1.15.0 (`e9be92a`) already ships design-system v2.
+An audit against the current build (harness on `127.0.0.1:8799`, real backend, real data) shows:
+
+**Already implemented (verified, not assumed)**
+* Desktop rail with a collapsed state, mobile drawer, real hamburger (`aria-label="menu"`), mobile
+  bottom nav with «بیشتر», permission-aware nav (`NAV` filtered by `p.permissions` / operator role),
+  RTL/LTR, theme switch, language switch, logout, online/offline banner.
+* Dashboard KPIs + charts read real data from `/api/admin/dashboard` (`traffic30d`, `liveRate`,
+  `activeTunnels`, `online.count`, `services`, `protocolDistribution`, `health`) — 4 status cards.
+* Responsive audit at 360 / 390 / 430 / 768 / 1024 / 1440 in **RTL**, and 360 / 1440 in **LTR**,
+  on dashboard, users, protocols and settings:
+  * **no document-level horizontal overflow anywhere** (`scrollWidth - clientWidth === 0`);
+  * **zero genuine sub-28px touch targets** once the design-system switch (`h-5 w-9`, whose hit area is
+    enlarged by a pseudo-element and was proven with `elementFromPoint` in an earlier session) is excluded;
+  * the only remaining `scrollWidth` deltas are 2–5 px on decorative absolutely-positioned dots
+    (avatar status ring, switch knob) — sub-6 px, no page scroll, not user-visible.
+
+**Open items for the remaining phases (not started)**
+* M4: `design-preview/` uses a topbar (`.topbar`, `--top:56px`) spanning the content column; the panel
+  as built has a top bar **only on mobile**. Decide with the user whether a desktop topbar is wanted
+  before adding it — it is not in the current shipped shell.
+* M4: the earlier brief asked for **five** dashboard KPIs; the shipped dashboard has four.
+* M5–M6, M8–M10: the per-page sweep (33 files under `frontend/src/pages`), the Users-page
+  table/card/table-pagination rebuild, the full-width/locale regression pass on **all** 25 pages, and
+  the release gate have **not** been done.
+
+**Resume point for the next run:** start at Phase 5 (M4) — decide the topbar question, then work
+`Users.tsx` (M5) → remaining pages (M6) → full 6-width RTL/LTR pass on every page (M8) → regression
+(Phase 9) → release gate (Phase 10). Nothing may be published while any required gate is unrun or red.
