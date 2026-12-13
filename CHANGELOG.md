@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.13.0] - 2026-12-13
+A new visual language for the panel — same palette, same features, a professional product surface.
+- **Design system instead of a reskin.** One token layer now drives every surface: a flat hairline panel replaces the
+  floating glass card (`backdrop-blur`, the gradient overlay and the 10–30 px drop shadow are gone), radii are one tight
+  scale (3/4/5/7/9/11 px), the type scale is smaller and denser, and mono micro-keys (`OVERVIEW · ARSHIA-PANEL`,
+  `TRAFFIC · 30D`, `SESSIONS`) carry the structural labels. The green accent, the near-black surfaces and every semantic
+  colour are byte-for-byte the old values — measured in the running build (`bg rgb(6,9,11)`, `panel rgb(17,23,26)`,
+  `fg rgb(236,240,238)`, light theme `rgb(246,246,245)`/white).
+- **The dashboard is a ledger, not a card grid.** Three bands of hairline-separated cells: traffic (figure + 30-day
+  totals + live rate + the 6-hour CPU/connection chart) beside the user breakdown with a composition bar; configs, the
+  service vitals and the protocol mix; protocol status, recent activity and notifications. A fourth strip carries the
+  live-session counters (`activeSessions`, `uniqueIps`, `rejected24h`, `shared`) that the API added in 1.12.x.
+- **Sidebar and chrome.** 232 px rail (58 px collapsed) with numbered groups (01–04), a 2 px accent marker on the active
+  item and no gradient; the mobile drawer keeps the same structure, and the bottom bar is a flat full-width strip with a
+  hairline top instead of a floating rounded card. Permission filtering, the operator menu and the unread badge are
+  unchanged.
+- **Every primitive**, so all 20 pages inherit the language at once: `Button` (solid accent, no gradient/shadow), `Badge`
+  (3 px chip with a status dot), `Tabs` (underline instead of a segmented pill), `Modal`/`Toast` (flat panels, no blur),
+  `Card`/`StatCard`, `PageHeader`, `EmptyState`, `Pagination`, `Toggle`, inputs.
+- **Legibility and touch.** Small labels moved from 10 px to 10.5–11 px, table headers are tracked caps, and the
+  measured set of interactive targets under 28 px on a 390 px viewport is now empty (was three per page).
+- **Light theme preserved** (same tokens) and verified in the running build, not just in CSS.
+- No API, schema, config-key, permission or file-format change. Existing deployments upgrade by extracting the zip as
+  before; `data/` is never touched.
+- Tests: 425 passing, 31 skipped. NOT verified here: pixel review of the pages whose API responses could not be
+  fabricated offline (connections, protocols, MTProto, benchmark, bot, update, monitoring, health, my-history, sudoku) —
+  they share the same components and tokens, but were not rendered end-to-end in this environment.
+
 ## [1.12.24] - 2026-12-12
 Release build for the smart subscription page (no functional change since 1.12.23).
 

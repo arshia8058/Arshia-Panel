@@ -37,7 +37,7 @@ export function LoginPage({ setup, instanceName, onDone }: { setup: boolean; ins
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
       <div className="w-full max-w-sm animate-pop">
         <div className="mb-6 flex flex-col items-center text-center">
-          <img src="favicon.svg" alt="" className="mb-3 h-16 w-16 rounded-2xl shadow-xl shadow-accent/20" />
+          <img src="favicon.svg" alt="" className="mb-3 h-14 w-14 rounded-lg" />
           <div className="ltr text-lg font-bold">{instanceName}</div>
           <div className="ltr text-xs text-muted">One Panel. Multiple Protocols. Real Connectivity.</div>
         </div>

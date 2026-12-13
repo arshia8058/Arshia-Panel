@@ -5,7 +5,7 @@ import { ago, bytes, duration, fa, dateTime } from '../lib/format';
 
 /** Percent bar used by the RAM/CPU/disk cards. */
 function Bar({ pct, tone }: { pct: number; tone?: 'accent' | 'warn' | 'bad' }) {
-  const color = tone === 'bad' || pct >= 90 ? 'bg-bad' : tone === 'warn' || pct >= 75 ? 'bg-warn' : 'bg-gradient-to-l from-accent to-emerald-400';
+  const color = tone === 'bad' || pct >= 90 ? 'bg-bad' : tone === 'warn' || pct >= 75 ? 'bg-warn' : 'bg-accent';
   return (
     <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-line/60">
       <div className={`h-full ${color}`} style={{ width: `${Math.min(100, Math.max(0, pct)).toFixed(1)}%` }} />
@@ -108,7 +108,7 @@ export function ResourcesPanel() {
       <Card title={L('اطلاعات محیط اجرا', 'Runtime & container')} action={<span className="text-[11px] text-muted">{L('به‌روزرسانی', 'updated')} {ago(r.at)}</span>}>
         <div className="grid gap-x-6 md:grid-cols-2 xl:grid-cols-3">
           <div>
-            <KV k={L('نوع محیط', 'runtime')} v={ct.runtime ? <Badge tone="accent">{ct.runtime}</Badge> : L('قابل تشخیص نیست', 'not detectable')} hint={ct.runtimeDetail[0]} />
+            <KV k={L('نوع محیط', 'runtime')} v={ct.runtime ? <Badge tone="accent">{ct.runtime}</Badge> : L('قابل تشخیص نیست', 'not detectable')} hint={ct.runtimeDetail?.[0]} />
             <KV k={L('سیستم‌عامل', 'OS')} v={<span className="ltr text-xs">{ct.os}</span>} />
             <KV k={L('کرنل', 'kernel')} v={<code className="text-xs">{ct.kernel}</code>} />
             <KV k={L('معماری', 'architecture')} v={<span className="ltr">{ct.arch}</span>} />
@@ -144,7 +144,7 @@ export function ResourcesPanel() {
             </tbody>
           </table>
         </div>
-        {ct.runtimeDetail.length > 1 && <ul className="mt-2 list-disc ps-5 text-[11px] text-muted">{ct.runtimeDetail.slice(1).map((x: string) => <li key={x}>{x}</li>)}</ul>}
+        {(ct.runtimeDetail?.length ?? 0) > 1 && <ul className="mt-2 list-disc ps-5 text-[11px] text-muted">{ct.runtimeDetail.slice(1).map((x: string) => <li key={x}>{x}</li>)}</ul>}
       </Card>
     </div>
   );

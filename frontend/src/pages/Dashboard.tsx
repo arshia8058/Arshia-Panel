@@ -1,98 +1,338 @@
-import { lazy, Suspense } from 'react';
 import { useApi } from '../lib/hooks';
-import { Card, ErrorBanner, Flag, Loading, PageHeader, StatCard, Badge } from '../components/ui';
+import { Badge, ErrorBanner, Loading, PageHeader, cx } from '../components/ui';
+import { AreaChart, BarList } from '../components/charts';
 import { L } from '../lib/i18n';
-import { bytes, ago, duration, fa } from '../lib/format';
+import { bytes, ago, duration, fa, timeOnly } from '../lib/format';
 import { StatusLabel } from '../lib/common';
 import { PortsPanel, ResourcesPanel } from './Resources';
-
-// recharts (~370 KB) is loaded only after the numbers are on screen
-const DashboardCharts = lazy(() => import('./DashboardCharts'));
 
 export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
   const { data: d, error, reload } = useApi<any>('/api/admin/dashboard', { interval: 15_000 });
   if (error && !d) return <ErrorBanner error={error} onRetry={reload} />;
   if (!d) return <Loading />;
   const u = d.users;
+  const traffic = bytes(d.traffic30d.up + d.traffic30d.down);
+  const health = (d.health ?? []).map((h: any) => ({ t: h.ts, cpu: h.cpu_pct, conns: h.conns }));
+  const mix = (d.protocolDistribution ?? []).map((p: any) => ({ label: p.protocol, value: p.users }));
+  const total = Math.max(1, u.total);
+  const seg = (n: number) => `${(n / total) * 100}%`;
+
   return (
-    <div className="space-y-5">
-      <PageHeader eyebrow="Arshia-Panel" title={L('داشبورد', 'Dashboard')} desc={L('همهٔ اعداد از داده‌های واقعی همین سرور خوانده می‌شوند.', 'Every number below is measured on this server.')} />
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
-        <StatCard label={L('کل کاربران', 'Total users')} value={fa(u.total)} icon="users" />
-        <StatCard label={L('فعال', 'Active')} value={fa(u.active + u.on_hold)} tone="ok" hint={u.on_hold ? `${fa(u.on_hold)} ${L('در انتظار اتصال', 'on hold')}` : undefined} />
-        <StatCard label={L('آنلاین', 'Online now')} value={fa(d.online.count)} tone="accent" hint={d.online.measuredAt ? ago(d.online.measuredAt) : L('هنوز اندازه‌گیری نشده', 'not measured yet')} />
-        <StatCard label={L('اتصال‌های فعال', 'Active sessions')} value={fa(d.connections?.activeSessions ?? 0)} icon="activity" hint={L('نشست واقعی، نه تعداد IP', 'real sessions, not IPs')} />
-        <StatCard label={L('IP عمومی منحصربه‌فرد', 'Unique public IPs')} value={fa(d.connections?.uniqueIps ?? 0)} />
-        <StatCard label={L('ردشده بابت محدودیت (۲۴ ساعت)', 'Rejected by limit (24 h)')} value={fa(d.connections?.rejected24h ?? 0)} tone={d.connections?.rejected24h ? 'warn' : 'default'} />
-        <StatCard label={L('اتصال نامشخص (IP مشترک)', 'Unattributed (shared IP)')} value={fa(d.connections?.shared ?? 0)} hint={L('هرگز حدسی قطع نمی‌شود', 'never killed on a guess')} />
-        <StatCard label={L('معلق', 'Suspended')} value={fa(u.suspended)} />
-        <StatCard label={L('منقضی', 'Expired')} value={fa(u.expired)} tone={u.expired ? 'bad' : 'default'} />
-        <StatCard label={L('اتمام حجم', 'Limited')} value={fa(u.limited)} tone={u.limited ? 'warn' : 'default'} />
-        <StatCard label={L('کانفیگ‌های فعال', 'Active configs')} value={fa(d.configs)} icon="config" />
-        <StatCard label={L('ترافیک ۳۰ روز', 'Traffic (30 d)')} value={bytes(d.traffic30d.up + d.traffic30d.down)} hint={`↑ ${bytes(d.traffic30d.up)} ↓ ${bytes(d.traffic30d.down)}`} />
-        <StatCard label={L('سرعت لحظه‌ای', 'Live rate')} value={`${bytes(d.liveRate.down)}/s`} hint={`↑ ${bytes(d.liveRate.up)}/s · ${fa(d.activeTunnels)} ${L('اتصال', 'conns')}`} />
-        <StatCard label={L('آپتایم پنل', 'Panel uptime')} value={duration(d.system.uptimeSec)} />
-        <StatCard label={L('حافظهٔ پنل', 'Panel memory')} value={bytes(d.system.rss)} hint={`${d.system.memScope === 'container' ? L('آزاد کانتینر', 'container free') : L('آزاد سیستم', 'host free')}: ${bytes(d.system.memFree)} / ${bytes(d.system.memTotal)}`} />
-        <StatCard label={L('کل مصرف', 'Lifetime traffic')} value={bytes(d.lifetimeTraffic)} />
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="Overview · Arshia-Panel"
+        title={L('داشبورد', 'Dashboard')}
+        desc={L('همهٔ اعداد از داده‌های واقعی همین سرور خوانده می‌شوند.', 'Every number below is measured on this server.')}
+      />
+
+      <div className="board">
+        {/* ---------- band 1: traffic + users ---------- */}
+        <div className="band lg:grid-cols-[1.62fr_1fr]">
+          <section className="cell">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="mk">Traffic · 30d</span>
+                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('مصرف ترافیک', 'Traffic')}</h2>
+              </div>
+              <div className="text-end">
+                <span className="mk">Live rate</span>
+                <div className="mt-0.5 font-mono text-[10.5px] text-fg/80" dir="ltr">
+                  {bytes(d.liveRate.down)}/s ↓ · {bytes(d.liveRate.up)}/s ↑
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-end gap-x-4 gap-y-1">
+              <div className="figure">{traffic}</div>
+              <div className="flex items-center gap-2.5 pb-1 font-mono text-[10px] text-muted">
+                <span>↓ {bytes(d.traffic30d.down)}</span>
+                <span>↑ {bytes(d.traffic30d.up)}</span>
+                <span className="text-muted/40">·</span>
+                <span>
+                  {fa(d.activeTunnels)} {L('اتصال', 'conns')}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <AreaChart
+                data={health}
+                series={[
+                  { key: 'cpu', label: 'CPU %', color: 'rgb(var(--accent))' },
+                  { key: 'conns', label: L('اتصال', 'conns'), color: 'rgb(var(--accent2))' }
+                ]}
+                height={172}
+                xLabel={timeOnly}
+              />
+            </div>
+          </section>
+
+          <section className="cell">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="mk">Users</span>
+                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('کاربران', 'Users')}</h2>
+              </div>
+              <button className="inline-flex min-h-[30px] items-center text-[11px] text-accent hover:underline" onClick={() => navigate('users')}>
+                {L('مدیریت', 'Manage')}
+              </button>
+            </div>
+
+            <div className="mt-2.5 flex items-end justify-between gap-3">
+              <div className="figure">{fa(u.total)}</div>
+              <div className="pb-1 text-end">
+                <span className="mk">Online</span>
+                <div className="font-mono text-[11px] text-fg/80">{fa(d.online.count)}</div>
+              </div>
+            </div>
+
+            <div className="stackbar mt-3" aria-hidden>
+              <i style={{ width: seg(u.active), background: 'rgb(var(--accent))' }} />
+              <i style={{ width: seg(u.on_hold), background: 'rgb(var(--accent2))' }} />
+              <i style={{ width: seg(u.suspended), background: 'rgb(var(--muted) / .45)' }} />
+              <i style={{ width: seg(u.expired), background: 'rgb(var(--bad) / .7)' }} />
+              <i style={{ width: seg(u.limited), background: 'rgb(var(--warn) / .7)' }} />
+            </div>
+
+            <div className="ledger mt-1">
+              <div>
+                <span className="k">
+                  <i className="h-1 w-1 rounded-full bg-accent" aria-hidden />
+                  {L('فعال', 'Active')}
+                </span>
+                <span className="v">{fa(u.active)}</span>
+              </div>
+              <div>
+                <span className="k">
+                  <i className="h-1 w-1 rounded-full bg-accent2" aria-hidden />
+                  {L('در انتظار اتصال', 'On hold')}
+                </span>
+                <span className="v">{fa(u.on_hold)}</span>
+              </div>
+              <div>
+                <span className="k">
+                  <i className="h-1 w-1 rounded-full bg-muted/50" aria-hidden />
+                  {L('معلق', 'Suspended')}
+                </span>
+                <span className="v">{fa(u.suspended)}</span>
+              </div>
+              <div>
+                <span className="k">
+                  <i className="h-1 w-1 rounded-full bg-bad" aria-hidden />
+                  {L('منقضی', 'Expired')}
+                </span>
+                <span className="v text-bad">{fa(u.expired)}</span>
+              </div>
+              <div>
+                <span className="k">
+                  <i className="h-1 w-1 rounded-full bg-warn" aria-hidden />
+                  {L('اتمام حجم', 'Limited')}
+                </span>
+                <span className="v text-warn">{fa(u.limited)}</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* ---------- band 1b: live sessions ---------- */}
+        <div className="band">
+          <section className="cell">
+            <div className="grid grid-cols-2 gap-y-3 sm:grid-cols-4">
+              <div className="min-w-0 [&:not(:first-child)]:border-s [&:not(:first-child)]:border-line/70 [&:not(:first-child)]:ps-4">
+                <span className="mk">Sessions</span>
+                <div className="figure-sm mt-1.5">{fa(d.connections?.activeSessions ?? 0)}</div>
+                <div className="mt-0.5 text-[10.5px] text-muted/80">{L('نشست واقعی، نه تعداد IP', 'real sessions, not IPs')}</div>
+              </div>
+              <div className="min-w-0 [&:not(:first-child)]:border-s [&:not(:first-child)]:border-line/70 [&:not(:first-child)]:ps-4">
+                <span className="mk">Unique IPs</span>
+                <div className="figure-sm mt-1.5">{fa(d.connections?.uniqueIps ?? 0)}</div>
+                <div className="mt-0.5 text-[10.5px] text-muted/80">{L('آی‌پی عمومی منحصربه‌فرد', 'unique public IPs')}</div>
+              </div>
+              <div className="min-w-0 [&:not(:first-child)]:border-s [&:not(:first-child)]:border-line/70 [&:not(:first-child)]:ps-4">
+                <span className="mk">Rejected 24h</span>
+                <div className={cx('figure-sm mt-1.5', (d.connections?.rejected24h ?? 0) > 0 && 'text-warn')}>{fa(d.connections?.rejected24h ?? 0)}</div>
+                <div className="mt-0.5 text-[10.5px] text-muted/80">{L('ردشده بابت محدودیت', 'rejected by limit')}</div>
+              </div>
+              <div className="min-w-0 [&:not(:first-child)]:border-s [&:not(:first-child)]:border-line/70 [&:not(:first-child)]:ps-4">
+                <span className="mk">Unattributed</span>
+                <div className="figure-sm mt-1.5">{fa(d.connections?.shared ?? 0)}</div>
+                <div className="mt-0.5 text-[10.5px] text-muted/80">{L('IP مشترک — هرگز حدسی قطع نمی‌شود', 'shared IP — never killed on a guess')}</div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* ---------- band 2: configs · services · protocol mix ---------- */}
+        <div className="band md:grid-cols-2 xl:grid-cols-[1fr_1.15fr_1fr]">
+          <section className="cell">
+            <span className="mk">Configs</span>
+            <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('کانفیگ‌ها و عمر پنل', 'Configs & panel')}</h2>
+            <div className="figure mt-2.5">{fa(d.configs)}</div>
+            <div className="ledger mt-2">
+              <div>
+                <span className="k">{L('کل مصرف', 'Lifetime traffic')}</span>
+                <span className="v">{bytes(d.lifetimeTraffic)}</span>
+              </div>
+              <div>
+                <span className="k">{L('آپتایم پنل', 'Panel uptime')}</span>
+                <span className="v">{duration(d.system.uptimeSec)}</span>
+              </div>
+              <div>
+                <span className="k">{L('حافظهٔ پنل', 'Panel memory')}</span>
+                <span className="v">{bytes(d.system.rss)}</span>
+              </div>
+              <div>
+                <span className="k">{L('بار سیستم', 'Load')}</span>
+                <span className="v font-mono text-[11px]">{(d.system.load ?? []).map((x: number) => x.toFixed(2)).join(' / ')}</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="cell">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="mk">Vitals</span>
+                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('سرویس‌ها', 'Services')}</h2>
+              </div>
+              <span className="font-mono text-[10px] text-muted/70">3/4</span>
+            </div>
+            <div className="ledger mt-2">
+              <div>
+                <span className="k">Xray-core</span>
+                <span className="v">
+                  <Badge tone={d.services.xray.state === 'running' ? 'ok' : 'bad'}>
+                    {d.services.xray.state}
+                    {d.services.xray.version ? ` v${d.services.xray.version}` : ''}
+                  </Badge>
+                </span>
+              </div>
+              <div>
+                <span className="k">MTProto</span>
+                <span className="v">
+                  <Badge tone={d.services.mtproto.running ? 'ok' : 'default'}>{d.services.mtproto.detail}</Badge>
+                </span>
+              </div>
+              <div>
+                <span className="k">{L('ربات تلگرام', 'Telegram bot')}</span>
+                <span className="v">
+                  <Badge tone={d.services.bot.enabled ? (d.services.bot.lastError ? 'warn' : 'ok') : 'default'}>
+                    {d.services.bot.enabled ? L('فعال', 'on') : L('خاموش', 'off')}
+                  </Badge>
+                </span>
+              </div>
+              <div>
+                <span className="k">{L('آدرس عمومی', 'Public address')}</span>
+                <span className="v max-w-[62%] truncate">
+                  {d.services.publicAddress.url && d.services.publicAddress.source !== 'fallback' ? (
+                    <code className="ltr font-mono text-[10.5px]">{d.services.publicAddress.url}</code>
+                  ) : (
+                    <Badge tone="warn">{L('تشخیص داده نشد', 'not detected')}</Badge>
+                  )}
+                </span>
+              </div>
+            </div>
+            {d.services.xray.error && <div className="mt-2 text-[10.5px] text-bad">{d.services.xray.error}</div>}
+          </section>
+
+          <section className="cell md:col-span-2 xl:col-span-1">
+            <span className="mk">Protocol mix · users</span>
+            <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('توزیع پروتکل', 'Distribution')}</h2>
+            <div className="mt-3">
+              <BarList items={mix} format={(n) => fa(n)} />
+            </div>
+          </section>
+        </div>
+
+        {/* ---------- band 3: protocols · activity · notifications ---------- */}
+        <div className="band lg:grid-cols-2 xl:grid-cols-[1.25fr_1fr_1fr]">
+          <section className="cell">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="mk">Protocols</span>
+                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('وضعیت پروتکل‌ها', 'Protocol status')}</h2>
+              </div>
+              <button className="inline-flex min-h-[30px] items-center text-[11px] text-accent hover:underline" onClick={() => navigate('protocols')}>
+                {L('جزئیات', 'Details')}
+              </button>
+            </div>
+            <div className="mt-1">
+              {(d.protocols ?? []).map((p: any) => (
+                <div key={p.name} className="flex items-center justify-between gap-3 border-b border-line/45 py-2 last:border-0">
+                  <div className="min-w-0">
+                    <div className="ltr truncate font-mono text-[10.5px] uppercase tracking-[0.08em] text-fg/85">{p.name}</div>
+                    <div className="ltr truncate text-start text-[10.5px] text-muted/80">{p.detail}</div>
+                  </div>
+                  <StatusLabel label={p.label} />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="cell">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="mk">Activity</span>
+                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">{L('آخرین رویدادها', 'Recent activity')}</h2>
+              </div>
+              <button className="inline-flex min-h-[30px] items-center text-[11px] text-accent hover:underline" onClick={() => navigate('logs')}>
+                {L('همه', 'All')}
+              </button>
+            </div>
+            <div className="mt-1">
+              {!(d.recentActivity ?? []).length ? (
+                <div className="py-4 text-[11.5px] text-muted">{L('رویدادی ثبت نشده', 'No activity yet')}</div>
+              ) : (
+                d.recentActivity.map((a: any) => (
+                  <div key={a.id} className="flex items-start justify-between gap-2 border-b border-line/45 py-2 text-[11px] last:border-0">
+                    <span className="ltr min-w-0 truncate text-fg/80">
+                      {a.actor} · {a.action}
+                      {a.target ? ` · ${a.target}` : ''}
+                    </span>
+                    <span className="shrink-0 font-mono text-[9.5px] text-muted/70">{ago(a.ts)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="cell lg:col-span-2 xl:col-span-1">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="mk">Alerts</span>
+                <h2 className="mt-0.5 text-[12.5px] font-medium text-fg/90">
+                  {L('اعلان‌ها', 'Notifications')}
+                  {!!d.notifications.unread && <span className="ms-1.5 font-mono text-[10px] text-accent">{fa(d.notifications.unread)}</span>}
+                </h2>
+              </div>
+            </div>
+            <div className="mt-1">
+              {!(d.notifications.items ?? []).length ? (
+                <div className="py-4 text-[11.5px] text-muted">{L('اعلانی نیست', 'No notifications')}</div>
+              ) : (
+                d.notifications.items.map((n: any) => (
+                  <div key={n.id} className="flex items-start justify-between gap-2 border-b border-line/45 py-2 text-[11px] last:border-0">
+                    <span className={n.level === 'error' ? 'min-w-0 text-bad' : n.level === 'warn' ? 'min-w-0 text-warn' : 'min-w-0 text-fg/80'}>{n.title}</span>
+                    <span className="shrink-0 font-mono text-[9.5px] text-muted/70">{ago(n.ts)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
       </div>
+
       {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} location={d.location} />}
       <ResourcesPanel />
       <PortsPanel />
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card title={L('وضعیت پروتکل‌ها', 'Protocol status')} className="lg:col-span-2" action={<button className="text-xs text-accent" onClick={() => navigate('protocols')}>{L('جزئیات', 'Details')}</button>}>
-          <div className="divide-y divide-line">
-            {d.protocols.map((p: any) => (
-              <div key={p.name} className="flex items-center justify-between gap-3 py-2.5">
-                <div>
-                  <div className="ltr font-medium uppercase">{p.name}</div>
-                  <div className="ltr text-start text-xs text-muted">{p.detail}</div>
-                </div>
-                <StatusLabel label={p.label} />
-              </div>
-            ))}
-          </div>
-        </Card>
-        <Card title={L('سرویس‌ها', 'Services')}>
-          <div className="space-y-3 text-sm">
-            <Row k="Xray-core" v={<Badge tone={d.services.xray.state === 'running' ? 'ok' : 'bad'}>{d.services.xray.state}{d.services.xray.version ? ` v${d.services.xray.version}` : ''}</Badge>} />
-            {d.services.xray.error && <div className="text-xs text-bad">{d.services.xray.error}</div>}
-            <Row k="MTProto" v={<Badge tone={d.services.mtproto.running ? 'ok' : 'default'}>{d.services.mtproto.detail}</Badge>} />
-            <Row k={L('آدرس عمومی (IP:پورت مستقیم)', 'Public address (direct IP:port)')} v={d.services.publicAddress.url && d.services.publicAddress.source !== 'fallback' ? <code className="ltr text-xs">{d.services.publicAddress.url}</code> : <Badge tone="warn">{L('تشخیص داده نشد', 'not detected')}</Badge>} />
-            <Row k={L('ربات تلگرام', 'Telegram bot')} v={<Badge tone={d.services.bot.enabled ? (d.services.bot.lastError ? 'warn' : 'ok') : 'default'}>{d.services.bot.enabled ? L('فعال', 'on') : L('خاموش', 'off')}</Badge>} />
-            <Row k={L('بار سیستم', 'Load')} v={<span className="ltr">{d.system.load.map((x: number) => x.toFixed(2)).join(' / ')}</span>} />
-          </div>
-        </Card>
-      </div>
-      <Suspense fallback={<div className="card h-56 animate-pulse" />}>
-        <DashboardCharts d={d} />
-      </Suspense>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title={L('فعالیت‌های اخیر', 'Recent activity')} action={<button className="text-xs text-accent" onClick={() => navigate('logs')}>{L('همه', 'All')}</button>}>
-          {!d.recentActivity.length ? <div className="text-sm text-muted">—</div> : d.recentActivity.map((a: any) => (
-            <div key={a.id} className="flex justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
-              <span className="ltr truncate">{a.actor} · {a.action}{a.target ? ` · ${a.target}` : ''}</span>
-              <span className="shrink-0 text-muted">{ago(a.ts)}</span>
-            </div>
-          ))}
-        </Card>
-        <Card title={`${L('اعلان‌ها', 'Notifications')}${d.notifications.unread ? ` (${fa(d.notifications.unread)})` : ''}`}>
-          {!d.notifications.items.length ? <div className="text-sm text-muted">{L('اعلانی نیست', 'No notifications')}</div> : d.notifications.items.map((n: any) => (
-            <div key={n.id} className="flex justify-between gap-2 border-b border-line py-2 text-xs last:border-0">
-              <span className={n.level === 'error' ? 'text-bad' : n.level === 'warn' ? 'text-warn' : ''}>{n.title}</span>
-              <span className="shrink-0 text-muted">{ago(n.ts)}</span>
-            </div>
-          ))}
-        </Card>
-      </div>
     </div>
   );
 }
 
 export function Row({ k, v }: { k: string; v: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex items-center justify-between gap-3 border-b border-line/45 py-2 text-[12px] last:border-0">
       <span className="text-muted">{k}</span>
-      <span>{v}</span>
+      <span className="text-end">{v}</span>
     </div>
   );
 }
@@ -111,34 +351,61 @@ export function SpecsCard({ s, rss, location }: { s: any; rss: number; location?
     [L('آپتایم', 'Uptime'), duration(s.hostUptimeSec), `${L('پنل', 'panel')} ${duration(s.panelUptimeSec)}`],
     [L('سیستم‌عامل', 'OS'), <span className="ltr">{s.os}</span>, `${s.arch} · kernel ${s.kernel}${s.virt ? ` · ${s.virt}` : ''}`],
     ['Node.js', <span className="ltr">{s.node}</span>, s.xray ? `Xray ${s.xray}` : undefined],
-    ...(location !== undefined ? [[L('موقعیت سرور', 'Server location'), <Flag c={location} withName />, location?.ip ? `GeoIP · ${location.ip}` : undefined] as [string, React.ReactNode, string?]] : [])
+    ...(location !== undefined ? [[L('موقعیت سرور', 'Server location'), <FlagRow c={location} />, location?.ip ? `GeoIP · ${location.ip}` : undefined] as [string, React.ReactNode, string?]] : [])
   ];
   return (
-    <Card title={L('مشخصات سرور', 'Server specs')}>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <section className="card">
+      <div className="flex items-center justify-between border-b border-line/60 px-4 py-2.5">
+        <h2 className="flex items-center gap-2 text-[12.5px] font-medium text-fg/90">
+          <span className="h-2.5 w-[2px] bg-accent" aria-hidden />
+          {L('مشخصات سرور', 'Server specs')}
+        </h2>
+        <span className="mk hidden sm:block">Host</span>
+      </div>
+      <div className="grid gap-x-6 gap-y-3 p-4 sm:grid-cols-2 xl:grid-cols-4">
         {items.map(([k, v, h]) => (
-          <div key={k} className="min-w-0 rounded-xl border border-line/60 bg-panel2/40 p-3">
-            <div className="text-[11px] text-muted">{k}</div>
-            <div className="mt-1 truncate text-sm font-semibold" title={typeof v === 'string' ? v : undefined}>{v}</div>
-            {h && <div className="mt-0.5 truncate text-[11px] text-muted">{h}</div>}
+          <div key={k} className="min-w-0">
+            <div className="text-[10.5px] text-muted">{k}</div>
+            <div className="mt-0.5 truncate text-[12px] font-medium" title={typeof v === 'string' ? v : undefined}>{v}</div>
+            {h && <div className="mt-0.5 truncate text-[10px] text-muted/80">{h}</div>}
           </div>
         ))}
-        <div className="min-w-0 rounded-xl border border-line/60 bg-panel2/40 p-3">
-          <div className="text-[11px] text-muted">{L('مصرف منابع', 'Usage')}</div>
+        <div className="min-w-0">
+          <div className="text-[10.5px] text-muted">{L('مصرف منابع', 'Usage')}</div>
           <Meter label="RAM" pct={memPct} />
           {s.disk && <Meter label={L('دیسک', 'Disk')} pct={diskPct} />}
-          <div className="ltr mt-1 text-[11px] text-muted">load {s.load.map((x: number) => x.toFixed(2)).join(' / ')}</div>
+          <div className="mt-1 font-mono text-[10px] text-muted/80" dir="ltr">
+            load {s.load.map((x: number) => x.toFixed(2)).join(' / ')}
+          </div>
         </div>
       </div>
-    </Card>
+    </section>
+  );
+}
+
+/** country flag row used inside the specs grid */
+function FlagRow({ c }: { c: any }) {
+  const code = c?.code && /^[a-z]{2}$/.test(c.code) ? c.code : null;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {code ? (
+        <img src={`flags/${code}.svg`} alt={code.toUpperCase()} width={18} height={13} className="h-[13px] w-[18px] rounded-[2px] object-cover" loading="lazy" />
+      ) : null}
+      <span className="text-[12px]">{c?.name || (code ? code.toUpperCase() : c?.state === 'pending' ? L('در حال تشخیص', 'locating…') : L('نامشخص', 'unknown'))}</span>
+    </span>
   );
 }
 
 function Meter({ label, pct }: { label: string; pct: number }) {
   return (
     <div className="mt-1.5">
-      <div className="flex justify-between text-[11px]"><span className="text-muted">{label}</span><span className="num">{fa(Math.round(pct))}٪</span></div>
-      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line/60"><div className={pct > 90 ? 'h-full bg-bad' : pct > 75 ? 'h-full bg-warn' : 'h-full bg-gradient-to-l from-accent to-emerald-400'} style={{ width: `${Math.min(100, pct).toFixed(1)}%` }} /></div>
+      <div className="flex justify-between text-[10px]">
+        <span className="text-muted">{label}</span>
+        <span className="num text-muted/80">{fa(Math.round(pct))}٪</span>
+      </div>
+      <div className="mt-1 h-[2px] bg-line/60">
+        <div className={pct > 90 ? 'h-full bg-bad' : pct > 75 ? 'h-full bg-warn' : 'h-full bg-accent'} style={{ width: `${Math.min(100, pct).toFixed(1)}%` }} />
+      </div>
     </div>
   );
 }

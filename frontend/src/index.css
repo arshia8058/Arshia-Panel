@@ -2,6 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Arshia-Panel design system.
+ * Palette unchanged (green accent, near-black surfaces); the visual language
+ * changed: flat hairline surfaces instead of floating glass cards, small
+ * radii, tighter type scale, mono micro-labels for structure.
+ */
+
 :root {
   --bg: 246 246 245;
   --side: 255 255 255;
@@ -46,43 +53,92 @@ body {
   -webkit-tap-highlight-color: transparent;
   overflow-wrap: normal;
   word-break: normal;
+  background: rgb(var(--bg));
 }
 
-/* ambient backdrop: soft neon-green and blue glows behind glass cards */
-.dark body {
-  background:
-    radial-gradient(1200px 600px at 85% -10%, rgb(57 255 136 / 0.10), transparent 60%),
-    radial-gradient(900px 600px at -10% 110%, rgb(96 165 250 / 0.10), transparent 60%),
-    radial-gradient(700px 500px at 50% 50%, rgb(139 92 246 / 0.05), transparent 70%),
-    rgb(var(--bg));
-  background-attachment: fixed;
-}
+/* the ambient neon glows behind cards are gone — depth comes from hairlines now */
 
 @layer components {
+  /* ---------- surfaces ---------- */
   .card {
-    @apply rounded-2xl border border-line/70 bg-panel/70 shadow-[0_10px_30px_-12px_rgb(0_0_0/.45)] backdrop-blur-xl transition-colors;
-    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.035), transparent 40%);
+    @apply rounded-lg border border-line/70 bg-panel transition-colors;
   }
   .card-hover {
-    @apply transition hover:border-accent/40 hover:bg-panel2/60;
+    @apply transition-colors hover:border-line;
   }
+
+  /* ---------- ledger board (dashboard) ---------- */
+  .board {
+    @apply overflow-hidden rounded-lg border border-line/70;
+  }
+  .band {
+    @apply grid border-b border-line/70 last:border-b-0;
+  }
+  .cell {
+    @apply min-w-0 px-4 py-3.5 sm:px-5 sm:py-4;
+  }
+  .cell + .cell {
+    border-top: 1px solid rgb(var(--line) / 0.7);
+  }
+  @media (min-width: 768px) {
+    .cell + .cell {
+      border-top: 0;
+      border-inline-start: 1px solid rgb(var(--line) / 0.7);
+    }
+  }
+  .mk {
+    @apply block font-mono text-[9.5px] uppercase tracking-[0.18em] text-muted/80;
+  }
+  .figure {
+    @apply font-semibold leading-none tracking-tight;
+    font-size: clamp(26px, 3vw, 34px);
+    font-variant-numeric: tabular-nums;
+  }
+  .figure-sm {
+    @apply text-[22px] font-semibold leading-none;
+    font-variant-numeric: tabular-nums;
+  }
+  .delta {
+    @apply inline-flex items-center gap-1 font-mono text-[10px];
+    color: rgb(var(--ok));
+  }
+  .ledger > * {
+    @apply flex min-h-[34px] items-center justify-between gap-3 border-b border-line/45 py-2 text-[12px] last:border-b-0;
+  }
+  .ledger .k {
+    @apply flex min-w-0 items-center gap-2 text-muted;
+  }
+  .ledger .v {
+    @apply shrink-0 text-end text-fg/90;
+    font-variant-numeric: tabular-nums;
+  }
+  .stackbar {
+    @apply flex h-[3px] gap-[2px] overflow-hidden rounded-[2px];
+  }
+  .stackbar > i {
+    @apply block h-full;
+  }
+
+  /* ---------- typography ---------- */
   .glow {
-    box-shadow: 0 0 0 1px rgb(var(--accent) / 0.25), 0 8px 28px -8px rgb(var(--accent) / 0.45);
+    box-shadow: 0 0 0 1px rgb(var(--accent) / 0.25);
   }
   .text-gradient {
-    @apply bg-gradient-to-l from-accent to-emerald-300 bg-clip-text text-transparent;
+    @apply text-accent;
   }
   .nowrap {
     white-space: nowrap;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium;
+    @apply inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-medium;
   }
+
+  /* ---------- controls ---------- */
   .input {
-    @apply w-full rounded-lg border border-line bg-field px-3 py-2 text-sm text-fg outline-none transition placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:opacity-60;
+    @apply w-full rounded border border-line bg-field px-2.5 py-1.5 text-[13px] text-fg outline-none transition placeholder:text-muted/70 focus:border-accent/70 disabled:opacity-60;
   }
   .label {
-    @apply mb-1.5 block text-xs font-medium text-muted;
+    @apply mb-1 block text-[11px] font-medium text-muted;
   }
   .ltr {
     direction: ltr;
@@ -95,16 +151,19 @@ body {
     @apply overflow-x-auto;
   }
   .tbl {
-    @apply w-full text-sm;
+    @apply w-full text-[12.5px];
   }
   .tbl th {
-    @apply whitespace-nowrap border-b border-line px-3 py-2.5 text-right text-xs font-medium text-muted;
+    @apply whitespace-nowrap border-b border-line px-3 py-2 text-right text-[10.5px] font-medium uppercase tracking-[0.08em] text-muted;
   }
   .tbl td {
-    @apply border-b border-line/60 px-3 py-2.5 align-middle;
+    @apply border-b border-line/50 px-3 py-2 align-middle;
   }
   .tbl tr:last-child td {
     @apply border-b-0;
+  }
+  .tbl tbody tr {
+    @apply transition-colors hover:bg-panel2/60;
   }
 }
 
@@ -115,4 +174,7 @@ body {
 ::-webkit-scrollbar-thumb {
   background: rgb(var(--line));
   border-radius: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }

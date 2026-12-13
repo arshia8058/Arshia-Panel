@@ -50,7 +50,7 @@ export function SubscriptionStatusCard({ data, onAction }: { data: SubscriptionS
   const daysText = data.unlimitedTime || !data.expireAt ? L('نامحدود', 'Unlimited') : `${fa(remainingDays ?? 0)} ${L('روز', 'days')}`;
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-line/70 bg-panel/80 p-4 shadow-lg">
+    <div className="relative overflow-hidden rounded-lg border border-line/70 bg-panel p-4">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           {ended ? (
@@ -75,7 +75,7 @@ export function SubscriptionStatusCard({ data, onAction }: { data: SubscriptionS
               <Icon name="dots" className="h-4 w-4" />
             </button>
             {menuOpen && (
-              <div className="absolute end-0 top-9 z-20 min-w-[160px] rounded-xl border border-line bg-panel p-1 shadow-xl">
+              <div className="absolute end-0 top-9 z-20 min-w-[160px] rounded border border-line bg-panel p-1">
                 <MenuItem label={L('کپی لینک اشتراک', 'Copy sub link')} onClick={() => { onAction('copy'); setMenuOpen(false); }} />
                 <MenuItem label={L('تمدید', 'Renew')} onClick={() => { onAction('renew'); setMenuOpen(false); }} />
                 <MenuItem label={L('صفر کردن مصرف', 'Reset usage')} onClick={() => { onAction('reset-traffic'); setMenuOpen(false); }} />
