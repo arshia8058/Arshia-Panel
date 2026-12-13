@@ -5,6 +5,8 @@ export const generalSettingsSchema = z.object({
   instanceName: z.string().min(1).max(60).default('Arshia-Panel'),
   sessionTtlHours: z.number().int().min(1).max(24 * 90).default(24 * 7),
   adminRateLimitPerMin: z.number().int().min(30).max(100_000).default(600),
+  /** Ceiling for API requests from *all* sources together: the per-address limit cannot stop a flood spread over many hosts. */
+  globalRateLimitPerMin: z.number().int().min(100).max(200_000).default(3000),
   eventRetentionDays: z.number().int().min(1).max(3650).default(30),
   trafficRetentionDays: z.number().int().min(7).max(3650).default(400),
   maxRequestBodyMb: z.number().int().min(1).max(100).default(25),

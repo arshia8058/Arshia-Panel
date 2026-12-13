@@ -80,11 +80,23 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     raw.setHeader('x-frame-options', 'DENY');
     raw.setHeader('cross-origin-opener-policy', 'same-origin');
     raw.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()');
+    // Only meaningful over TLS, and meaningless (or harmful on plain HTTP) there: announce it when the request is
+    // actually encrypted, either directly or by a TLS-terminating edge in front of us.
+    const proto = String(req.headers['x-forwarded-proto'] ?? '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (req.protocol === 'https' || proto === 'https') raw.setHeader('strict-transport-security', 'max-age=31536000');
 
     const url = req.url;
     if (url.startsWith('/api/')) {
       // API answers carry sessions, subscription tokens and config links: never let a proxy or browser cache them
       raw.setHeader('cache-control', 'no-store');
+      // Global ceiling first: the per-address limit below is useless against a flood spread over many addresses.
+      if (!ctx.ipLimiter.tryHit('g:global', ctx.settings.general.globalRateLimitPerMin)) {
+        reply.header('retry-after', '6');
+        return reply.code(429).send({ error: 'درخواست‌های بیش از حد؛ کمی بعد تلاش کنید', code: 'rate_limited' });
+      }
       if (!ctx.ipLimiter.tryHit(`a:${req.ip}`, ctx.settings.general.adminRateLimitPerMin)) {
         reply.header('retry-after', '60');
         return reply.code(429).send({ error: 'درخواست‌های بیش از حد؛ کمی بعد تلاش کنید', code: 'rate_limited' });
@@ -167,7 +179,9 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   });
 
   // health endpoint (also used by the server reachability checks: `instance` proves the answer came from this panel)
-  const health = async () => ({ ok: true, instance: ctx.core.instanceId, version: ctx.config.version, xray: ctx.core.xray.state, uptimeSec: Math.round(process.uptime()) });
+  // Deliberately anonymous — so it carries no build version: a stranger who can read the exact release gets a
+  // shopping list of fixed/known bugs. Authenticated pages report the version.
+  const health = async () => ({ ok: true, instance: ctx.core.instanceId, xray: ctx.core.xray.state, uptimeSec: Math.round(process.uptime()) });
   app.get('/healthz', health);
   app.get('/health', health);
 

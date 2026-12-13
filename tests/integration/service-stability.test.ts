@@ -22,7 +22,8 @@ describe('service stability (temp data dir)', () => {
     const body = res.json();
     expect(body.ok).toBe(true);
     expect(typeof body.instance).toBe('string');
-    expect(body.version).toBeTruthy();
+    // anonymous answers no longer name the release (hardening): the version is served to authenticated callers only
+    expect(body.version).toBeUndefined();
   }, 30000);
 
   it('returns 404 for an unknown route', async () => {

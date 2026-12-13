@@ -55,9 +55,18 @@ export class SlidingWindowLimiter {
 }
 
 /** Brute-force protection with exponential lockout per key (IP and username). */
+const SOFT_WINDOW_MS = 5 * 60_000;
+
 export class LoginGuard {
   private entries = new Map<string, { failures: number; lockedUntil: number; last: number }>();
-  constructor(private readonly maxFailures = 5, private readonly baseLockMs = 60_000, private readonly maxLockMs = 60 * 60_000) {}
+  private soft = new Map<string, { start: number; fails: number }>();
+  constructor(
+    private readonly maxFailures = 5,
+    private readonly baseLockMs = 60_000,
+    private readonly maxLockMs = 60 * 60_000,
+    private readonly softDelayStepMs = 250,
+    private readonly maxSoftDelayMs = 2_000
+  ) {}
 
   lockedFor(key: string, now = Date.now()): number {
     const e = this.entries.get(key);
@@ -80,9 +89,37 @@ export class LoginGuard {
     this.entries.delete(key);
   }
 
+  /**
+   * Soft, non-blocking counter for one *account* across all source addresses.
+   * An account lock that any stranger can trigger from one IP is a denial-of-service against the real owner,
+   * so cross-IP failures only slow the answer down (and never keep the owner out for long).
+   */
+  softFail(key: string, now = Date.now()): void {
+    const s = this.soft.get(key);
+    if (!s || now - s.start > SOFT_WINDOW_MS) this.soft.set(key, { start: now, fails: 1 });
+    else s.fails++;
+  }
+
+  /** Milliseconds a login answer should be delayed for this account (0 when it looks normal). */
+  softDelay(key: string, now = Date.now()): number {
+    const s = this.soft.get(key);
+    if (!s) return 0;
+    if (now - s.start > SOFT_WINDOW_MS) {
+      this.soft.delete(key);
+      return 0;
+    }
+    if (s.fails < 5) return 0;
+    return Math.min(this.maxSoftDelayMs, (s.fails - 4) * this.softDelayStepMs);
+  }
+
+  softSuccess(key: string): void {
+    this.soft.delete(key);
+  }
+
   sweep(now = Date.now()): void {
     for (const [k, e] of this.entries) {
       if (e.lockedUntil < now && now - e.last > this.maxLockMs) this.entries.delete(k);
     }
+    for (const [k, s] of this.soft) if (now - s.start > SOFT_WINDOW_MS) this.soft.delete(k);
   }
 }

@@ -9,7 +9,12 @@ import QRCode from 'qrcode';
 const usernameSchema = z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._@-]+$/, 'فقط حروف انگلیسی، عدد و . _ @ -');
 
 function setSessionCookie(req: FastifyRequest, reply: FastifyReply, token: string, expiresAt: number, cookiePath: string) {
-  const secure = req.protocol === 'https';
+  // Behind a TLS edge (nginx / Altare / Cloudflare) `req.protocol` is http; the edge's own header says otherwise.
+  const forwarded = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const secure = req.protocol === 'https' || forwarded === 'https';
   reply.setCookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'strict',
@@ -22,6 +27,8 @@ function setSessionCookie(req: FastifyRequest, reply: FastifyReply, token: strin
 export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
   const { auth, loginGuard, logs } = ctx;
   const cookiePath = ctx.config.basePath ? `${ctx.config.basePath}/` : '/';
+  /** Login attempts allowed per source address per minute (before the lockout counters even matter). */
+  const LOGIN_ATTEMPTS_PER_MIN = 20;
 
   app.get('/api/auth/status', async (req) => {
     const session = auth.validateSession(req.cookies?.[SESSION_COOKIE]);
@@ -62,18 +69,33 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!checkCsrf(req)) throw new HttpError(403, 'درخواست از مبدأ نامعتبر');
     const body = parseBody(z.object({ username: z.string().trim().min(1).max(60), password: z.string().min(1).max(256), totp: z.string().trim().max(10).optional() }), req.body);
     const ua = String(req.headers['user-agent'] ?? '');
+    // dedicated per-address budget for credential attempts: the general API limit (600/min) would still let one
+    // host burn 600 Argon2 verifications a minute at 19 MiB each
+    if (!ctx.ipLimiter.tryHit(`login:${req.ip}`, LOGIN_ATTEMPTS_PER_MIN)) {
+      reply.header('retry-after', '60');
+      logs.event('warn', 'auth', 'Login rate limit reached', { ip: req.ip });
+      throw new HttpError(429, 'تلاش‌های ورود بیش از حد؛ یک دقیقه دیگر تلاش کنید');
+    }
     const ipKey = `ip:${req.ip}`;
-    const userKey = `user:${body.username.toLowerCase()}`;
+    // The account key is scoped to the source address: a stranger failing logins from one host must never be able
+    // to lock the real owner out (that would be a free denial-of-service against the whole panel).
+    const userKey = `user:${body.username.toLowerCase()}|${req.ip}`;
+    // ...while failures against one account from *anywhere* only add latency, so distributed guessing gets slow
+    const softKey = `soft:${body.username.toLowerCase()}`;
     const locked = Math.max(loginGuard.lockedFor(ipKey), loginGuard.lockedFor(userKey));
     if (locked > 0) {
       reply.header('retry-after', String(Math.ceil(locked / 1000)));
       throw new HttpError(429, `به دلیل تلاش‌های ناموفق متعدد، ورود تا ${Math.ceil(locked / 1000)} ثانیه دیگر قفل است`);
     }
+    const wait = loginGuard.softDelay(softKey);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     const admin = await auth.verifyCredentials(body.username, body.password);
     if (!admin) {
       loginGuard.fail(ipKey);
       loginGuard.fail(userKey);
-      logs.event('warn', 'auth', `Failed login for "${body.username.slice(0, 40)}"`, { ip: req.ip });
+      loginGuard.softFail(softKey);
+      const safeName = body.username.slice(0, 40).replace(/[\u0000-\u001f\u007f]/g, ' ');
+      logs.event('warn', 'auth', `Failed login for "${safeName}"`, { ip: req.ip });
       auth.recordLogin(body.username, null, req.ip, ua, false, 'bad_credentials');
       throw new HttpError(401, 'نام کاربری یا رمز عبور نادرست است');
     }
@@ -83,6 +105,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!enc || !verifyTotp(ctx.box.decrypt(enc), body.totp)) {
         loginGuard.fail(ipKey);
         loginGuard.fail(userKey);
+        loginGuard.softFail(softKey);
         auth.recordLogin(body.username, admin.id, req.ip, ua, false, 'bad_totp');
         throw new HttpError(401, 'کد تأیید نادرست است / invalid 2FA code');
       }
@@ -91,6 +114,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext) {
     ctx.activity.log('admin', admin.username, 'auth.login', null, null, req.ip);
     loginGuard.success(ipKey);
     loginGuard.success(userKey);
+    loginGuard.softSuccess(softKey);
     const s = auth.createSession(admin.id, req.ip, String(req.headers['user-agent'] ?? ''));
     setSessionCookie(req, reply, s.token, s.expiresAt, cookiePath);
     logs.event('info', 'auth', `Admin "${admin.username}" logged in`, { ip: req.ip });

@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.13.2] - 2026-12-13
+Hardening release from an adversarial audit of the public surface (login, sessions, API limits, transport).
+- **A stranger can no longer lock the owner out.** The failed-login counter was keyed by username alone, so five bad
+  passwords from *any* address locked the account for everyone — a free denial-of-service against the whole panel.
+  The lock is now scoped to (account, source address); failures against one account from many addresses only add a
+  capped, progressive delay (0–2 s) instead of blocking the real owner (verified: attacker 429, owner from another
+  address 200).
+- **A dedicated credential budget per address.** Login verifies Argon2id (19 MiB, two passes) on every attempt;
+  the general 600 req/min ceiling would still let one host burn 600 of them a minute. `/api/auth/login` now allows
+  20 attempts per address per minute, on top of the existing lockout.
+- **A global API ceiling.** Per-address limits cannot stop a flood spread over many hosts, so a second limiter
+  (`general.globalRateLimitPerMin`, default 3000/min) caps all API traffic together (measured: with the ceiling set
+  to 100, a 160-request flood over 50 addresses was cut at the limit).
+- **Transport.** `Strict-Transport-Security` is sent when the request is encrypted (direct TLS or a trusted edge
+  announcing `X-Forwarded-Proto: https`), and the session cookie is marked `Secure` behind such an edge as well
+  (it could previously arrive without `Secure` when nginx terminated TLS and `req.protocol` stayed http).
+- **No version disclosure to strangers.** `/healthz` no longer names the running release; authenticated pages
+  and `/api/admin/system` still report it. (Existing scripts that parse `version` from `/healthz` must read
+  `/api/auth/status` or the authenticated API instead.)
+- **Log hygiene.** A username carrying control characters can no longer forge extra log lines.
+- Twelve new regression tests (`tests/integration/security-hardening.test.ts`) cover the lockout scope, the per
+  address budget, the global ceiling, the 100-way concurrent login burst, HSTS/cookie flags, anonymous surface and
+  the operator role boundary; `service-stability` was updated for the new `/healthz` contract.
+
 ## [1.13.1] - 2026-12-13
 Mobile-touch correction found during the end-to-end audit of 1.13.0.
 - **Switch hit area.** The toggle in the new design system was 36×20 px — small enough to mis-tap on a phone. Its
