@@ -266,6 +266,8 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
     allowedTransports: user.allowedTransports ?? [],
     deviceLimit: user.deviceLimit ?? 0,
     connLimitEnabled: user.connLimitEnabled ?? false,
+    downloadMbps: user.downloadMbps ?? 0,
+    uploadMbps: user.uploadMbps ?? 0,
     note: user.note ?? '',
     resetPeriod: user.resetPeriod ?? 'none',
     quotaMsgTitle: user.quotaMsgTitle ?? '',
@@ -356,6 +358,8 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         allowedTransports: f.allowedTransports,
         deviceLimit: f.deviceLimit || 0,
         connLimitEnabled: f.connLimitEnabled,
+        downloadMbps: f.downloadMbps || 0,
+        uploadMbps: f.uploadMbps || 0,
         note: f.note,
         resetPeriod: f.resetPeriod,
         quotaMsgTitle: f.quotaMsgTitle,
@@ -414,6 +418,24 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
               <Field label={L('حداکثر اتصال هم‌زمان', 'Maximum simultaneous connections')} hint={L('۰ = نامحدود. تعداد نشست‌های واقعی شمرده می‌شود، نه تعداد IP.', '0 = unlimited. Counts real sessions, not the number of IPs.')}>
                 <NumberInput value={f.deviceLimit} onChange={(v) => set('deviceLimit', v ?? 0)} min={0} max={1000} />
               </Field>
+              <Field
+                label={L('محدودیت سرعت دانلود (Mbps)', 'Download speed limit (Mbps)')}
+                hint={L('۰ = نامحدود. مجموع همهٔ دستگاه‌های این کاربر از همین سقف استفاده می‌کند.', '0 = unlimited. Every device of this user shares this one cap.')}
+              >
+                <NumberInput value={f.downloadMbps} onChange={(v) => set('downloadMbps', v ?? 0)} min={0} max={100000} />
+              </Field>
+              <Field
+                label={L('محدودیت سرعت آپلود (Mbps)', 'Upload speed limit (Mbps)')}
+                hint={L('۰ = نامحدود. مستقل از سقف دانلود.', '0 = unlimited. Independent of the download cap.')}
+              >
+                <NumberInput value={f.uploadMbps} onChange={(v) => set('uploadMbps', v ?? 0)} min={0} max={100000} />
+              </Field>
+              <div className="rounded-lg border border-line-soft bg-panel p-2 text-xs text-muted sm:col-span-2">
+                {L(
+                  'این سقف‌ها را هستهٔ Sudoku برای هر حساب اعمال می‌کند و همهٔ دستگاه‌های کاربر در آن شریک‌اند. هستهٔ Xray هیچ محدودیت سرعت هر کاربری ندارد، پس برای کانفیگ‌های Xray ذخیره می‌شوند ولی اعمال نمی‌شوند.',
+                  'The Sudoku core enforces these caps per account, so every device of the user shares them. Xray-core has no per-user rate limit, so for Xray configs the value is stored but not enforced.'
+                )}
+              </div>
               {!isNew && (
                 <div className="text-xs text-muted sm:col-span-2">
                   {L('اتصال‌های فعال فعلی', 'Current active connections')}: <span className="num font-semibold text-fg">{fa(user.activeConnections ?? 0)}</span>

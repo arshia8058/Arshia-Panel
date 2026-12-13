@@ -607,13 +607,23 @@ export class SudokuService {
     return this.readUsers().length;
   }
 
-  async syncUser(input: { username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean }): Promise<SudokuUser | null> {
+  /**
+   * Push one panel user into the Sudoku core. `bandwidthUp`/`bandwidthDown` are the per-account Mbps caps the core
+   * itself shapes against — every device of that account shares them, which is exactly the "one limit per user"
+   * rule the panel promises (0 = unlimited).
+   */
+  async syncUser(input: { username: string; quotaBytes: number; expireAt: number | null; allowed: boolean; canConnect: boolean; bandwidthUp?: number; bandwidthDown?: number }): Promise<SudokuUser | null> {
     return this.withLock(async () => {
       const users = this.readUsers();
     const idx = users.findIndex((u) => u.alias === input.username);
     const data = input.quotaBytes > 0 ? input.quotaBytes / 1e9 : 0;
     const expiresAt = input.expireAt ?? 0;
     const blocked = !input.allowed || !input.canConnect || (expiresAt > 0 && expiresAt < Date.now());
+    // undefined = "leave the stored caps alone" (a periodic sync must never wipe a limit set from the form)
+    const bandwidth: [number, number] | null =
+      input.bandwidthUp === undefined && input.bandwidthDown === undefined
+        ? null
+        : [Math.max(0, Math.round(input.bandwidthUp ?? 0)), Math.max(0, Math.round(input.bandwidthDown ?? 0))];
     if (!input.allowed) {
       if (idx >= 0 && !users[idx].blocked) {
         users[idx].blocked = true;
@@ -625,11 +635,16 @@ export class SudokuService {
     }
     if (idx >= 0) {
       const u = users[idx];
-      const changed = u.data !== data || u.expiresAt !== expiresAt || u.blocked !== blocked;
+      const changed =
+        u.data !== data ||
+        u.expiresAt !== expiresAt ||
+        u.blocked !== blocked ||
+        (bandwidth !== null && ((u.bandwidth?.[0] ?? 0) !== bandwidth[0] || (u.bandwidth?.[1] ?? 0) !== bandwidth[1]));
       if (changed) {
         u.data = data;
         u.expiresAt = expiresAt;
         u.blocked = blocked;
+        if (bandwidth) u.bandwidth = bandwidth;
         users[idx] = u;
         this.writeUsers(users);
         const cfgChanged = this.writeConfig();
@@ -647,7 +662,7 @@ export class SudokuService {
       id: randomToken(8),
       alias: input.username,
       key,
-      bandwidth: [0, 0],
+      bandwidth: bandwidth ?? [0, 0],
       data,
       blocked,
       createdAt: Date.now(),

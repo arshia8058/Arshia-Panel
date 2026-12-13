@@ -147,13 +147,13 @@ const T = {
     usage: 'مصرف', remain: 'باقی‌مانده', expiry: 'انقضا', updown: 'ارسال / دریافت', unlimited: 'نامحدود', days: 'روز', fromFirst: 'روز از اولین اتصال', note: 'یادداشت',
     chart: 'مصرف ۱۴ روز اخیر', tehran: 'به وقت تهران', sub: 'لینک اشتراک', subHint: 'این لینک را در اپ وارد کنید؛ برای دریافت تغییرات، اشتراک را به‌روزرسانی کنید.',
     apps: 'قالب مخصوص هر اپ', configs: 'کانفیگ‌ها', copyAll: 'کپی همهٔ کانفیگ‌ها', items: 'مورد', copy: 'کپی', copied: '✓ کپی شد', none: 'کانفیگی در دسترس نیست (وضعیت حساب را بررسی کنید).',
-    foot: 'پشتیبانی هر کانفیگ به اپ انتخابی شما بستگی دارد. <bdi class="nw">XHTTP</bdi> در <bdi class="nw">sing-box</bdi> و <bdi class="nw">Clash</bdi> وجود ندارد.', lang: 'English', open: 'باز کردن در تلگرام'
+    foot: 'پشتیبانی هر کانفیگ به اپ انتخابی شما بستگی دارد. <bdi class="nw">XHTTP</bdi> در <bdi class="nw">sing-box</bdi> و <bdi class="nw">Clash</bdi> وجود ندارد.', lang: 'English', open: 'باز کردن در تلگرام', eyebrow: 'اشتراک', lede: 'وضعیت حساب، لینک اشتراک و کانفیگ‌های اختصاصی شما.', pick: 'انتخاب یکبار'
   },
   en: {
     usage: 'Used', remain: 'Remaining', expiry: 'Expires', updown: 'Upload / download', unlimited: 'Unlimited', days: 'days', fromFirst: 'days from first connection', note: 'Note',
     chart: 'Usage, last 14 days', tehran: 'Tehran time', sub: 'Subscription link', subHint: 'Add this link to your app and refresh the subscription to receive changes.',
     apps: 'Per-app formats', configs: 'Configs', copyAll: 'Copy all configs', items: 'items', copy: 'Copy', copied: '✓ Copied', none: 'No configs available (check the account status).',
-    foot: 'Which configs work depends on your app. sing-box and Clash have no XHTTP.', lang: 'فارسی', open: 'Open in Telegram'
+    foot: 'Which configs work depends on your app. sing-box and Clash have no XHTTP.', lang: 'فارسی', open: 'Open in Telegram', eyebrow: 'Subscription', lede: 'Your account status, subscription link and configs.', pick: 'Pick once'
   }
 };
 const STATUS_EN: Record<string, string> = { active: 'Active', on_hold: 'Waiting for first connection', suspended: 'Disabled', expired: 'Expired', limited: 'Quota used up' };
@@ -190,6 +190,147 @@ const ICON = {
   layers: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>'
 };
 
+const SUB_CSS = `
+:root{--bg:6 9 11;--panel:17 23 26;--panel2:25 32 36;--field:11 16 18;--line:40 52 56;--fg:236 240 238;--muted:148 160 156;--ac:57 255 136;--ac2:96 165 250;--ok:52 199 120;--warn:242 184 75;--bad:240 97 109;--on-ac:0 0 0;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:246 246 245;--panel:255 255 255;--panel2:244 244 243;--field:250 250 249;--line:226 226 223;--fg:23 23 23;--muted:105 105 100;--ac:0 158 80;--ac2:46 120 230;--ok:22 163 90;--warn:196 132 22;--bad:214 64 78;color-scheme:light}}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;background:rgb(var(--bg))}
+body{margin:0;min-height:100vh;background:rgb(var(--bg));color:rgb(var(--fg));font-family:Vazirmatn,IRANSans,"IRANSansX","Segoe UI",Tahoma,system-ui,-apple-system,"Noto Sans Arabic",sans-serif;font-size:13.5px;line-height:1.75;overflow-wrap:break-word}
+h1,h2,p{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit}
+.nw{white-space:nowrap}
+.n{font-variant-numeric:tabular-nums}
+.mut{color:rgb(var(--muted))}
+
+/* ---------- shell ---------- */
+.page{max-width:1060px;margin:0 auto;padding:0 14px 36px}
+@media(min-width:768px){.page{padding:0 22px 48px}}
+.head{display:flex;flex-direction:column;padding:14px 0 13px;border-bottom:1px solid rgb(var(--line)/.7);margin-bottom:12px}
+.head-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px}
+.head-main{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:2px}
+.title{min-width:0;font-size:21px;line-height:1.4;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+@media(min-width:768px){.title{font-size:22px}}
+.lede{margin-top:3px;font-size:11.5px;line-height:1.8;color:rgb(var(--muted));max-width:58ch}
+
+/* mono micro-key, the panel's section label */
+.mk{flex:1 1 auto;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px;line-height:1.5;font-weight:500;letter-spacing:.1em;text-transform:uppercase;color:rgb(var(--muted)/.9);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mk.fix{flex:none}
+
+/* ---------- badges ---------- */
+.st{display:inline-flex;flex:none;align-items:center;gap:5px;border:1px solid rgb(var(--ok)/.3);background:rgb(var(--ok)/.1);color:rgb(var(--ok));border-radius:3px;padding:2px 7px;font-size:10.5px;font-weight:500;line-height:1.6;white-space:nowrap}
+.st i{width:4px;height:4px;border-radius:50%;background:currentColor}
+.st.bad{border-color:rgb(var(--bad)/.3);background:rgb(var(--bad)/.1);color:rgb(var(--bad))}
+.chip{display:inline-flex;align-items:center;border:1px solid rgb(var(--ac2)/.28);background:rgb(var(--ac2)/.1);color:rgb(var(--ac2));border-radius:3px;padding:1px 6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;line-height:1.7;letter-spacing:.04em;white-space:nowrap}
+
+/* ---------- surfaces ---------- */
+.board{border:1px solid rgb(var(--line)/.7);border-radius:7px;background:rgb(var(--panel))}
+.main{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+@media(min-width:1000px){.main{grid-template-columns:minmax(0,1fr) 360px;grid-template-areas:"acct sub" "apps sub" "cfgs sub";column-gap:16px;row-gap:12px}.area-acct{grid-area:acct}.area-sub{grid-area:sub}.area-apps{grid-area:apps}.area-cfgs{grid-area:cfgs}.side{align-self:start;position:sticky;top:10px}}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;padding:7px 8px;padding-inline-start:13px;border-bottom:1px solid rgb(var(--line)/.7)}
+.sec-title{display:flex;align-items:center;gap:8px;min-width:0;font-size:12.5px;font-weight:500;line-height:1.5}
+.sec-title:before{content:"";flex:none;width:2px;height:10px;background:rgb(var(--ac))}
+.sec-title .cnt{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px;font-weight:400;letter-spacing:.08em;color:rgb(var(--muted));white-space:nowrap}
+.sec-body{padding:12px 13px 14px}
+.hint{font-size:11.5px;line-height:1.9;color:rgb(var(--muted))}
+
+/* ---------- account ledger ---------- */
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.stat{min-width:0;padding:11px 13px;border-bottom:1px solid rgb(var(--line)/.55)}
+.stat:nth-child(odd){border-inline-end:1px solid rgb(var(--line)/.55)}
+.stat:nth-last-child(-n+2){border-bottom:0}
+.figure{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 4px;min-width:0;margin-top:3px;font-size:17px;font-weight:600;line-height:1.5;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+@media(min-width:1000px){.figure{font-size:18px}}
+.figure-sub{font-size:10.5px;font-weight:400;color:rgb(var(--muted))}
+.usage{padding:10px 13px 12px;border-top:1px solid rgb(var(--line)/.55)}
+.usage-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;color:rgb(var(--muted))}
+.bar{height:3px;border-radius:2px;background:rgb(var(--line)/.9);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:2px;background:rgb(var(--ac))}
+.chart-block{border-top:1px solid rgb(var(--line)/.55)}
+.chart{padding:8px 12px 6px}
+.chart svg{display:block;width:100%;height:104px}
+.chart .b{fill:rgb(var(--ac));opacity:.45}
+.chart .b.now{opacity:.95}
+.chart .b:hover{opacity:1}
+.chart .axis{stroke:rgb(var(--line));stroke-width:1}
+
+/* ---------- controls ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;min-height:44px;padding:0 12px;border:1px solid rgb(var(--line));border-radius:4px;background:rgb(var(--panel2));color:rgb(var(--fg));font-size:12.5px;font-weight:500;line-height:1.5;text-align:center;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.btn:hover{border-color:rgb(var(--line));background:rgb(var(--field))}
+.btn:active{transform:translateY(.5px)}
+.btn svg{width:16px;height:16px;flex:none;opacity:.75}
+.btn-primary{background:rgb(var(--ac));border-color:transparent;color:rgb(var(--on-ac));font-weight:600}
+.btn-primary:hover{background:rgb(var(--ac));filter:brightness(1.06)}
+.btn-primary svg{opacity:.9}
+.btn-ghost{background:transparent;border-color:rgb(var(--line)/.7);color:rgb(var(--muted))}
+.btn-ghost:hover{background:rgb(var(--panel2));color:rgb(var(--fg))}
+.btn-block{width:100%}
+.btn-split{justify-content:space-between}
+.lang{flex:none;min-width:44px;padding:0 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase}
+.btn.ok:not(.btn-primary){border-color:rgb(var(--ok)/.5);color:rgb(var(--ok))}
+.ib{display:grid;place-items:center;width:44px;height:44px;min-width:44px;padding:0;border:1px solid rgb(var(--line));border-radius:4px;background:transparent;color:rgb(var(--fg));cursor:pointer}
+.ib:hover{background:rgb(var(--panel2))}
+.ib svg{width:18px;height:18px}
+.ib.ok{border-color:rgb(var(--ok)/.5);color:rgb(var(--ok))}
+
+/* ---------- subscription ---------- */
+.sub-body{padding:12px 13px 14px}
+.qr-wrap{display:flex;justify-content:center;margin:10px 0 12px}
+.qr{background:#fff;border:1px solid rgb(var(--line));border-radius:5px;padding:6px;line-height:0}
+.qr svg{display:block;width:146px;height:146px}
+.urls{display:flex;flex-direction:column;gap:6px}
+.qrline{display:flex;margin-top:10px}
+.qrline .btn{flex:1}
+
+/* ---------- client apps ---------- */
+.app-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.apps-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:10px}
+@media(min-width:620px){.apps-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.app{display:flex;flex-direction:column;gap:5px;min-width:0;padding:12px;border:1px solid rgb(var(--line)/.7);border-radius:7px;background:rgb(var(--panel))}
+.app.off{display:none}
+.app-head{display:flex;align-items:center;gap:8px;min-width:0}
+.app-name{min-width:0;font-size:13px;font-weight:600;line-height:1.5}
+.app-fmt{margin-inline-start:auto;flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px;letter-spacing:.06em;color:rgb(var(--ac2));border:1px solid rgb(var(--ac2)/.28);background:rgb(var(--ac2)/.1);border-radius:3px;padding:1px 5px;white-space:nowrap}
+.app-sub{font-size:11.5px;line-height:1.8;color:rgb(var(--fg)/.86)}
+.app-plat{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;letter-spacing:.04em;color:rgb(var(--muted))}
+.app-note{font-size:10.5px;line-height:1.7;color:rgb(var(--warn))}
+.app-act{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}
+.app-act .btn{flex:1 1 auto;padding:0 10px;font-size:11.5px}
+.app-go,.app-manual{flex:1 1 100%}
+.app-go{white-space:normal;height:auto;min-height:44px;padding:8px 10px}
+.app-manual{font-size:10.5px;color:rgb(var(--muted))}
+
+/* ---------- configs ---------- */
+.cfg{display:flex;align-items:flex-start;gap:10px;padding:12px 13px;border-bottom:1px solid rgb(var(--line)/.55)}
+.cfg:last-child{border-bottom:0}
+.cfg-main{display:flex;flex:1;flex-direction:column;gap:2px;min-width:0}
+.cfg-title{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:12.5px;font-weight:600;line-height:1.6;text-align:start}
+html[dir=rtl] .cfg-title,html[dir=rtl] .cfg-sub,html[dir=rtl] .cfg-link{text-align:right}
+.flag{flex:none;width:20px;height:15px;border-radius:3px;object-fit:cover;outline:1px solid rgb(var(--line))}
+.dot{color:rgb(var(--muted))}
+.cfg-sub{font-size:11px;line-height:1.7;color:rgb(var(--muted));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:start}
+.cfg-link{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;line-height:1.7;color:rgb(var(--muted)/.75);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:start}
+.pills{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.pill{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border:1px solid rgb(var(--line)/.8);border-radius:3px;background:rgb(var(--panel2));color:rgb(var(--fg));font-size:10.5px;font-weight:500;line-height:1.4;white-space:nowrap}
+.pill:hover{border-color:rgb(var(--ac)/.5);color:rgb(var(--ac))}
+.cfg-act{display:flex;flex:none;gap:6px}
+.qrd{position:relative}
+.qrd summary{list-style:none}
+.qrd summary::-webkit-details-marker{display:none}
+.qrpop{position:absolute;top:50px;inset-inline-end:0;z-index:20;background:#fff;border:1px solid rgb(var(--line));border-radius:5px;padding:8px}
+.qrpop svg{display:block;width:196px;height:196px}
+
+.notice-wrap{padding:0 13px 13px}
+/* ---------- notices / footer ---------- */
+.notice{margin-top:10px;padding:8px 11px;border:1px solid rgb(var(--line));border-radius:5px;background:rgb(var(--panel2));font-size:12px;line-height:1.8}
+.notice b{font-weight:600}
+.notice p{margin-top:2px;font-size:11.5px;color:rgb(var(--muted));white-space:pre-wrap}
+.notice.bad{border-color:rgb(var(--bad)/.4);background:rgb(var(--bad)/.08)}
+.notice.bad b{color:rgb(var(--bad))}
+.foot{display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:18px;padding-top:14px;border-top:1px solid rgb(var(--line)/.7);text-align:center;font-size:11px;line-height:1.9;color:rgb(var(--muted))}
+.foot .mk{flex:none;letter-spacing:.22em;color:rgb(var(--muted))}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+`;
 export async function page(ctx: AppContext, u: NonNullable<ReturnType<AppContext['core']['users']['get']>>, token: string, entries: ConfigEntry[], lang: 'fa' | 'en') {
   const t = T[lang];
   const urls = subUrls(ctx, token);
@@ -206,7 +347,7 @@ export async function page(ctx: AppContext, u: NonNullable<ReturnType<AppContext
     if (d) d.v += r.v;
   }
   const max = Math.max(1, ...days.map((d) => d.v));
-  const bars = days.map((d, i) => `<rect x="${i * 22 + 3}" y="${96 - (d.v / max) * 86}" width="14" height="${Math.max(2, (d.v / max) * 86)}" rx="4" fill="url(#g)"><title>${d.day}: ${fmtB(d.v)}</title></rect>`).join('');
+  const bars = days.map((d, i) => `<rect class="b${i === 13 ? ' now' : ''}" x="${i * 22 + 3}" y="${(96 - (d.v / max) * 86).toFixed(1)}" width="14" height="${Math.max(2, (d.v / max) * 86).toFixed(1)}"><title>${d.day}: ${fmtB(d.v)}</title></rect>`).join('');
   const ok = u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold';
   const status = lang === 'fa' ? STATUS_FA[u.effectiveStatus] ?? u.effectiveStatus : STATUS_EN[u.effectiveStatus] ?? u.effectiveStatus;
   const card = cardInfo(ctx, u);
@@ -238,19 +379,10 @@ export async function page(ctx: AppContext, u: NonNullable<ReturnType<AppContext
 <div class="cfg-sub" dir="ltr">${esc(e.remark)}</div>
 <div class="cfg-link" dir="ltr">${esc(e.link.slice(0, 60))}…</div>
 ${links.length ? `<div class="pills">${links.join('')}</div>` : ''}</div>
-<div class="cfg-act"><button class="ib" data-copy="${esc(e.link)}" data-label="" aria-label="${t.copy}">${ICON.copy}</button><details class="qrd"><summary class="ib" aria-label="QR">${ICON.qr}</summary><div class="qrpop">${qr}</div></details></div>
+<div class="cfg-act"><button type="button" class="ib" data-copy="${esc(e.link)}" data-label="" aria-label="${t.copy}" title="${t.copy}">${ICON.copy}</button><details class="qrd"><summary class="ib" aria-label="QR">${ICON.qr}</summary><div class="qrpop">${qr}</div></details></div>
 </div>`;
     })
   );
-  const fmtLinks = [
-    ['base64', 'V2rayNG · V2rayN · Hiddify · Streisand'],
-    ['clash', 'FlClash · Clash Meta'],
-    ['singbox', 'sing-box'],
-    ['xray', 'Xray JSON (v2rayN custom)'],
-    ['fragment', 'Xray JSON + TLS Fragment']
-  ]
-    .map(([f, label]) => `<button class="fmt" data-copy="${esc(subUrl)}?format=${f}" data-label="${esc(label)}"><span class="nw">${esc(label)}</span>${ICON.copy}</button>`)
-    .join('');
   const qrDownload = qrSub ? `data:image/svg+xml;base64,${Buffer.from(qrSub, 'utf8').toString('base64')}` : '';
   const PLATFORM_LABEL: Record<string, string> = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', linux: 'Linux' };
   const appCards = CLIENT_CATALOG.map((c) => {
@@ -265,75 +397,55 @@ ${links.length ? `<div class="pills">${links.join('')}</div>` : ''}</div>
 <div class="app-plat">${esc(plats)}</div>
 ${note}
 <div class="app-act">
-${deep ? `<a class="main-btn app-go" href="${esc(deep)}" rel="noopener">${lang === 'fa' ? 'افزودن به' : 'Open in'} ${esc(c.name)}</a>` : `<span class="app-manual">${lang === 'fa' ? 'افزودن دستی از داخل برنامه' : 'Add manually inside the app'}</span>`}
-<button class="fmt" data-copy="${esc(target)}" data-label="${esc(c.name)}">${lang === 'fa' ? 'کپی لینک' : 'Copy link'}</button>
-<a class="pill" href="${esc(c.download)}" target="_blank" rel="noopener">${lang === 'fa' ? 'دانلود' : 'Download'}</a>
+${deep ? `<a class="btn btn-primary app-go" href="${esc(deep)}" rel="noopener">${lang === 'fa' ? 'افزودن به' : 'Open in'} ${esc(c.name)}</a>` : `<span class="app-manual">${lang === 'fa' ? 'افزودن دستی از داخل برنامه' : 'Add manually inside the app'}</span>`}
+<button type="button" class="btn" data-copy="${esc(target)}" data-label="${esc(c.name)}">${lang === 'fa' ? 'کپی لینک' : 'Copy link'}</button>
+<a class="btn btn-ghost" href="${esc(c.download)}" target="_blank" rel="noopener">${lang === 'fa' ? 'دانلود' : 'Download'}</a>
 </div></div>`;
   }).join('');
   const allLinks = entries.map((e) => e.link).join('\n');
   const otherLang = lang === 'fa' ? 'en' : 'fa';
   const expiry = u.expireAt ? `${Math.max(0, Math.ceil((u.expireAt - Date.now()) / 86_400_000))} ${t.days}` : u.startOnFirstUse && !u.activatedAt ? `${u.durationDays} ${t.fromFirst}` : t.unlimited;
-  return `<!doctype html><html lang="${lang}" dir="${lang === 'fa' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="theme-color" content="#06090b"><title>${esc(u.username)} · ${esc(ctx.settings.general.instanceName)}</title>
-<style>
-.notice{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-top:12px;font-size:13.5px}.notice p{margin:4px 0 0;color:var(--mut);white-space:pre-wrap}.notice.bad{border-color:rgba(255,107,122,.4);background:rgba(255,107,122,.08)}.notice.bad b{color:var(--bad)}
-:root{--bg:#06090b;--card:rgba(20,27,31,.72);--card2:rgba(30,39,44,.6);--line:rgba(120,150,140,.16);--fg:#ecf0ee;--mut:#94a09c;--ac:#39ff88;--ac2:#00d26a;--bad:#ff6b7a;--warn:#f2b84b}
-*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;color:var(--fg);font:15px/1.6 Vazirmatn,"Segoe UI",Tahoma,system-ui,sans-serif;word-break:normal;overflow-wrap:normal;
-background:radial-gradient(900px 500px at 90% -10%,rgba(57,255,136,.13),transparent 60%),radial-gradient(700px 500px at -10% 105%,rgba(96,165,250,.12),transparent 60%),radial-gradient(600px 400px at 50% 45%,rgba(139,92,246,.07),transparent 70%),var(--bg);background-attachment:fixed;min-height:100vh}
-main{max-width:720px;margin:0 auto;padding:18px 14px 40px}
-.card{background:var(--card);background-image:linear-gradient(180deg,rgba(255,255,255,.04),transparent 45%);border:1px solid var(--line);border-radius:22px;padding:18px;margin:14px 0;box-shadow:0 18px 40px -20px rgba(0,0,0,.6);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
-.top{display:flex;align-items:center;justify-content:space-between;gap:10px}.brand{font-size:12px;color:var(--mut);letter-spacing:.08em}.lang{color:var(--mut);font-size:12px;text-decoration:none;border:1px solid var(--line);border-radius:99px;padding:3px 10px}
-h1{font-size:22px;margin:4px 0 8px;font-weight:800;word-break:normal;overflow-wrap:anywhere}.nw{white-space:nowrap}
-.st{display:inline-flex;align-items:center;gap:6px;padding:3px 12px;border-radius:99px;background:rgba(57,255,136,.12);color:var(--ac);font-size:13px;white-space:nowrap}.st:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor}.st.bad{background:rgba(255,107,122,.12);color:var(--bad)}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}@media(min-width:560px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-.kv{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:10px 12px;min-width:0}.k{font-size:12px;color:var(--mut)}.v{font-size:14.5px;font-weight:700;margin-top:2px}
-.bar{height:10px;background:rgba(255,255,255,.06);border-radius:99px;overflow:hidden;margin-top:14px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--ac2),var(--ac));box-shadow:0 0 14px rgba(57,255,136,.6);border-radius:99px}
-.h{display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:700}.mut{color:var(--mut);font-size:13px;font-weight:400}
-.subrow{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;margin-top:10px}.qr svg{width:150px;height:150px;background:#fff;border-radius:14px;padding:4px;display:block}
-.btns{flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px}
-button{font:inherit;cursor:pointer}.main-btn{background:linear-gradient(90deg,var(--ac2),var(--ac));color:#03140a;border:0;border-radius:14px;padding:11px 14px;font-weight:700;box-shadow:0 8px 24px -8px rgba(57,255,136,.6);white-space:nowrap}
-.fmt{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;text-align:start}.fmt svg{opacity:.7;flex:none}
-.cfgs-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}.cfgs-head .ico{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;background:rgba(57,255,136,.14);color:var(--ac);flex:none}.cfgs-head .grow{flex:1;min-width:0}
-.cfg{display:flex;gap:12px;align-items:flex-start;padding:14px 0;border-bottom:1px solid var(--line)}.cfg:last-child{border-bottom:0}.cfg-main{flex:1;min-width:0}
-.cfg-title{font-weight:800;font-size:15px;display:flex;flex-wrap:wrap;align-items:center;column-gap:6px;row-gap:0}.flag{width:20px;height:15px;border-radius:3px;object-fit:cover;box-shadow:0 0 0 1px rgba(255,255,255,.15)}html[dir=rtl] .cfg-title{justify-content:flex-end}.dot{color:var(--mut)}
-.cfg-sub{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:start}.cfg-link{font-size:11.5px;color:rgba(148,160,156,.7);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:ui-monospace,monospace;text-align:start}
-.pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}.pill{white-space:nowrap;font-size:12.5px;font-weight:700;color:var(--fg);text-decoration:none;background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:5px 11px}.pill:hover{border-color:rgba(57,255,136,.5);color:var(--ac)}
-.cfg-act{display:flex;gap:8px;flex:none}.ib{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:var(--card2);border:1px solid var(--line);color:var(--fg);list-style:none}.ib::-webkit-details-marker{display:none}
-.qrd{position:relative}.qrd summary{cursor:pointer}.qrpop{position:absolute;inset-inline-end:0;top:48px;z-index:5;background:#fff;border-radius:16px;padding:8px;box-shadow:0 20px 40px rgba(0,0,0,.6)}.qrpop svg{width:210px;height:210px;display:block}
-.chart svg{width:100%;height:120px;display:block;margin-top:8px}footer{text-align:center;color:var(--mut);font-size:12px;margin-top:22px;line-height:2}footer b{color:var(--fg);letter-spacing:.2em;font-size:11px}
-.apps-grid{display:grid;gap:10px;grid-template-columns:1fr;margin-top:10px}
-@media(min-width:560px){.apps-grid{grid-template-columns:1fr 1fr}}
-.app{border:1px solid var(--line);background:var(--card2);border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:6px;animation:fade .25s ease both}
-.app-head{display:flex;align-items:center;gap:8px}
-.app-name{font-weight:700;font-size:15px}
-.app-fmt{margin-inline-start:auto;font-size:10.5px;color:var(--ac);border:1px solid rgba(57,255,136,.3);background:rgba(57,255,136,.08);border-radius:999px;padding:2px 8px}
-.app-sub{font-size:12.5px;color:var(--fg)}
-.app-plat{font-size:11px;color:var(--mut);direction:ltr;text-align:start}
-.app-note{font-size:11px;color:var(--warn)}
-.app-act{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
-.app-go{flex:1 1 100%}
-.app-manual{font-size:11px;color:var(--mut);flex:1 1 100%}
-.app-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
-.chip{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;color:var(--ac)}
-.qrline{margin-top:10px}
-.app.off{display:none}
-.mut2{font-size:11px;color:var(--mut)}
-@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-@media(prefers-reduced-motion:reduce){.app{animation:none}}
-</style></head><body><main>
-<div class="card"><div class="top"><span class="brand">${esc(ctx.settings.general.instanceName)}</span><a class="lang" href="?lang=${otherLang}">${t.lang}</a></div><h1>${esc(u.username)}</h1><span class="st ${ok ? '' : 'bad'}">${esc(status)}</span>
-${notices}
-<div class="grid"><div class="kv"><div class="k">${t.usage}</div><div class="v" dir="ltr"><span class="nw">${fmtB(u.used)}</span>${u.quotaBytes ? ` / <span class="nw">${fmtB(u.quotaBytes)}</span>` : ''}</div></div><div class="kv"><div class="k">${t.remain}</div><div class="v" dir="ltr">${u.quotaBytes ? fmtB(Math.max(0, u.quotaBytes - u.used)) : '∞'}</div></div><div class="kv"><div class="k">${t.expiry}</div><div class="v">${esc(expiry)}</div></div><div class="kv"><div class="k">${t.updown}</div><div class="v" dir="ltr"><span class="nw">↑ ${fmtB(u.usedUp)}</span> <span class="nw">↓ ${fmtB(u.usedDown)}</span></div></div></div>
-${u.quotaBytes ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}</div>
-<div class="card chart"><div class="h"><span>${t.chart}</span><span class="mut">${t.tehran}</span></div><svg viewBox="0 0 310 100" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#39ff88"/><stop offset="1" stop-color="#00d26a" stop-opacity=".35"/></linearGradient></defs>${bars}</svg></div>
-<div class="card"><div class="h"><span>${t.sub}</span></div><p class="mut" style="margin:6px 0 0">${t.subHint}</p><div class="subrow"><div class="qr">${qrSub}</div><div class="btns">${urls.map((x, i) => `<button class="${i === 0 ? 'main-btn' : 'fmt'}" data-copy="${esc(x.url)}" data-label="${esc(x.name)}">${esc(x.name)}</button>`).join('')}</div></div></div>
-<div class="card apps"><div class="h"><span>${lang === 'fa' ? 'افزودن به اپلیکیشن' : 'Add to an app'}</span><span class="mut2">${lang === 'fa' ? 'یک بار انتخاب کن، تمام' : 'Pick once'}</span></div>
-<p class="mut" style="margin:6px 0 10px">${lang === 'fa' ? 'دکمهٔ «افزودن» سابسکریپشن را با Deep Link رسمی همان برنامه باز می‌کند. اگر برنامه باز نشد، «کپی لینک» را بزن و داخل برنامه Import from URL/Clipboard.' : 'The Open button uses the app’s own documented deep link. If nothing opens, copy the link and use the app’s Import from URL/Clipboard.'}</p>
-  <div class="app-tools"><span class="mut">${lang === 'fa' ? 'پیشنهاد برای دستگاه تو:' : 'Suggested for this device:'}</span><span id="plat" class="chip">…</span><button class="fmt" id="showall" type="button">${lang === 'fa' ? 'همهٔ برنامه‌ها' : 'All apps'}</button></div>
-  <div class="apps-grid" id="apps">${appCards}</div>
-  <div class="qrline">${qrSub ? `<a class="fmt" download="subscription-qr.svg" href="${qrDownload}">${lang === 'fa' ? 'دانلود QR سابسکریپشن' : 'Download subscription QR'}</a>` : ''}</div>
+  return `<!doctype html><html lang="${lang}" dir="${lang === 'fa' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#06090b" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f6f6f5" media="(prefers-color-scheme: light)"><title>${esc(u.username)} · ${esc(ctx.settings.general.instanceName)}</title>
+<style>${SUB_CSS}</style></head><body><div class="page">
+<header class="head">
+<div class="head-row"><span class="mk">${esc(ctx.settings.general.instanceName)} · ${t.eyebrow}</span><a class="btn btn-ghost lang" href="?lang=${otherLang}">${t.lang}</a></div>
+<div class="head-main"><h1 class="title">${esc(u.username)}</h1><span class="st ${ok ? '' : 'bad'}"><i></i>${esc(status)}</span></div>
+<p class="lede">${t.lede}</p>
+</header>
+<main class="main">
+<section class="board area-acct">
+<div class="stats">
+<div class="stat"><div class="mk fix">${t.usage}</div><div class="figure" dir="ltr"><span class="nw">${fmtB(u.used)}</span>${u.quotaBytes ? `<span class="figure-sub">/ ${fmtB(u.quotaBytes)}</span>` : ''}</div></div>
+<div class="stat"><div class="mk fix">${t.remain}</div><div class="figure" dir="ltr"><span class="nw">${u.quotaBytes ? fmtB(Math.max(0, u.quotaBytes - u.used)) : '∞'}</span></div></div>
+<div class="stat"><div class="mk fix">${t.expiry}</div><div class="figure">${esc(expiry)}</div></div>
+<div class="stat"><div class="mk fix">${t.updown}</div><div class="figure" dir="ltr"><span class="nw">↑ ${fmtB(u.usedUp)}</span><span class="nw">↓ ${fmtB(u.usedDown)}</span></div></div>
 </div>
-<div class="card"><div class="cfgs-head"><span class="ico">${ICON.layers}</span><div class="grow"><div style="font-weight:800">${t.configs}</div><div class="mut">${entries.length} ${t.items}</div></div>${entries.length ? `<button class="ib" data-copy="${esc(allLinks)}" data-label="" aria-label="${t.copyAll}" title="${t.copyAll}">${ICON.copy}</button>` : ''}</div>
-${entries.length ? cfgs.join('') : `<p class="mut">${t.none}</p>`}</div>
-<footer>${t.foot}<br><b>ARSHIA PANEL</b></footer>
-</main><script src="../sub-assets/sub.js"></script></body></html>`;
+${u.quotaBytes ? `<div class="usage"><div class="usage-top"><span>${t.remain} · <span dir="ltr">${fmtB(Math.max(0, u.quotaBytes - u.used))}</span></span><span dir="ltr" class="n">${pct.toFixed(0)}%</span></div><div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div></div>` : ''}
+<div class="chart-block"><div class="sec-head"><h2 class="sec-title">${t.chart}</h2><span class="mk fix">${t.tehran}</span></div><div class="chart"><svg viewBox="0 0 310 100" preserveAspectRatio="none" role="img" aria-label="${t.chart}"><line class="axis" x1="0" y1="99" x2="310" y2="99"/>${bars}</svg></div></div>
+${notices ? `<div class="notice-wrap">${notices}</div>` : ''}
+</section>
+<section class="board side area-sub">
+<div class="sec-head"><h2 class="sec-title">${t.sub}</h2></div>
+<div class="sub-body">
+<p class="hint">${t.subHint}</p>
+<div class="qr-wrap"><div class="qr">${qrSub}</div></div>
+<div class="urls">${urls.map((x, i) => `<button type="button" class="btn btn-block btn-split${i === 0 ? ' btn-primary' : ''}" data-copy="${esc(x.url)}" data-label="${esc(x.name)}"><span class="nw">${esc(x.name)}</span>${ICON.copy}</button>`).join('')}</div>
+</div>
+</section>
+<section class="board area-apps">
+<div class="sec-head"><h2 class="sec-title">${lang === 'fa' ? 'افزودن به اپلیکیشن' : 'Add to an app'}</h2><span class="mk fix">${t.pick}</span></div>
+<div class="sec-body">
+<p class="hint">${lang === 'fa' ? 'دکمهٔ «افزودن» سابسکریپشن را با Deep Link رسمی همان برنامه باز می‌کند. اگر برنامه باز نشد، «کپی لینک» را بزن و داخل برنامه Import from URL/Clipboard.' : 'The Open button uses the app’s own documented deep link. If nothing opens, copy the link and use the app’s Import from URL/Clipboard.'}</p>
+<div class="app-tools"><span class="mk fix">${lang === 'fa' ? 'پیشنهاد برای دستگاه تو' : 'Suggested for this device'}</span><span id="plat" class="chip">…</span><button class="btn btn-ghost" id="showall" type="button">${lang === 'fa' ? 'همهٔ برنامه‌ها' : 'All apps'}</button></div>
+<div class="apps-grid" id="apps">${appCards}</div>
+<div class="qrline">${qrSub ? `<a class="btn btn-ghost" download="subscription-qr.svg" href="${qrDownload}">${lang === 'fa' ? 'دانلود QR سابسکریپشن' : 'Download subscription QR'}</a>` : ''}</div>
+</div>
+</section>
+<section class="board area-cfgs">
+<div class="sec-head"><h2 class="sec-title">${t.configs}<span class="cnt">${entries.length} ${t.items}</span></h2>${entries.length ? `<button type="button" class="ib" data-copy="${esc(allLinks)}" data-label="" aria-label="${t.copyAll}" title="${t.copyAll}">${ICON.copy}</button>` : ''}</div>
+${entries.length ? cfgs.join('') : `<div class="sec-body"><p class="hint">${t.none}</p></div>`}
+</section>
+</main>
+<footer class="foot">${t.foot}<span class="mk">ARSHIA PANEL</span></footer>
+</div><script src="../sub-assets/sub.js"></script></body></html>`;
 }

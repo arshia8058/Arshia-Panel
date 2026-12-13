@@ -26,6 +26,8 @@ const userSchema = z.object({
   allowedTransports: z.array(z.enum(['raw', 'ws', 'httpupgrade', 'grpc', 'xhttp'])).default([]),
   configCount: z.number().int().min(0).default(0),
   deviceLimit: z.number().int().min(0).default(0),
+  downloadMbps: z.number().int().min(0).default(0),
+  uploadMbps: z.number().int().min(0).default(0),
   connLimitEnabled: z.boolean().default(false),
   note: z.string().max(1000).default(''),
   subToken: z.string().min(16).max(128),
@@ -42,7 +44,7 @@ export function exportUsers(users: UserService) {
       username: u.username, status: u.status, createdAt: u.createdAt, expireAt: u.expireAt, durationDays: u.durationDays, startOnFirstUse: u.startOnFirstUse,
       activatedAt: u.activatedAt, quotaBytes: u.quotaBytes, usedUp: u.usedUp, usedDown: u.usedDown, resetPeriod: u.resetPeriod, allowedProtocols: u.allowedProtocols,
       allowedSchemes: u.allowedSchemes, allowedSecurities: u.allowedSecurities, allowedTransports: u.allowedTransports, configCount: u.configCount,
-      deviceLimit: u.deviceLimit, connLimitEnabled: u.connLimitEnabled, note: u.note, subToken: users.subToken(u.id), creds: users.creds(u.id)
+      deviceLimit: u.deviceLimit, connLimitEnabled: u.connLimitEnabled, downloadMbps: u.downloadMbps, uploadMbps: u.uploadMbps, note: u.note, subToken: users.subToken(u.id), creds: users.creds(u.id)
     }))
   };
 }

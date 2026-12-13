@@ -12,6 +12,7 @@ export const NAV = [
   { id: 'operators', label: L('اپراتورها', 'Operators'), icon: 'users', group: 'main', perm: 'admins.manage' },
   { id: 'announcements', label: L('اطلاعیه‌ها', 'Announcements'), icon: 'bell', group: 'main', perm: 'admins.manage' },
   { id: 'connections', label: L('اتصال‌های آنلاین', 'Online Connections'), icon: 'activity', group: 'main', perm: 'dashboard.read' },
+  { id: 'devices', label: L('دستگاه‌های متصل', 'Devices'), icon: 'users', group: 'main', perm: 'dashboard.read' },
   { id: 'configurations', label: L('کانفیگ‌ها', 'Configurations'), icon: 'config', group: 'main', perm: 'users.read' },
   { id: 'subscriptions', label: L('اشتراک‌ها', 'Subscriptions'), icon: 'sub', group: 'main', perm: 'users.read' },
   { id: 'protocols', label: L('پروتکل‌ها', 'Protocols'), icon: 'protocol', group: 'net', perm: 'protocols.manage' },

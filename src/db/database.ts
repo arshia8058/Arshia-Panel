@@ -315,6 +315,9 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     const cols = (table: string) => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
     if (!cols('admins').has('quota_bytes')) db.exec('ALTER TABLE admins ADD COLUMN quota_bytes INTEGER NOT NULL DEFAULT 0');
     const u = cols('users');
+    // per-user bandwidth caps in Mbps, 0 = unlimited (enforced by the cores that support it: Sudoku)
+    if (!u.has('download_mbps')) db.exec('ALTER TABLE users ADD COLUMN download_mbps INTEGER NOT NULL DEFAULT 0');
+    if (!u.has('upload_mbps')) db.exec('ALTER TABLE users ADD COLUMN upload_mbps INTEGER NOT NULL DEFAULT 0');
     if (!u.has('quota_released')) db.exec('ALTER TABLE users ADD COLUMN quota_released INTEGER NOT NULL DEFAULT 0');
     if (!u.has('quota_msg_title')) db.exec("ALTER TABLE users ADD COLUMN quota_msg_title TEXT NOT NULL DEFAULT ''");
     if (!u.has('quota_msg_body')) db.exec("ALTER TABLE users ADD COLUMN quota_msg_body TEXT NOT NULL DEFAULT ''");

@@ -4,31 +4,10 @@ import { post } from '../lib/api';
 import { Badge, Button, Card, EmptyState, Flag, Loading, Modal, PageHeader, SearchInput, Select, StatCard, Tabs, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, dateTime, duration, fa } from '../lib/format';
+import { closeReasonLabel, protocolTone } from '../lib/common';
 import type { Can } from '../App';
 
 type SortKey = 'newest' | 'oldest' | 'user' | 'duration';
-
-const REASONS: Record<string, string> = {
-  normal: L('قطع عادی', 'Normal disconnect'),
-  connection_limit: L('محدودیت اتصال', 'Connection limit'),
-  user_disabled: L('غیرفعال‌شدن کاربر', 'User disabled'),
-  expired: L('انقضا یا اتمام حجم', 'Expired / quota'),
-  server_restart: L('ری‌استارت سرور', 'Server restart'),
-  network: L('قطعی شبکه', 'Network interruption'),
-  unknown: L('نامشخص', 'Unknown')
-};
-
-function reasonLabel(r: string | null | undefined) {
-  if (!r) return '—';
-  return REASONS[r] ?? r;
-}
-
-function protoTone(p: string): 'accent' | 'blue' | 'warn' | 'default' {
-  if (p === 'vless') return 'accent';
-  if (p === 'vmess') return 'blue';
-  if (p === 'trojan') return 'warn';
-  return 'default';
-}
 
 export function ConnectionsPage({ can }: { can: Can }) {
   const [tab, setTab] = useState<'online' | 'history'>('online');
@@ -159,7 +138,7 @@ function Online({ can }: { can: Can }) {
                       <td className="py-2 text-xs">{r.isp ?? <span className="text-muted">Unknown</span>}{r.org && r.org !== r.isp && <div className="text-[10px] text-muted" title={r.org}>{r.org}</div>}</td>
                       <td className="py-2">{r.country ? <Flag c={{ code: r.country }} withName /> : <span className="text-muted">—</span>}</td>
                       <td className="ltr py-2 text-xs">{r.asn ?? '—'}</td>
-                      <td className="py-2"><Badge tone={protoTone(r.protocol)} className="uppercase">{r.protocol || '?'}</Badge></td>
+                      <td className="py-2"><Badge tone={protocolTone(r.protocol)} className="uppercase">{r.protocol || '?'}</Badge></td>
                       <td className="py-2 text-xs text-muted">{dateTime(r.startedAt)}</td>
                       <td className="py-2 text-xs">{duration(Math.floor(r.durationMs / 1000))}</td>
                       <td className="py-2"><Badge tone="ok">{L('فعال', 'active')}</Badge></td>
@@ -183,7 +162,7 @@ function Online({ can }: { can: Can }) {
                 <div key={r.id} className="rounded-xl border border-line/70 bg-panel2/40 p-3 text-sm">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold">{r.userId ? r.username : L('نامشخص', 'Unknown')}</span>
-                    <Badge tone={protoTone(r.protocol)} className="uppercase">{r.protocol || '?'}</Badge>
+                    <Badge tone={protocolTone(r.protocol)} className="uppercase">{r.protocol || '?'}</Badge>
                   </div>
                   <div className="ltr mt-1 font-mono text-xs">{r.sourceIp ?? '—'}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -264,10 +243,10 @@ function History() {
                   <td className="py-2">{r.username || <span className="text-muted">—</span>}</td>
                   <td className="ltr py-2 font-mono text-xs">{r.source_ip ?? '—'}</td>
                   <td className="py-2 text-xs">{r.isp ?? 'Unknown'} <span className="text-muted">{r.asn ?? ''}</span></td>
-                  <td className="py-2"><Badge tone={protoTone(r.protocol)} className="uppercase">{r.protocol || '?'}</Badge></td>
+                  <td className="py-2"><Badge tone={protocolTone(r.protocol)} className="uppercase">{r.protocol || '?'}</Badge></td>
                   <td className="py-2 text-xs text-muted">{dateTime(r.started_at)}</td>
                   <td className="py-2 text-xs text-muted">{r.ended_at ? dateTime(r.ended_at) : L('فعال', 'active')}</td>
-                  <td className="py-2 text-xs">{r.ended_at ? reasonLabel(r.close_reason) : '—'}</td>
+                  <td className="py-2 text-xs">{r.ended_at ? closeReasonLabel(r.close_reason) : '—'}</td>
                 </tr>
               ))}
             </tbody>

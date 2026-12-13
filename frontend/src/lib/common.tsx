@@ -38,6 +38,30 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
   );
 }
 
+/** Close reasons written by the connection service: the same wording on the Connections and Devices pages. */
+export const CLOSE_REASONS: Record<string, string> = {
+  normal: L('قطع عادی', 'Normal disconnect'),
+  connection_limit: L('محدودیت اتصال', 'Connection limit'),
+  user_disabled: L('غیرفعال‌شدن کاربر', 'User disabled'),
+  expired: L('انقضا یا اتمام حجم', 'Expired / quota'),
+  server_restart: L('ری‌استارت سرور', 'Server restart'),
+  network: L('قطعی شبکه', 'Network interruption'),
+  unknown: L('نامشخص', 'Unknown')
+};
+
+export function closeReasonLabel(r: string | null | undefined): string {
+  if (!r) return '—';
+  return CLOSE_REASONS[r] ?? r;
+}
+
+/** Tone of a protocol badge; one mapping for every connection table. */
+export function protocolTone(p: string): 'accent' | 'blue' | 'warn' | 'default' {
+  if (p === 'vless') return 'accent';
+  if (p === 'vmess') return 'blue';
+  if (p === 'trojan') return 'warn';
+  return 'default';
+}
+
 /** QR code rendered on the server (SVG), shown in a modal. */
 export function QrButton({ text, title }: { text: string; title?: string }) {
   const [open, setOpen] = useState(false);

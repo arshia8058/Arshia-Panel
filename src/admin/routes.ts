@@ -41,6 +41,9 @@ const userBody = z.object({
   deviceLimit: z.number().int().min(0).max(1000).default(0),
   /** Per-user switch for the connection limit (absent on create = the panel default from Settings). */
   connLimitEnabled: z.boolean().optional(),
+  /** Bandwidth caps for the whole user in Mbps (0 = unlimited); the Sudoku core enforces them per account. */
+  downloadMbps: z.number().int().min(0).max(100_000).default(0),
+  uploadMbps: z.number().int().min(0).max(100_000).default(0),
   note: z.string().max(1000).default(''),
   resetPeriod: z.enum(RESET_PERIODS).default('none'),
   // the two end-of-service texts; an empty value means "use the owner default"
@@ -71,6 +74,8 @@ function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
   if (b.allowedTransports !== undefined) out.allowedTransports = b.allowedTransports;
   if (b.deviceLimit !== undefined) out.deviceLimit = b.deviceLimit;
   if (b.connLimitEnabled !== undefined) out.connLimitEnabled = b.connLimitEnabled;
+  if (b.downloadMbps !== undefined) out.downloadMbps = b.downloadMbps;
+  if (b.uploadMbps !== undefined) out.uploadMbps = b.uploadMbps;
   if (b.note !== undefined) out.note = b.note;
   if (b.resetPeriod !== undefined) out.resetPeriod = b.resetPeriod;
   if (b.quotaMsgTitle !== undefined) out.quotaMsgTitle = b.quotaMsgTitle;
@@ -290,7 +295,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       };
       const u = isOperator(req) ? ctx.operators.withReservation(adminId, input.quotaBytes ?? 0, create) : create();
       if (u.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
       if (isOperator(req)) ctx.operators.record(adminId, adminId, actor(req), 'user.create', 0, input.quotaBytes ?? 0, u.username);
       db.flush();
@@ -363,7 +368,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         try { await core.sudoku.syncUser({ username: cur.username, quotaBytes: cur.quotaBytes, expireAt: cur.expireAt, allowed: false, canConnect: false }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
       if (hadSudoku || hasSudoku) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: hasSudoku, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: hasSudoku, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
       if (cur.createdBy != null && nextQuota !== undefined && nextQuota !== cur.quotaBytes && !cur.quotaReleased) {
         ctx.operators.record(cur.createdBy, me(req).id, actor(req), nextQuota > cur.quotaBytes ? 'user.quota_add' : 'user.quota_cut', cur.quotaBytes, nextQuota, u.username);
@@ -405,7 +410,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       users.setStatus(id, 'active');
       const u = users.get(id);
       if (u?.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true, bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     });
     userAction('renew', async (id, b) => {
@@ -417,7 +422,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       db.flush();
       const nu = users.get(id)!;
       if (nu.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold' }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        try { await core.sudoku.syncUser({ username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold', bandwidthUp: nu.uploadMbps, bandwidthDown: nu.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     }, z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
     userAction('reset-traffic', (id) => users.resetTraffic(id));
@@ -456,7 +461,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     // Live sessions measured by the gateway (one row per real transport connection, never per IP).
     s.get('/api/admin/connections', { preHandler: perm('dashboard.read') }, async (req) => {
       const q = parseBody(
-        z.object({ search: z.string().max(128).optional(), isp: z.string().max(128).optional(), country: z.string().max(8).optional(), protocol: z.string().max(20).optional(), sort: z.enum(['newest', 'oldest', 'user', 'duration']).optional() }),
+        z.object({ search: z.string().max(128).optional(), userId: z.coerce.number().int().positive().optional(), ip: z.string().max(64).optional(), isp: z.string().max(128).optional(), country: z.string().max(8).optional(), protocol: z.string().max(20).optional(), sort: z.enum(['newest', 'oldest', 'user', 'duration']).optional() }),
         req.query
       );
       // a stale snapshot is refreshed in the background; the response never waits on the core
@@ -465,7 +470,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
 
     s.get('/api/admin/connections/history', { preHandler: perm('dashboard.read') }, async (req) => {
-      const q = parseBody(z.object({ userId: z.coerce.number().int().positive().optional(), page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(128).optional() }), req.query);
+      const q = parseBody(z.object({ userId: z.coerce.number().int().positive().optional(), page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(128).optional(), ip: z.string().max(64).optional() }), req.query);
       return core.conns.history(q);
     });
 

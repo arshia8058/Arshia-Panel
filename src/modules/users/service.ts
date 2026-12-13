@@ -52,6 +52,10 @@ export interface UserRow {
   deviceLimit: number;
   /** Per-user switch for the simultaneous-connection limit. */
   connLimitEnabled: boolean;
+  /** Bandwidth cap in Mbps for the whole user (every device together); 0 = unlimited. */
+  downloadMbps: number;
+  /** Bandwidth cap in Mbps for the whole user; 0 = unlimited. */
+  uploadMbps: number;
   note: string;
   lastActivityAt: number | null;
 }
@@ -68,6 +72,9 @@ export interface UserInput {
   allowedTransports?: string[];
   deviceLimit: number;
   connLimitEnabled?: boolean;
+  /** Bandwidth caps in Mbps (0 = unlimited). Applied by the cores that can shape per user. */
+  downloadMbps?: number;
+  uploadMbps?: number;
   note: string;
   resetPeriod: (typeof RESET_PERIODS)[number];
   createdBy?: number | null;
@@ -182,6 +189,8 @@ export class UserService {
       expiryMsgTitle: r.expiry_msg_title ?? '',
       expiryMsgBody: r.expiry_msg_body ?? '',
       deviceLimit: r.device_limit,
+      downloadMbps: Number(r.download_mbps ?? 0),
+      uploadMbps: Number(r.upload_mbps ?? 0),
       connLimitEnabled: !!r.conn_limit_enabled,
       note: r.note,
       lastActivityAt: r.last_activity_at
@@ -316,13 +325,14 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled, note,
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled,
+          download_mbps, upload_mbps, note,
           quota_msg_title, quota_msg_body, expiry_msg_title, expiry_msg_body, sub_token_hash, sub_token_enc)
-         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(creds)), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
         JSON.stringify(protocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
-        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note,
+        i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.downloadMbps ?? 0, i.uploadMbps ?? 0, i.note,
         i.quotaMsgTitle ?? '', i.quotaMsgBody ?? '', i.expiryMsgTitle ?? '', i.expiryMsgBody ?? '', sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
@@ -337,12 +347,13 @@ export class UserService {
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, activated_at, quota_bytes, used_up, used_down, lifetime_used, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, device_limit, conn_limit_enabled, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, device_limit, conn_limit_enabled,
+          download_mbps, upload_mbps, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(i.creds)), i.status === 'suspended' ? 'suspended' : 'active', i.createdAt || now, now, i.expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0,
         i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols),
         JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []), i.configCount ?? 0,
-        i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
+        i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.downloadMbps ?? 0, i.uploadMbps ?? 0, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(i.subToken), now);
     return id;
@@ -373,6 +384,8 @@ export class UserService {
     if (patch.configCount !== undefined) set('config_count', patch.configCount);
     if (patch.deviceLimit !== undefined) set('device_limit', patch.deviceLimit);
     if (patch.connLimitEnabled !== undefined) set('conn_limit_enabled', patch.connLimitEnabled ? 1 : 0);
+    if (patch.downloadMbps !== undefined) set('download_mbps', patch.downloadMbps);
+    if (patch.uploadMbps !== undefined) set('upload_mbps', patch.uploadMbps);
     if (patch.note !== undefined) set('note', patch.note);
     if (patch.quotaMsgTitle !== undefined) set('quota_msg_title', patch.quotaMsgTitle);
     if (patch.quotaMsgBody !== undefined) set('quota_msg_body', patch.quotaMsgBody);

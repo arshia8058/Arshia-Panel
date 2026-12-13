@@ -91,6 +91,8 @@ export interface LiveSession {
 
 export interface ConnectionRow {
   id: string;
+  /** Which adapter accepted this session: the gateway relay (Xray) or the MTProto handshake. */
+  source: 'xray' | 'mtproto';
   userId: number | null;
   username: string | null;
   protocol: string;
@@ -111,6 +113,10 @@ export interface ConnectionRow {
 
 export interface ListOptions {
   search?: string;
+  /** Exact user id (the UI's user filter). */
+  userId?: number;
+  /** Exact source IP (the UI's IP filter); a prefix/partial match stays in `search`. */
+  ip?: string;
   isp?: string;
   country?: string;
   protocol?: string;
@@ -489,6 +495,7 @@ export class ConnectionService {
   private row(s: LiveSession): ConnectionRow {
     return {
       id: s.id,
+      source: s.source,
       userId: s.userId,
       username: s.username,
       protocol: s.protocol,
@@ -516,6 +523,8 @@ export class ConnectionService {
       const q = opts.search.toLowerCase();
       rows = rows.filter((r) => (r.username ?? '').toLowerCase().includes(q) || (r.sourceIp ?? '').toLowerCase().includes(q) || (r.isp ?? '').toLowerCase().includes(q) || (r.asn ?? '').toLowerCase().includes(q));
     }
+    if (opts.userId != null) rows = rows.filter((r) => r.userId === opts.userId);
+    if (opts.ip) rows = rows.filter((r) => (r.sourceIp ?? '') === opts.ip);
     if (opts.isp) rows = rows.filter((r) => (r.isp ?? '') === opts.isp);
     if (opts.country) rows = rows.filter((r) => (r.country ?? '') === opts.country);
     if (opts.protocol) rows = rows.filter((r) => r.protocol === opts.protocol);
@@ -592,7 +601,7 @@ export class ConnectionService {
   }
 
   /** Durable history (survives a panel or Xray restart). */
-  history(opts: { userId?: number; page?: number; pageSize?: number; search?: string }): { items: any[]; total: number } {
+  history(opts: { userId?: number; page?: number; pageSize?: number; search?: string; ip?: string }): { items: any[]; total: number } {
     const page = Math.max(1, opts.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, opts.pageSize ?? 25));
     const where: string[] = [];
@@ -600,6 +609,10 @@ export class ConnectionService {
     if (opts.userId != null) {
       where.push('user_id = ?');
       args.push(opts.userId);
+    }
+    if (opts.ip) {
+      where.push('source_ip = ?');
+      args.push(opts.ip);
     }
     if (opts.search) {
       where.push('(username LIKE ? OR source_ip LIKE ? OR isp LIKE ?)');
@@ -614,6 +627,9 @@ export class ConnectionService {
       items = this.d.db
         .prepare(`SELECT * FROM connection_sessions ${w} ORDER BY started_at DESC LIMIT ? OFFSET ?`)
         .all(...args, pageSize, (page - 1) * pageSize) as any[];
+      // The table has no source column: mtproto is the only non-gateway writer (it stores protocol 'mtproto'),
+      // so any other protocol was relayed by the Xray gateway. Exposed so both tabs read the same field.
+      items = items.map((r) => ({ ...r, source: r.protocol === 'mtproto' ? 'mtproto' : 'xray' }));
     } catch {
       /* not migrated */
     }

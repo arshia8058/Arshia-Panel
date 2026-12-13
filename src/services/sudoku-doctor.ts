@@ -235,7 +235,20 @@ export async function diagnoseSudoku(core: DoctorCore, opts: { userId?: number |
     }
   }
 
-  // 13 — what only the owner's device can prove
+  // 13 — the client core must actually know the protocol: a Clash/Mihomo build older than 1.19.17 does not have
+  // a `sudoku` outbound, so it drops the node without an error the panel can see. This is a client-side fact the
+  // panel cannot detect (the subscription carries no core version), so it is stated instead of guessed.
+  steps.push(
+    step(
+      'core-version',
+      'Client core version',
+      'NOT_VERIFIED',
+      'Clash/Mihomo needs a build with the Sudoku outbound (mihomo v1.19.17 or newer); FlClash bundles its own core, so its version decides this',
+      'If the node is missing while other nodes load, the client core is too old — update the app (or use sing-box/Xray apps for the other configs). The panel never disguises Sudoku as another protocol to work around this.'
+    )
+  );
+
+  // 14 — what only the owner's device can prove
   steps.push(step('client', 'Real client connection', 'NOT_VERIFIED', 'needs a Mihomo build on your own device; the panel cannot and must not dial the proxy', 'Import the clash link below, pick the Sudoku proxy and open a page; then check traffic here.'));
 
   const overall = steps.some((x) => x.state === 'FAIL') ? 'broken' : steps.some((x) => x.state === 'WARNING') ? 'attention' : 'ready';

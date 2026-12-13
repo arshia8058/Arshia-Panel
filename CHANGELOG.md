@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.14.0] - 2026-12-13
+Four features: the public subscription page joins the panel's design system, a real Devices section, per-user
+bandwidth caps, and an honest answer about Sudoku in Clash clients.
+- **Sub Link.** `/sub/:token` is now built from the panel's own design language — flat hairline surfaces, the same
+  palette (dark `rgb(6,9,11)` / light `rgb(246,246,245)`), the same radius scale, mono micro-keys, Vazirmatn first in
+  the font stack — with a light/dark pair that follows `prefers-color-scheme`. It still renders only that user's own
+  data: quota, expiry, links, MTProto deep link and the client-app catalog, never anything from the admin side.
+  Verified at 390 px and 1440 px: `scrollWidth === clientWidth`, no control under 36 px.
+- **Devices (`دستگاه‌های متصل`).** A dedicated section on top of the real connection data: *Active devices* and
+  *Connection history*, filters by user and by exact source IP, per-row detail, per-session disconnect (through the
+  core) and per-user "close everything". Connection id, start time, last activity, duration, bytes, protocol, real
+  source IP and its country/ISP all come from the backend's own session records, so a tunnel is attributed to the
+  user who owns the account — never guessed from a shared IP. The **client application is reported as Unknown**:
+  the panel sees the transport, not the app, and guessing it from the protocol would be fiction.
+- **Per-user speed limits.** Every user now carries `downloadMbps` / `uploadMbps` (0 = unlimited), independent of each
+  other and shared by every device of that account — the limit lives on the account, not on a config, so adding a
+  config cannot raise it. The **Sudoku core enforces them for real**: the panel writes the pair into the core's own
+  config (`bandwidth: [download, upload]`), verified by test against the generated `config.json`. **Xray-core has no
+  per-user rate limit at all** (only `connIdle`/`uplinkOnly`/`downlinkOnly` timeouts and buffer sizes), so for Xray
+  configs the value is stored and shown but NOT enforced — the user form says so in plain words instead of pretending.
+  Backup export/import carries the new fields.
+- **Sudoku in Clash clients.** The Clash profile has always emitted mihomo's native `type: sudoku` (no fake node, no
+  pretending it is VLESS/Trojan). The node is missing in FlClash because the Sudoku outbound only exists in mihomo
+  **v1.19.17 and newer**, and FlClash ships its own bundled core: an older one silently drops the node. The Sudoku
+  doctor now states that minimum version as an explicit step instead of leaving the user guessing; there is no
+  legitimate compatibility shim, and the panel will not invent one.
+
 ## [1.13.2] - 2026-12-13
 Hardening release from an adversarial audit of the public surface (login, sessions, API limits, transport).
 - **A stranger can no longer lock the owner out.** The failed-login counter was keyed by username alone, so five bad
