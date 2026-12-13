@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApi } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
-import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
+import { Badge, Button, Card, Field, Input, Loading, Modal, NumberInput, PageHeader, Select, Tabs, Textarea, Toggle, useConfirm, usePrompt, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, fa } from '../lib/format';
 import type { Can } from '../App';
@@ -174,6 +174,7 @@ function Admins() {
   const [add, setAdd] = useState<any>(null);
   const toast = useToast();
   const confirm = useConfirm();
+  const prompt = usePrompt();
   if (!data) return <Loading />;
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); reload(); } catch (e) { toast((e as Error).message, 'bad'); } };
   return (
@@ -193,10 +194,10 @@ function Admins() {
           <span className="text-xs text-muted">{L('آخرین ورود', 'last login')}: {ago(a.lastLoginAt)}</span>
           <Select className="ms-auto w-32" value={a.role} onChange={(e) => act(() => put(`/api/admin/admins/${a.id}`, { role: e.target.value }))}>{data.roles.map((r: string) => <option key={r}>{r}</option>)}</Select>
           {a.role !== 'owner' && (
-            <Button size="sm" variant="ghost" onClick={() => { const v = prompt(L('سقف کانفیگ (-1 = نامحدود)', 'Config limit (-1 = unlimited)'), String(a.configLimit)); if (v !== null && v !== '') act(() => put(`/api/admin/admins/${a.id}`, { configLimit: Number(v) })); }}>{L('سقف', 'Limit')}</Button>
+            <Button size="sm" variant="ghost" onClick={async () => { const v = await prompt({ title: L('سقف کانفیگ', 'Config limit'), label: L('تعداد کانفیگ (-1 = نامحدود)', 'Number of configs (-1 = unlimited)'), hint: a.username, value: String(a.configLimit), type: 'number', min: -1, confirmText: L('ذخیره', 'Save') }); if (v !== null && v !== '') act(() => put(`/api/admin/admins/${a.id}`, { configLimit: Number(v) })); }}>{L('سقف', 'Limit')}</Button>
           )}
           <Button size="sm" variant="ghost" onClick={() => act(() => put(`/api/admin/admins/${a.id}`, { disabled: !a.disabled }))}>{a.disabled ? L('فعال', 'Enable') : L('غیرفعال', 'Disable')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => { const p = prompt(L('رمز جدید', 'New password')); if (p) act(() => put(`/api/admin/admins/${a.id}`, { password: p })); }}>{L('رمز جدید', 'Reset password')}</Button>
+          <Button size="sm" variant="ghost" onClick={async () => { const p = await prompt({ title: L('رمز جدید', 'New password'), label: L('رمز عبور جدید', 'New password'), hint: a.username, value: '', confirmText: L('تغییر رمز', 'Set password') }); if (p) act(() => put(`/api/admin/admins/${a.id}`, { password: p })); }}>{L('رمز جدید', 'Reset password')}</Button>
           <Button size="sm" variant="ghost" icon="trash" onClick={async () => { if (await confirm({ title: L('حذف مدیر', 'Delete admin'), message: a.username, danger: true })) act(() => del(`/api/admin/admins/${a.id}`)); }} />
         </div>
       ))}
