@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { get, post, onUnauthorized } from './lib/api';
 import { useHashRoute } from './lib/hooks';
 import { Layout, NAV } from './components/Layout';
-import { ConfirmProvider, Loading, PromptProvider, ToastProvider } from './components/ui';
+import { ConfirmProvider, Loading, ToastProvider } from './components/ui';
 import { L } from './lib/i18n';
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
@@ -83,32 +83,30 @@ export function App() {
   return (
     <ToastProvider>
       <ConfirmProvider>
-        <PromptProvider>
-          {!status.authenticated ? (
-            <LoginPage setup={status.setupRequired} instanceName={status.instanceName} onDone={refresh} />
-          ) : (
-            <Layout
-              route={route}
-              onNavigate={navigate}
-              username={status.username ?? ''}
-              role={status.role ?? ''}
-              permissions={status.permissions}
-              online={online}
-              version={status.version}
-              onLogout={async () => {
-                try {
-                  await post('/api/auth/logout');
-                } finally {
-                  refresh();
-                }
-              }}
-            >
-              <Suspense fallback={<Loading />}>
-                <Page route={route} navigate={navigate} role={status.role ?? ''} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
-              </Suspense>
-            </Layout>
-          )}
-        </PromptProvider>
+        {!status.authenticated ? (
+          <LoginPage setup={status.setupRequired} instanceName={status.instanceName} onDone={refresh} />
+        ) : (
+          <Layout
+            route={route}
+            onNavigate={navigate}
+            username={status.username ?? ''}
+            role={status.role ?? ''}
+            permissions={status.permissions}
+            online={online}
+            version={status.version}
+            onLogout={async () => {
+              try {
+                await post('/api/auth/logout');
+              } finally {
+                refresh();
+              }
+            }}
+          >
+            <Suspense fallback={<Loading />}>
+              <Page route={route} navigate={navigate} role={status.role ?? ''} can={(p) => status.permissions.includes(p)} onChanged={refresh} />
+            </Suspense>
+          </Layout>
+        )}
       </ConfirmProvider>
     </ToastProvider>
   );
