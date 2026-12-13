@@ -238,5 +238,9 @@ the same code shape as the password dialog, but it is reported as untested, not 
   (`rounded-xl`/`rounded-lg`, `bg-panel2/30..40`, `text-muted`) with the v2 tokens. They resolve to the
   same palette (`panel2`→`s2`, `muted`→`fg3`), so nothing is broken — but they are not yet visually
   consistent with the dashboard/users/protocols pages.
-* Phase 10 release gate: not met. No push, no release.
+* Phase 10 release gate: **v1.16.0 was published on the owner's explicit instruction**, with the two
+  items above disclosed as not-verified in `CHANGELOG.md` and in the release report rather than claimed
+  as passing. Gate evidence that did run: typecheck 0, full suite 443 passed / 31 skipped, both builds 0,
+  CI 5/5 jobs green, Release workflow 7/7 jobs green, and the downloaded ZIP checked for version and for
+  markers only the new code has.
 
