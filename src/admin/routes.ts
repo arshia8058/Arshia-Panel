@@ -947,27 +947,41 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       activity.log('admin', actor(req), 'sudoku.user.delete', id, null, req.ip);
       return { ok: true };
     });
+    /**
+     * Single source of truth for the Sudoku public endpoint (manual export *and* subscription links use it).
+     * It is the address the server can actually be dialled on — an A-record name or the public IP — with the
+     * core's own listening port; never the panel's HTTPS/edge hostname.
+     */
+    const sudokuPublicEndpoint = () => {
+      const host = (core.sudokuLinkHost() || '').trim();
+      const port = core.sudoku.port();
+      const authority = host ? `${host}:${port}` : '';
+      const warning = authority
+        ? null
+        : 'آدرس عمومی Sudoku مشخص نیست: در تنظیمات شبکه، نام دامنه (A) یا IP عمومی را تعیین کنید';
+      return { host, port, authority, warning };
+    };
+
     s.post('/api/admin/sudoku/users/:id/export-link', { preHandler: perm('protocols.manage') }, async (req) => {
       const id = String((req.params as any).id);
-      const b = parseBody(z.object({ publicHost: z.string().trim().max(253).default('') }), req.body ?? {});
+      // The public endpoint is decided here, once, from the panel's own configuration — never by the browser:
+      // a Cloudflare/edge hostname plus the raw Sudoku port is not a reachable endpoint. `publicHost` is accepted
+      // for older callers but ignored on purpose.
+      parseBody(z.object({ publicHost: z.string().trim().max(253).optional() }), req.body ?? {});
       try {
-        const host = b.publicHost || core.sudokuLinkHost();
-        const port = core.sudoku.port();
-        const ph = host ? `${host}:${port}` : '';
-        const link = await core.sudoku.exportUserLink(id, ph);
-        return { link };
+        const { authority, warning } = sudokuPublicEndpoint();
+        const link = core.sudoku.exportUserLink(id, authority);
+        return { link, endpoint: authority || null, warning };
       } catch (e) {
         throw new HttpError(400, (e as Error).message);
       }
     });
     s.post('/api/admin/sudoku/export-link', { preHandler: perm('protocols.manage') }, async (req) => {
-      const b = parseBody(z.object({ publicHost: z.string().trim().max(253).default('') }), req.body ?? {});
+      parseBody(z.object({ publicHost: z.string().trim().max(253).optional() }), req.body ?? {});
       try {
-        const host = b.publicHost || core.sudokuLinkHost();
-        const port = core.sudoku.port();
-        const ph = host ? `${host}:${port}` : '';
-        const link = await core.sudoku.exportLink(ph);
-        return { link };
+        const { authority, warning } = sudokuPublicEndpoint();
+        const link = await core.sudoku.exportLink(authority);
+        return { link, endpoint: authority || null, warning };
       } catch (e) {
         throw new HttpError(400, (e as Error).message);
       }

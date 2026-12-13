@@ -46,7 +46,7 @@ bandwidth caps, and an honest answer about Sudoku in Clash clients.
   Backup export/import carries the new fields.
 - **Sudoku in Clash clients.** The Clash profile has always emitted mihomo's native `type: sudoku` (no fake node, no
   pretending it is VLESS/Trojan). The node is missing in FlClash because the Sudoku outbound only exists in mihomo
-  **v1.19.17 and newer**, and FlClash ships its own bundled core: an older one silently drops the node. The Sudoku
+  **v1.19.31 and newer**, and FlClash ships its own bundled core: an older one silently drops the node. The Sudoku
   doctor now states that minimum version as an explicit step instead of leaving the user guessing; there is no
   legitimate compatibility shim, and the panel will not invent one.
 
@@ -192,8 +192,9 @@ Sudoku is a first-class proxy in Mihomo/Clash.Meta profiles.
   `table-type`, `httpmask` (disable/mode/tls/host/path-root/multiplex) and `enable-pure-downlink`, all
   taken from that user's `sudoku://` link. Nothing is disguised as Shadowsocks, VLESS or Trojan, and a
   link that cannot be parsed is dropped instead of emitted half-built.
-- **Compatibility:** `type: sudoku` first appears in **Mihomo v1.19.17**; the panel's default
-  `httpmask.mode: auto` needs a newer build, so **v1.19.22 or newer is recommended**. Classic Clash
+- **Compatibility:** `type: sudoku` first appears in Mihomo v1.19.17, but the current server core (v0.5.2-1) speaks
+  the 0.5 KIP handshake, which Mihomo only adopted in **v1.19.31** — that is the minimum; older builds fail the
+  handshake with "Failed to read KIP message: EOF". Classic Clash
   (dreamacro) has no Sudoku type and will not load such a profile.
 - **Unchanged elsewhere:** Xray and sing-box exports still exclude Sudoku, v2rayNG/Happ/Streisand and
   sing-box clients never receive it, and the Shadowsocks/VLESS/Trojan output is untouched.

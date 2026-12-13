@@ -161,7 +161,7 @@ export function SudokuPage({ can }: { can: Can }) {
                 <div className="ms-auto flex gap-1">
                   {manage && <Button size="sm" variant="ghost" onClick={async () => {
                   try {
-                    const r = await post<any>(`/api/admin/sudoku/users/${u.id}/export-link`, { publicHost: window.location.hostname });
+                    const r = await post<any>(`/api/admin/sudoku/users/${u.id}/export-link`, {});
                     if (r.link) { await navigator.clipboard.writeText(r.link).catch(() => {}); toast(L('لینک کپی شد', 'Link copied')); }
                   } catch (e) { toast((e as Error).message, 'bad'); }
                 }}>{L('Export', 'Export')}</Button>}

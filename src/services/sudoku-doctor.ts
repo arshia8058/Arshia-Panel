@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { render } from '../modules/subscriptions/formats.js';
+import { SUDOKU_CORE_VERSION, SUDOKU_MIN_MIHOMO } from './sudoku.js';
 
 /** One line of the Sudoku self-test. `detail` never carries key material, tokens or secrets. */
 export interface DiagStep {
@@ -35,6 +36,7 @@ export interface DoctorCore {
     listUsers(): Array<{ id: string; alias: string; blocked?: boolean; expiresAt?: number | null }>;
     fetchUsers(): Promise<any>;
     exportUserLink(userId: string, publicHost: string): string;
+    recentLog(lines?: number): string;
   };
   sudokuLinkHost(): string;
   protocolEnabled(p: string): boolean;
@@ -235,15 +237,40 @@ export async function diagnoseSudoku(core: DoctorCore, opts: { userId?: number |
     }
   }
 
-  // 13 — the client core must actually know the protocol: a Clash/Mihomo build older than 1.19.17 does not have
-  // a `sudoku` outbound, so it drops the node without an error the panel can see. This is a client-side fact the
-  // panel cannot detect (the subscription carries no core version), so it is stated instead of guessed.
+  // 12b — a listening port is not a handshake: the core's own log is the only place a failed KIP exchange shows up
+  try {
+    const log = String(core.sudoku.recentLog?.(200) ?? '');
+    const signatures: Array<[RegExp, string, string]> = [
+      [/Failed to read KIP message/i, 'FAIL', 'KIP handshake failed: the client sent a KIP version this core does not speak — Mihomo older than ' + SUDOKU_MIN_MIHOMO + ' fails exactly like this'],
+      [/fallback/i, 'WARN', 'the core fell back to fallback_address — the TCP connection succeeds but carries no proxy traffic'],
+      [/handshake/i, 'WARN', 'handshake errors in the core log: check the client key and the AEAD method'],
+      [/auth|key mismatch|invalid key/i, 'FAIL', 'authentication failure: the client key does not match the account key'],
+      [/timeout|deadline exceeded/i, 'WARN', 'timeouts in the core log: check reachability of the public endpoint'],
+      [/panic|fatal/i, 'FAIL', 'the core reported a fatal error; see the log excerpt below']
+    ];
+    const hit = signatures.find(([re]) => re.test(log));
+    if (hit) {
+      const excerpt = log.split('\n').filter((l) => hit[0].test(l)).slice(-2).join(' | ').slice(0, 240);
+      steps.push(step('handshake', 'KIP handshake in the core log', hit[1] as any, hit[2], excerpt));
+    } else if (log.trim()) {
+      steps.push(step('handshake', 'KIP handshake in the core log', 'PASS', 'no handshake failure signature in the last 200 log lines'));
+    } else {
+      steps.push(step('handshake', 'KIP handshake in the core log', 'NOT_VERIFIED', 'the core has written no log yet (it has not accepted a connection)'));
+    }
+  } catch (e) {
+    steps.push(step('handshake', 'KIP handshake in the core log', 'NOT_VERIFIED', `log unreadable: ${(e as Error).message}`));
+  }
+
+  // 13 — the client core must match the server core: Sudoku v0.5.2-1 speaks the 0.5 KIP handshake and Mihomo only
+  // adopted that dependency in 1.19.31. Older builds fail with "Failed to read KIP message: EOF" and fall back to
+  // 127.0.0.1:80 — a TCP connection that carries no traffic. The panel cannot read the client's core version, so
+  // the requirement is stated instead of guessed.
   steps.push(
     step(
       'core-version',
       'Client core version',
       'NOT_VERIFIED',
-      'Clash/Mihomo needs a build with the Sudoku outbound (mihomo v1.19.17 or newer); FlClash bundles its own core, so its version decides this',
+      `Clash/Mihomo ${SUDOKU_MIN_MIHOMO} or newer is required (server core ${SUDOKU_CORE_VERSION}); older builds fail the KIP handshake with EOF and fall back to 127.0.0.1:80`,
       'If the node is missing while other nodes load, the client core is too old — update the app (or use sing-box/Xray apps for the other configs). The panel never disguises Sudoku as another protocol to work around this.'
     )
   );

@@ -8,6 +8,15 @@ import type { SecretBox } from '../security/crypto.js';
 import type { LogService } from './logging.js';
 
 const RELEASE_URL = 'https://github.com/SUDOKU-ASCII/sudoku/releases/download/v0.5.2-1/sudoku-linux-amd64.tar.gz';
+
+/**
+ * Client compatibility: Sudoku cores before 0.5.0 and Mihomo builds older than 1.19.31 disagree on the KIP
+ * handshake — the client fails with "Failed to read KIP message: EOF" and the core silently falls back to
+ * 127.0.0.1:80, i.e. a TCP connection that carries no traffic. The panel ships core v0.5.2-1, so 1.19.31 is the
+ * real minimum: anything older is unsupported, not "untested".
+ */
+export const SUDOKU_CORE_VERSION = '0.5.2-1';
+export const SUDOKU_MIN_MIHOMO = '1.19.31';
 const DEFAULT_PORT = 8388;
 const DEFAULT_CONTROLLER_PORT = 29090;
 
@@ -601,6 +610,16 @@ export class SudokuService {
 
   findUserByAlias(alias: string): SudokuUser | undefined {
     return this.readUsers().find((u) => u.alias === alias);
+  }
+
+  /** Last `lines` lines of the core log (diagnostics only; never contains user keys). */
+  recentLog(lines = 120): string {
+    try {
+      const raw = fs.readFileSync(this.logFile, 'utf8');
+      return raw.split('\n').slice(-Math.max(1, lines)).join('\n');
+    } catch {
+      return '';
+    }
   }
 
   userCount(): number {
