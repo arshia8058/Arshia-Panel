@@ -1,0 +1,45 @@
+name: Sudoku real integration (manual)
+
+# Manual only: boots the real Sudoku core and dials it through real Mihomo clients on a GitHub runner.
+# Never triggered by a push — it starts proxy processes, which is exactly what the project host forbids.
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Comma-separated Mihomo versions'
+        required: false
+        default: '1.19.30,1.19.31,1.19.32,1.19.34'
+
+permissions:
+  contents: read
+
+jobs:
+  sudoku-e2e:
+    name: Sudoku core v0.5.2-1 vs Mihomo ${{ github.event.inputs.versions }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --fund=false
+      - name: Build server and web
+        run: npm run build
+      - name: Run the real Sudoku end-to-end test
+        env:
+          MIHOMO_VERSIONS: ${{ github.event.inputs.versions }}
+        run: node scripts/sudoku-e2e.mjs
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sudoku-e2e-logs
+          path: |
+            /tmp/sudoku-e2e-*/**/*.log
+            /tmp/sudoku-e2e-*/results.json
+          if-no-files-found: ignore
+          retention-days: 7
