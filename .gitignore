@@ -7,3 +7,6 @@ coverage/
 .DS_Store
 tests/.tmp/
 release/
+# local e2e harness (temp entry + its esbuild bundle), see docs/BROWSER-E2E.md
+.e2e-entry.ts
+.e2e-server.mjs
