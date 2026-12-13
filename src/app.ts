@@ -118,7 +118,14 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       status = 400;
       message = isGateway ? 'Invalid JSON body' : 'بدنهٔ JSON نامعتبر است';
     }
-    if (status >= 500) ctx.logs.event('error', 'http', `${req.method} ${req.url.split('?')[0]}: ${err.message}`);
+    if (status >= 500) {
+      // A 500 is a bug, not a user mistake: keep the stack in the log and hand the client a short id so the
+      // panel's message can be matched to this exact log line without exposing internals in the response.
+      const ref = `${req.method} ${req.url.split('?')[0]} @ ${new Date().toISOString()} #${Math.random().toString(36).slice(2, 8)}`;
+      ctx.logs.event('error', 'http', `${ref}: ${err.message}${err.stack ? `\n${err.stack}` : ''}`);
+      if (reply.sent || reply.raw.headersSent) return;
+      return reply.code(500).send({ error: message, code: err.code ?? null, ref });
+    }
     if (reply.sent || reply.raw.headersSent) return;
     return reply.code(status).send({ error: message, code: err.code ?? null });
   });

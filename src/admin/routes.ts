@@ -294,12 +294,22 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         return users.create({ ...input, createdBy: isOperator(req) ? adminId : null, configCount } as UserInput);
       };
       const u = isOperator(req) ? ctx.operators.withReservation(adminId, input.quotaBytes ?? 0, create) : create();
-      if (u.allowedProtocols.includes('sudoku')) {
-        try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+      // Everything after the insert runs inside one guard: `users.create` already put the row in memory, so if
+      // any later step (the activity row, the operator ledger entry, the disk flush) throws, the request must
+      // not leave a user behind that the client was told was never created.
+      try {
+        if (u.allowedProtocols.includes('sudoku')) {
+          try { await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
+        }
+        if (isOperator(req)) ctx.operators.record(adminId, adminId, actor(req), 'user.create', 0, input.quotaBytes ?? 0, u.username);
+        activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports, configs: configCount }, req.ip);
+        db.flush();
+      } catch (e) {
+        // roll the row back out of memory and persist that rollback; the operator's reservation is derived from
+        // the user rows (SUM over created_by), so removing the user frees the credit as well
+        try { users.delete(u.id); db.flush(); } catch { /* report the original failure, not the cleanup */ }
+        throw e;
       }
-      if (isOperator(req)) ctx.operators.record(adminId, adminId, actor(req), 'user.create', 0, input.quotaBytes ?? 0, u.username);
-      db.flush();
-      activity.log('admin', actor(req), 'users.create', u.username, { quotaGb: b.quotaGb, days: b.days, protocols: b.allowedProtocols, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports, configs: configCount }, req.ip);
       return { ...u, configCount };
     });
 
