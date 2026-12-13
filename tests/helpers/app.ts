@@ -4,12 +4,37 @@ import path from 'node:path';
 import { loadConfig } from '../../src/config.js';
 import { createContext, type AppContext } from '../../src/context.js';
 import { buildApp } from '../../src/app.js';
+import { SUDOKU_BIN, hasSudokuBin } from './sudoku-bin.js';
 import type { FastifyInstance } from 'fastify';
 
 export const ADMIN = { username: 'owner', password: 'Owner-Pass-123' };
 
+/**
+ * Integration and unit tests must never touch the network. The panel downloads the external Sudoku
+ * core from a GitHub release into <dataDir>/bin/sudoku the first time a user is written (every user
+ * carries the sudoku protocol by default, so createContext alone puts that download on the hot path
+ * of tests/integration/operators.test.ts and friends). Where a sandbox blocks GitHub the download
+ * hangs or fails, which used to stall the shared `beforeAll` past the test timeout and cascade into
+ * unrelated failures.
+ *
+ * So seed the data dir with a core *before* createContext(): the real binary when SUDOKU_BIN (or
+ * ./data/bin/sudoku) is set, otherwise a test-only stub that answers the panel's `-keygen` calls.
+ * Tests that exercise real Sudoku behaviour stay gated on SUDOKU_BIN and run against the real core,
+ * never the stub (see tests/helpers/sudoku-bin.ts).
+ */
+function seedSudokuBinary(dir: string): void {
+  const binDir = path.join(dir, 'bin');
+  fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+  const target = path.join(binDir, 'sudoku');
+  if (fs.existsSync(target)) return;
+  const source = hasSudokuBin() ? SUDOKU_BIN : path.join(process.cwd(), 'tests', 'helpers', 'sudoku-stub.mjs');
+  fs.copyFileSync(source, target);
+  fs.chmodSync(target, 0o755);
+}
+
 export async function makeApp(dataDir?: string): Promise<{ app: FastifyInstance; ctx: AppContext; dataDir: string; close: () => Promise<void> }> {
   const dir = dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'arshia-test-'));
+  seedSudokuBinary(dir);
   process.env.ADMIN_USERNAME = ADMIN.username;
   process.env.ADMIN_PASSWORD = ADMIN.password;
   const config = loadConfig({ dataDir: dir, quiet: true, webDir: path.join(dir, 'no-web'), selfUpdate: false, dbDriver: (process.env.DB_DRIVER as any) || 'auto' });
