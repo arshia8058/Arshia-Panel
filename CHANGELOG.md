@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.1] - 2026-12-14
+Operator credit at creation.
+
+- Settings → New admin now asks for the operator volume credit (GiB) and stores it in the same request. Before, an operator created there had 0 credit: every user creation with a real quota was refused with "operator credit is not enough", so no user and no quota were saved.
+- The admins create API accepts `quotaGb` for the operator role only; any other role is refused. Only the owner sets it, and it can never be below the reserved credit.
+- Verified with a real operator session: users of exactly 1, 5 and 10 GiB, an edit that moves only the difference (5 → 8 GiB), the reserved/free credit, the database row, and the subscription JSON all match. Admin creation is unchanged.
+
 ## [1.18.0] - 2026-12-14
 **CDN management: real provider API, real DNS, no decoration.**
 - New **CDN Management** section (`servers.manage`) with accounts, domains, DNS records, origins,

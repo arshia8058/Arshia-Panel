@@ -177,7 +177,7 @@ function Admins() {
   if (!data) return <Loading />;
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); reload(); } catch (e) { toast((e as Error).message, 'bad'); } };
   return (
-    <Card title={L('مدیران و نقش‌ها', 'Admins & roles')}      action={<div className="flex gap-2"><Button size="sm" variant="ghost" icon="refresh" onClick={() => act(async () => { const r = await post<any>('/api/admin/config-recount'); toast(`${fa(r.configs)} ${L('کانفیگ بازشماری شد', 'configs recounted')}`); })}>{L('بازشماری سهمیه', 'Recount quotas')}</Button><Button size="sm" icon="plus" onClick={() => setAdd({ username: '', password: '', role: 'operator', configLimit: 10 })}>{L('مدیر جدید', 'New admin')}</Button></div>}>
+    <Card title={L('مدیران و نقش‌ها', 'Admins & roles')}      action={<div className="flex gap-2"><Button size="sm" variant="ghost" icon="refresh" onClick={() => act(async () => { const r = await post<any>('/api/admin/config-recount'); toast(`${fa(r.configs)} ${L('کانفیگ بازشماری شد', 'configs recounted')}`); })}>{L('بازشماری سهمیه', 'Recount quotas')}</Button><Button size="sm" icon="plus" onClick={() => setAdd({ username: '', password: '', role: 'operator', configLimit: 10, quotaGb: 10 })}>{L('مدیر جدید', 'New admin')}</Button></div>}>
       <p className="mb-2 text-xs text-muted">{L('owner: همه‌چیز · admin: همه‌چیز جز مدیریت مدیران · operator: کاربران، اشتراک‌ها و کانفیگ‌ها · viewer: فقط مشاهده. سهمیهٔ کانفیگ را فقط owner تعیین می‌کند و اپراتور نمی‌تواند آن را تغییر دهد.', 'owner: everything · admin: all but admin management · operator: users, subscriptions, configs · viewer: read-only. The config quota is set by the owner only; an operator cannot change it.')}</p>
       {data.items.map((a: any) => (
         <div key={a.id} className="flex flex-wrap items-center gap-2 border-b border-line py-2 text-sm last:border-0">
@@ -201,11 +201,16 @@ function Admins() {
         </div>
       ))}
       {add && (
-        <Modal open onClose={() => setAdd(null)} title={L('مدیر جدید', 'New admin')} footer={<Button variant="primary" onClick={() => act(async () => { await post('/api/admin/admins', add); setAdd(null); })}>{L('ساخت', 'Create')}</Button>}>
+        <Modal open onClose={() => setAdd(null)} title={L('مدیر جدید', 'New admin')} footer={<Button variant="primary" onClick={() => act(async () => { const { quotaGb, ...rest } = add; await post('/api/admin/admins', add.role === 'operator' ? { ...rest, quotaGb: quotaGb ?? 0 } : rest); setAdd(null); })}>{L('ساخت', 'Create')}</Button>}>
           <div className="space-y-3">
             <Field label={L('نام کاربری', 'Username')}><Input className="ltr" value={add.username} onChange={(e) => setAdd({ ...add, username: e.target.value })} /></Field>
             <Field label={L('رمز', 'Password')}><Input type="password" className="ltr" value={add.password} onChange={(e) => setAdd({ ...add, password: e.target.value })} /></Field>
             <Field label={L('نقش', 'Role')}><Select value={add.role} onChange={(e) => setAdd({ ...add, role: e.target.value })}>{data.roles.map((r: string) => <option key={r}>{r}</option>)}</Select></Field>
+            {add.role === 'operator' && (
+              <Field label={L('اعتبار حجم (GiB)', 'Volume credit (GiB)')} hint={L('اپراتور تا این مقدار می‌تواند برای کاربرانش حجم رزرو کند. ۰ = بدون اعتبار (نمی‌تواند کاربر بسازد).', 'The operator can reserve user quotas up to this amount. 0 = no credit (cannot create users).')}>
+                <NumberInput value={add.quotaGb} onChange={(v) => setAdd({ ...add, quotaGb: v ?? 0 })} min={0} />
+              </Field>
+            )}
             {add.role !== 'owner' && add.role !== 'viewer' && (
               <Field label={L('سقف کانفیگ', 'Config limit')} hint={L('-1 = نامحدود (فقط با انتخاب صریح شما). مصرف بر اساس کانفیگ‌های واقعی است، نه تعداد کاربران.', '-1 = unlimited (only by your explicit choice). Usage counts real configs, not users.')}>
                 <NumberInput value={add.configLimit} onChange={(v) => setAdd({ ...add, configLimit: v ?? 0 })} min={-1} />

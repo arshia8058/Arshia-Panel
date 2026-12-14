@@ -1229,7 +1229,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           password: z.string().min(1).max(256),
           role: z.enum(ROLES),
           // -1 = unlimited; an explicit number is required for operators (the owner decides, PART 4)
-          configLimit: z.number().int().min(-1).max(1_000_000).optional()
+          configLimit: z.number().int().min(-1).max(1_000_000).optional(),
+          // the byte credit of a new operator, so it can allocate user quotas at once (only operators have credit)
+          quotaGb: z.number().min(0).max(1_000_000).optional()
         }),
         req.body
       );
@@ -1237,13 +1239,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       // an operator is always created with an explicit cap (-1 = unlimited, chosen by the owner); other roles default to -1
       const needsLimit = b.role === 'operator';
       if (needsLimit && b.configLimit === undefined) throw new HttpError(400, 'configLimit is required for an operator (-1 = unlimited)');
+      if (b.quotaGb !== undefined && b.role !== 'operator') throw new HttpError(400, 'only an operator has a volume credit');
       const limit = b.configLimit ?? -1;
       const { passwordProblems } = await import('../security/password.js');
       const prob = passwordProblems(b.password);
       if (prob) throw new HttpError(400, prob);
       const a = await ctx.auth.createAdmin(b.username, b.password, b.role, limit as number);
-      activity.log('admin', actor(req), 'admins.create', a.username, { role: b.role, configLimit: limit }, req.ip);
-      return a;
+      // an operator created here needs credit before it can reserve a user quota; without this the first create
+      // fails with "operator credit is not enough" and looks like the quota was not saved
+      if (b.role === 'operator' && b.quotaGb !== undefined) {
+        ctx.operators.setCredit(a.id, Math.round(b.quotaGb * GiB), { id: req.session!.admin.id, username: actor(req) });
+      }
+      activity.log('admin', actor(req), 'admins.create', a.username, { role: b.role, configLimit: limit, quotaGb: b.quotaGb }, req.ip);
+      return { ...a, credit: ctx.operators.credit(a.id) };
     });
     s.put('/api/admin/admins/:id', { preHandler: perm('admins.manage') }, async (req) => {
       const id = idParam(req);
