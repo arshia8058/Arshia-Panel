@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.17.0] - 2026-12-14
+**Design system v3 — "Obsidian Neon": deep black, neon green, soft corners everywhere.**
+- **One radius scale.** `--r-xs`…`--r-2xl` (6/8/10/12/14/20px) is now the single source of truth, read by both the CSS
+  component layer (`.card`, `.input`, `.chip`, `.board`, `.skeleton`) and the Tailwind radius utilities. Cards are
+  14px, inputs and buttons 10px, nav rows 12px, modals and sheets 20px, badges are pills. The previous build mixed
+  4/7/8/10/12/16px by hand, which is what made it read as square.
+- **Palette.** The base is a true black `#08090B` with a stepped surface scale (card `#0E1013` → raised `#131519` →
+  overlay `#181B1F`) and a recessed input tone. `#39FF88` neon green stays the only saturated fill; blue, amber and
+  red keep their meaning, and **violet** and **cyan** join as complementary accents (violet/cyan/amber/blue mark
+  protocol categories in the dashboard chart).
+- **Legibility.** Text and seam contrast raised across `fg2/fg3/fg4` and `line/line-strong`; the dark theme was
+  correct but faint on black.
+- **Depth instead of drawn borders.** Every surface carries one 1px top sheen, elevation grew softer and larger for
+  the things that genuinely float, and a subtle glass layer is used only for the mobile header and bottom bar.
+- **Shell.** The rail is no longer a full-height slab: the desktop rail, the mobile drawer and the mobile bottom bar
+  are floating rounded panels on the deep-black canvas. The drawer scrim blurs.
+- **Controls.** Checkboxes are styled by the panel (rounded, neon fill, dark tick) instead of the OS default. All
+  tables share one header treatment.
+- **Dashboard.** The KPI figures are larger (19px) so the numbers lead, and the protocol chart colours each protocol.
+- No route, API, permission or backend behaviour changed. The light theme mirrors the same spec.
+
 ## [1.16.3] - 2026-12-14
 **Fix: «خطای داخلی سرور» when creating a user after updating from v1.13.x.**
 - **Cause, reproduced.** v1.14.0 added `users.download_mbps` and `users.upload_mbps` inside the *body* of migration 7
