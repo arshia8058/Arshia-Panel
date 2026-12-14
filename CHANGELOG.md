@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.18.0] - 2026-12-14
+**CDN management: real provider API, real DNS, no decoration.**
+- New **CDN Management** section (`servers.manage`) with accounts, domains, DNS records, origins,
+  nameservers, SSL and proxy state. Two providers ship: **Cloudflare** (API v4) and **ArvanCloud**
+  (`napi.arvancloud.ir/cdn/4.0`). Adding a third is one adapter file plus one registry line.
+- **Provider adapter layer** (`src/modules/cdn/providers/`): each adapter owns its URL, auth header
+  and payload shape behind one `CdnProvider` contract and declares its real `capabilities`, so the UI
+  only offers a control the provider actually supports.
+- **Tokens** are verified against the provider *before* being stored, encrypted at rest with
+  AES-256-GCM, and never returned by any endpoint (the API exposes `tokenSet: true` only). Provider
+  errors carry the provider's status and message, never the request headers.
+- **Nameservers**: the panel shows the NS the provider requires, resolves the domain's live NS from
+  the host resolver and from 1.1.1.1 / 8.8.8.8, compares them set-wise, and reports
+  match / partial / mismatch / unknown with a per-resolver breakdown. It states plainly that the NS
+  change itself happens at the registrar and prints those steps — it does not pretend to do it.
+- **DNS records** (A, AAAA, CNAME, TXT, MX, SRV) are read live from the provider and created, edited,
+  deleted and proxy-toggled through its API. Nothing is mirrored locally, so the list is never stale.
+- **Origins** (host, IP, port, protocol, proxy) are stored per domain and turn into the A/AAAA record
+  the admin would create; multiple domains per account and multiple origins per domain are supported.
+- **Error handling**: an `HttpError` that carries a 5xx is now returned with its own message instead
+  of being masked as a generic 500 — a provider outage reads as "the provider answered 500", while
+  genuinely unexpected faults keep the masked 500 + `ref` behaviour.
+- Migration 14 adds `cdn_accounts`, `cdn_domains`, `cdn_origins`; additive and idempotent.
+- Tests: 50 hermetic tests (adapters with a faked fetch, NS logic with injected resolvers, full HTTP
+  integration incl. RBAC and token-leak checks) plus an opt-in `CDN_LIVE=1` file that probes the real
+  APIs. No existing behaviour, config or subscription path was changed.
+
 ## [1.17.2] - 2026-12-14
 **Subscription page polish.**
 - The client-app grid mixed button widths — cards with a deep link had three actions, cards without had two — so the
