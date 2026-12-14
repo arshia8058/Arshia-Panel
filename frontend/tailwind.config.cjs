@@ -29,6 +29,8 @@ module.exports = {
         accent: v('accent'),
         'accent-fg': v('accent-fg'),
         accent2: v('accent2'),
+        violet: v('accent3'),
+        cyan: v('accent4'),
         ok: v('ok'),
         warn: v('warn'),
         bad: v('bad'),
@@ -40,10 +42,20 @@ module.exports = {
         display: ['Alata', 'Instrument Sans Variable', 'Vazirmatn', 'system-ui', 'sans-serif'],
         mono: ['Spline Sans Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Vazirmatn', 'monospace']
       },
-      /* one tight radius scale for the whole product (no 20px pillows) */
-      borderRadius: { sm: '4px', DEFAULT: '8px', md: '10px', lg: '12px', xl: '16px', '2xl': '16px', '3xl': '16px', xl2: '10px' },
+      /* one radius scale for the whole product; the steps are CSS custom properties in index.css so the
+         component layer and the utility classes can never drift apart */
+      borderRadius: {
+        xs: 'var(--r-xs)',
+        sm: 'var(--r-sm)',
+        DEFAULT: 'var(--r-md)',
+        md: 'var(--r-md)',
+        lg: 'var(--r-lg)',
+        xl: 'var(--r-xl)',
+        '2xl': 'var(--r-2xl)',
+        '3xl': 'var(--r-2xl)'
+      },
       fontSize: { '2xs': ['11px', '1.5'], '2sm': ['12.5px', '1.55'] },
-      boxShadow: { e1: 'var(--shadow-1)', e2: 'var(--shadow-2)' },
+      boxShadow: { e1: 'var(--shadow-1)', e2: 'var(--shadow-2)', sheen: 'var(--sheen)' },
       keyframes: {
         fadeIn: { from: { opacity: 0, transform: 'translateY(4px)' }, to: { opacity: 1, transform: 'none' } },
         pop: { from: { opacity: 0, transform: 'scale(.97)' }, to: { opacity: 1, transform: 'none' } },

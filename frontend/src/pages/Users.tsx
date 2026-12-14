@@ -113,7 +113,7 @@ export function UsersPage({ can }: { can: Can }) {
                     <td className="p-3"><UserStatus s={u.effectiveStatus} /></td>
                     <td className="p-3">
                       <div className="ltr text-xs">{bytes(u.used)} / {u.quotaBytes ? bytes(u.quotaBytes) : '∞'}</div>
-                      {u.quotaBytes > 0 && <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-panel2"><div className="h-full bg-accent" style={{ width: `${Math.min(100, (u.used / u.quotaBytes) * 100)}%` }} /></div>}
+                      {u.quotaBytes > 0 && <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-s2"><div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(100, (u.used / u.quotaBytes) * 100)}%` }} /></div>}
                     </td>
                     <td className="p-3 text-xs">{expiryLabel(u)}</td>
                     {isOwner && <td className="hidden p-3 text-xs lg:table-cell"><span className={u.createdBy ? 'text-accent' : 'text-muted'}>{u.creatorName ?? 'Owner'}</span></td>}

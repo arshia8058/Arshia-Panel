@@ -90,22 +90,31 @@ export function AreaChart({ data, series, height = 180, xLabel, yFormat = smartF
 }
 
 /** Horizontal bars for ranked lists. */
-export function BarList({ items, format = compact }: { items: Array<{ label: string; value: number; sub?: string }>; format?: (n: number) => string }) {
+export function BarList({
+  items,
+  format = compact,
+  color
+}: {
+  items: Array<{ label: string; value: number; sub?: string }>;
+  format?: (n: number) => string;
+  /** Optional per-item colour, so categories (protocols) stay recognisable instead of all wearing the accent. */
+  color?: (label: string) => string;
+}) {
   const max = Math.max(1, ...items.map((i) => i.value));
-  if (!items.length) return <div className="py-6 text-center text-sm text-muted">داده‌ای وجود ندارد</div>;
+  if (!items.length) return <div className="py-6 text-center text-[12.5px] text-fg3">داده‌ای وجود ندارد</div>;
   return (
     <ul className="space-y-2.5">
       {items.map((i) => (
         <li key={i.label}>
-          <div className="mb-1 flex items-center justify-between gap-2 text-xs">
-            <span className="ltr truncate font-medium">{i.label}</span>
-            <span className="num shrink-0 text-muted">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
+            <span className="ltr truncate font-medium text-fg2">{i.label}</span>
+            <span className="num shrink-0 text-fg3">
               {format(i.value)}
               {i.sub ? ` · ${i.sub}` : ''}
             </span>
           </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-panel2">
-            <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${(i.value / max) * 100}%` }} />
+          <div className="h-1.5 overflow-hidden rounded-full bg-s2">
+            <div className="h-full rounded-full transition-all" style={{ width: `${(i.value / max) * 100}%`, background: color ? color(i.label) : 'rgb(var(--accent))' }} />
           </div>
         </li>
       ))}

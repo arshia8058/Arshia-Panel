@@ -30,7 +30,7 @@ export function Button({
     <button
       type="button"
       className={cx(
-        'inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45',
+        'inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md border font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45',
         size === 'sm' ? 'h-8 px-2.5 text-[12px]' : 'h-9 px-3.5 text-[13px]',
         v,
         className
@@ -46,7 +46,7 @@ export function Button({
 
 export function IconButton({ icon, label, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: string; label: string }) {
   return (
-    <button type="button" aria-label={label} title={label} className={cx('inline-flex h-9 w-9 items-center justify-center rounded-[7px] text-fg3 transition-colors hover:bg-s2 hover:text-fg disabled:opacity-40', className)} {...rest}>
+    <button type="button" aria-label={label} title={label} className={cx('inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-fg3 transition-colors hover:bg-s2 hover:text-fg disabled:opacity-40', className)} {...rest}>
       <Icon name={icon} className="h-4 w-4" />
     </button>
   );
@@ -121,7 +121,7 @@ export function Badge({ tone = 'default', children, className }: { tone?: 'defau
   }[tone];
   const dot = { default: 'bg-muted', ok: 'bg-ok', bad: 'bg-bad', warn: 'bg-warn', accent: 'bg-accent', blue: 'bg-accent2' }[tone];
   return (
-    <span className={cx('inline-flex items-center gap-1.5 whitespace-nowrap rounded-[5px] border px-2 py-[2px] text-[11px] font-medium', t, className)}>
+    <span className={cx('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-[2px] text-[11px] font-medium', t, className)}>
       <i className={cx('h-1.5 w-1.5 shrink-0 rounded-full', dot)} aria-hidden />
       {children}
     </span>
@@ -272,7 +272,7 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
       <div
         ref={ref}
         tabIndex={-1}
-        className={cx('relative flex max-h-[calc(100%-1rem)] w-full animate-pop flex-col overscroll-contain rounded-t-[14px] border border-line-soft bg-s3 outline-none shadow-e2 sm:max-h-[90%] sm:rounded-[14px]', wide ? 'sm:max-w-3xl' : 'sm:max-w-lg')}
+        className={cx('relative flex max-h-[calc(100%-1rem)] w-full animate-pop flex-col overscroll-contain rounded-t-2xl border border-line-soft bg-s3 outline-none shadow-e2 sm:max-h-[90%] sm:rounded-2xl', wide ? 'sm:max-w-3xl' : 'sm:max-w-lg')}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-line-soft px-4 py-3">
           <h3 className="text-[14px] font-semibold text-fg">{title}</h3>
@@ -371,7 +371,7 @@ export function EmptyState({ title, desc, action, icon = 'dots' }: { title: stri
 export function ErrorBanner({ error, onRetry }: { error: string | null; onRetry?: () => void }) {
   if (!error) return null;
   return (
-    <div className="mb-4 flex items-center justify-between gap-3 rounded-[8px] border border-bad/30 bg-bad/[0.08] px-3 py-2.5 text-[12px] text-bad">
+    <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-bad/30 bg-bad/[0.08] px-3 py-2.5 text-[12px] text-bad">
       <span className="flex items-center gap-2">
         <Icon name="alert" className="h-3.5 w-3.5" />
         {error}

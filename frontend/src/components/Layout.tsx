@@ -114,7 +114,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
                   onClick={() => go(n.id)}
                   aria-current={active ? 'page' : undefined}
                   className={cx(
-                    'group relative flex items-center gap-2.5 rounded-[7px] text-[13px] transition-colors duration-150',
+                    'group relative flex items-center gap-2.5 rounded-lg text-[13px] transition-colors duration-150',
                     collapsed ? 'mx-auto h-9 w-9 justify-center' : 'h-9 px-2.5',
                     active ? 'bg-s2 font-medium text-fg' : 'text-fg2 hover:bg-s2/60 hover:text-fg'
                   )}
@@ -136,7 +136,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
   const foot = (
     <div className="border-t border-line-soft p-2.5">
       {!collapsed && (
-        <div className="mb-2.5 flex items-center gap-2.5 rounded-[8px] bg-s2/60 px-2 py-1.5">
+        <div className="mb-2.5 flex items-center gap-2.5 rounded-lg bg-s2/60 px-2 py-1.5">
           <span className="relative grid h-7 w-7 shrink-0 place-items-center rounded-full bg-s3 text-[12px] font-semibold text-fg ring-1 ring-line">
             {p.username.slice(0, 1).toUpperCase()}
             <span className={cx('absolute -bottom-0.5 -end-0.5 h-2 w-2 rounded-full ring-2 ring-side', p.online ? 'bg-ok' : 'bg-bad')} />
@@ -150,7 +150,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
       <div className={cx('flex gap-1', collapsed && 'flex-col items-center')}>
         <IconButton icon={theme === 'dark' ? 'sun' : 'moon'} label={L('تم', 'Theme')} onClick={toggleTheme} className="h-8 w-8" />
         <button
-          className={cx('rounded-[7px] px-2 text-[11px] font-semibold text-fg3 transition-colors hover:bg-s2 hover:text-fg', collapsed ? 'h-8' : 'h-8 flex-1')}
+          className={cx('rounded-lg px-2 text-[11px] font-semibold text-fg3 transition-colors hover:bg-s2 hover:text-fg', collapsed ? 'h-8' : 'h-8 flex-1')}
           onClick={() => setLang(isFa ? 'en' : 'fa')}
           title={isFa ? 'English' : 'فارسی'}
         >
@@ -163,32 +163,29 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
 
   return (
     <div className="flex min-h-screen bg-bg">
-      {/* desktop rail */}
-      <aside
-        className={cx(
-          'sticky top-0 hidden h-screen shrink-0 flex-col border-e border-line-soft bg-side lg:flex',
-          collapsed ? 'w-[64px]' : 'w-[244px]'
-        )}
-      >
-        <div className={cx('flex items-center gap-2 border-b border-line-soft px-3', collapsed ? 'h-16 justify-center' : 'h-16 justify-between')}>
-          <Logo version={p.version} collapsed={collapsed} dense />
-          {!collapsed && <IconButton icon="chevron" label={L('جمع کردن', 'Collapse')} onClick={() => setCollapsed(true)} className="h-7 w-7" />}
+      {/* desktop rail — a floating rounded panel, not a full-height slab */}
+      <aside className={cx('sticky top-0 hidden h-screen shrink-0 flex-col py-3 ps-3 lg:flex', collapsed ? 'w-[76px]' : 'w-[260px]')}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line-soft bg-side shadow-e1">
+          <div className={cx('flex items-center gap-2 px-3', collapsed ? 'h-16 justify-center' : 'h-16 justify-between')}>
+            <Logo version={p.version} collapsed={collapsed} dense />
+            {!collapsed && <IconButton icon="chevron" label={L('جمع کردن', 'Collapse')} onClick={() => setCollapsed(true)} className="h-7 w-7" />}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">{nav}</div>
+          {foot}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">{nav}</div>
-        {foot}
       </aside>
 
-      {/* mobile drawer */}
+      {/* mobile drawer — the same floating panel, sliding in from the end edge */}
       {open && (
         <div className="fixed inset-0 z-50 lg:hidden" onClick={() => setOpen(false)}>
-          <div className="absolute inset-0 bg-black/65" />
+          <div className="absolute inset-0 bg-black/70 backdrop-blur-[2px]" />
           <aside
-            className="absolute inset-y-0 end-0 flex w-[280px] flex-col border-s border-line-soft bg-side shadow-e2 animate-fadeIn"
+            className="absolute inset-y-3 end-3 flex w-[282px] flex-col overflow-hidden rounded-2xl border border-line-soft bg-side shadow-e2 animate-fadeIn"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
           >
-            <div className="flex h-16 items-center justify-between border-b border-line-soft px-3">
+            <div className="flex h-16 items-center justify-between px-3">
               <Logo version={p.version} dense />
               <IconButton icon="close" label={L('بستن', 'Close')} onClick={() => setOpen(false)} />
             </div>
@@ -199,7 +196,7 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line-soft bg-bg/95 px-3 backdrop-blur lg:hidden">
+        <header className="glass sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line-soft px-3 lg:hidden">
           <IconButton icon="menu" label="menu" onClick={() => setOpen(true)} />
           <Logo version={p.version} dense />
           <span className={cx('ms-auto inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10.5px] font-medium', p.online ? 'border-ok/30 bg-ok/10 text-ok' : 'border-bad/30 bg-bad/10 text-bad')}>
@@ -212,8 +209,8 @@ export function Layout(p: { route: string; onNavigate: (r: string) => void; chil
             {L('ارتباط با سرور قطع است؛ اطلاعات قبلی نمایش داده می‌شود.', 'Connection lost — showing the last loaded data.')}
           </div>
         )}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pb-24 pt-4 sm:px-4 lg:px-7 lg:pb-10 lg:pt-6">{p.children}</main>
-        <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line-soft bg-side/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pb-28 pt-4 sm:px-4 lg:px-6 lg:pb-10 lg:pt-5">{p.children}</main>
+        <nav className="glass fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 flex overflow-hidden rounded-2xl border border-line-soft shadow-e2 lg:hidden">
           {MOBILE_NAV.filter((id) => items.some((n) => n.id === id)).map((id) => {
             const n = NAV.find((x) => x.id === id)!;
             const active = p.route === id;

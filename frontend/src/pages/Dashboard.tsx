@@ -14,6 +14,12 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
   const traffic = bytes(d.traffic30d.up + d.traffic30d.down);
   const health = (d.health ?? []).map((h: any) => ({ t: h.ts, cpu: h.cpu_pct, conns: h.conns }));
   const mix = (d.protocolDistribution ?? []).map((p: any) => ({ label: p.protocol, value: p.users }));
+  // Each protocol keeps one recognisable colour. The neon green stays the product identity, so these are
+  // category markers only — the reading order of the chart is still "green first, then everything else".
+  const protocolColor = (label: string) =>
+    (({ vless: 'rgb(var(--accent))', vmess: 'rgb(var(--accent2))', trojan: 'rgb(var(--accent3))', shadowsocks: 'rgb(var(--accent4))', mtproto: 'rgb(var(--warn))', sudoku: 'rgb(var(--accent3))' } as Record<string, string>)[
+      String(label).toLowerCase()
+    ] ?? 'rgb(var(--line-strong))');
   const total = Math.max(1, u.total);
   const seg = (n: number) => `${(n / total) * 100}%`;
 
@@ -38,10 +44,10 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
           { k: L('نرخ زنده', 'Live rate'), v: `${bytes(d.liveRate.down)}/s`, hint: `↑ ${bytes(d.liveRate.up)}/s`, ltr: true },
           { k: L('کاربران', 'Users'), v: fa(u.total), tone: 'default', hint: L(`${fa(u.active)} فعال`, `${fa(u.active)} active`) }
         ].map((it) => (
-          <div key={it.k} className="relative flex min-w-0 flex-col gap-1 overflow-hidden rounded-[10px] border border-line-soft bg-s1 px-3.5 py-3">
+          <div key={it.k} className="relative flex min-w-0 flex-col gap-1 overflow-hidden rounded-lg border border-line-soft bg-s1 px-4 py-3.5">
             <span className={cx('absolute inset-y-0 start-0 w-[2px]', it.tone === 'ok' ? 'bg-ok' : it.tone === 'bad' ? 'bg-bad' : it.tone === 'warn' ? 'bg-warn' : it.tone === 'accent' ? 'bg-accent' : 'bg-line')} aria-hidden />
             <span className="truncate text-[11px] font-medium uppercase tracking-[0.06em] text-fg4">{it.k}</span>
-            <span className="truncate text-[15px] font-semibold text-fg num" dir={(it as any).ltr ? 'ltr' : undefined}>{it.v}</span>
+            <span className="truncate text-[19px] font-semibold leading-tight tracking-tight text-fg num" dir={(it as any).ltr ? 'ltr' : undefined}>{it.v}</span>
             {it.hint && <span className="truncate text-[11.5px] text-fg3 num" dir={(it as any).ltr ? 'ltr' : undefined}>{it.hint}</span>}
           </div>
         ))}
@@ -260,7 +266,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <span className="mk">Protocol mix · users</span>
             <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('توزیع پروتکل', 'Distribution')}</h2>
             <div className="mt-3">
-              <BarList items={mix} format={(n) => fa(n)} />
+              <BarList items={mix} format={(n) => fa(n)} color={protocolColor} />
             </div>
           </section>
         </div>

@@ -13,58 +13,75 @@
  */
 
 :root {
-  /* light mirror of the same spec: emerald darkens to #006D3E for contrast on white */
-  --bg: 247 247 246;
-  --side: 252 252 251;
+  /* Radius scale: one shared rhythm for every rounded thing (6 → 26px). Components only pick a step,
+     never a raw pixel value, so a card, a button, an input and a modal always look like one product. */
+  --r-xs: 6px; /* tiny chips, dots, tag internals */
+  --r-sm: 8px; /* inline pills, chips */
+  --r-md: 10px; /* inputs, selects, small buttons */
+  --r-lg: 12px; /* buttons, nav items, raised surfaces */
+  --r-xl: 14px; /* cards, tables, panels */
+  --r-2xl: 20px; /* modals, sheets, large overlays */
+  --r-pill: 999px;
+
+  /* light mirror of the same spec: the neon green darkens to #008A4A so it keeps contrast on white */
+  --bg: 244 245 246;
+  --side: 250 251 251;
   --s1: 255 255 255;
-  --s2: 246 246 244;
+  --s2: 247 248 249;
   --s3: 255 255 255;
-  --field: 250 250 249;
-  --line-soft: 235 235 232;
-  --line: 222 222 218;
-  --line-strong: 200 200 195;
-  --fg: 22 23 22;
-  --fg2: 66 68 66;
-  --fg3: 118 120 116;
-  --fg4: 158 160 155;
-  --accent: 0 109 62;
+  --field: 250 251 251;
+  --line-soft: 235 237 239;
+  --line: 222 225 228;
+  --line-strong: 199 203 207;
+  --fg: 17 19 23;
+  --fg2: 62 67 74;
+  --fg3: 108 114 122;
+  --fg4: 148 154 161;
+  --accent: 0 138 74;
   --accent-fg: 255 255 255;
-  --accent-soft: 0 109 62;
-  --accent2: 0 105 150;
-  --ok: 0 140 80;
-  --warn: 120 64 0;
-  --bad: 147 0 19;
-  --ring: 0 109 62;
+  --accent-soft: 0 138 74;
+  --accent2: 37 99 235; /* info blue */
+  --accent3: 124 58 237; /* violet: special sections */
+  --accent4: 8 145 178; /* cyan: special sections */
+  --ok: 0 138 74;
+  --warn: 173 103 0;
+  --bad: 200 30 40;
+  --ring: 0 138 74;
   --shadow-1: 0 1px 2px rgb(16 24 20 / 0.06), 0 1px 3px rgb(16 24 20 / 0.04);
-  --shadow-2: 0 12px 32px -8px rgb(16 24 20 / 0.18), 0 2px 8px rgb(16 24 20 / 0.06);
+  --shadow-2: 0 24px 60px -20px rgb(16 24 20 / 0.22), 0 8px 24px -12px rgb(16 24 20 / 0.1);
+  --sheen: inset 0 1px 0 rgb(255 255 255 / 0.9);
   color-scheme: light;
 }
 
 .dark {
-  /* "Precision Obsidian" (design spec v2): obsidian surfaces stepped by tone, neon-emerald reserved for state */
-  --bg: 17 19 22; /* #111316 */
-  --side: 12 14 17; /* #0C0E11 */
-  --s1: 26 28 31; /* #1A1C1F card */
-  --s2: 30 32 35; /* #1E2023 raised */
-  --s3: 40 42 45; /* #282A2D overlay */
-  --field: 12 14 17;
-  --line-soft: 26 28 31;
-  --line: 47 48 52; /* #2F3034 */
-  --line-strong: 69 71 74; /* #45474A */
-  --fg: 226 226 230; /* #E2E2E6 */
-  --fg2: 186 203 188; /* #BACBBC */
-  --fg3: 144 144 148; /* #909094 */
-  --fg4: 118 120 124;
-  --accent: 69 249 156; /* #45F99C */
-  --accent-fg: 0 57 29; /* #00391D */
-  --accent-soft: 69 249 156;
-  --accent2: 123 208 255; /* info #7BD0FF */
-  --ok: 69 249 156;
-  --warn: 255 185 95; /* #FFB95F */
-  --bad: 255 179 173; /* #FFB3AD */
-  --ring: 69 249 156;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.45);
-  --shadow-2: 0 16px 40px -12px rgb(0 0 0 / 0.7), 0 2px 8px rgb(0 0 0 / 0.4);
+  /* "Obsidian Neon" (design spec v3). Deep black surfaces stepped by tone — the accent is the only saturated
+     fill on screen — and a hairline that reads as a seam rather than a drawn box. */
+  --bg: 8 9 11; /* #08090B deep black — the page itself */
+  --side: 6 7 9; /* the rail sits a step deeper than the content */
+  --s1: 14 16 19; /* #0E1013 card */
+  --s2: 19 21 25; /* #131519 raised */
+  --s3: 24 27 31; /* #181B1F overlay / modal */
+  --field: 11 13 15; /* inputs read as recessed, not painted on */
+  --line-soft: 24 27 31;
+  --line: 40 45 51; /* #282D33 the seam */
+  --line-strong: 62 68 75; /* #3E444B hover / focus edge */
+  --fg: 240 243 246; /* #F0F3F6 */
+  --fg2: 188 195 202; /* #BCC3CA */
+  --fg3: 145 153 162; /* #9199A2 */
+  --fg4: 112 120 129; /* #707881 */
+  --accent: 57 255 136; /* #39FF88 neon green */
+  --accent-fg: 3 31 17; /* near-black green on the accent fill */
+  --accent-soft: 57 255 136;
+  --accent2: 96 165 250; /* info blue    #60A5FA */
+  --accent3: 167 139 250; /* violet       #A78BFA — special sections */
+  --accent4: 34 211 238; /* cyan         #22D3EE — special sections */
+  --ok: 57 255 136;
+  --warn: 251 176 92; /* #FBB05C amber */
+  --bad: 248 113 113; /* #F87171 red */
+  --ring: 57 255 136;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.55), 0 1px 1px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 28px 70px -24px rgb(0 0 0 / 0.85), 0 10px 28px -14px rgb(0 0 0 / 0.65);
+  --sheen: inset 0 1px 0 rgb(255 255 255 / 0.045); /* the top edge that makes a surface feel lifted */
   color-scheme: dark;
 }
 
@@ -90,6 +107,34 @@ body {
   font-feature-settings: 'ss01' 1;
 }
 
+/* Checkboxes are part of the design, not the OS: a neon fill with a dark tick, rounded like every other control. */
+input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 16px;
+  width: 16px;
+  flex: none;
+  cursor: pointer;
+  vertical-align: middle;
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: var(--r-xs);
+  background: rgb(var(--field));
+  transition: background-color 0.15s, border-color 0.15s;
+}
+input[type='checkbox']:hover:not(:disabled) {
+  border-color: rgb(var(--accent) / 0.6);
+}
+input[type='checkbox']:checked {
+  border-color: rgb(var(--accent));
+  background: rgb(var(--accent))
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.4 8.4l3 3 6.2-6.8' fill='none' stroke='%23031F11' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 12px no-repeat;
+}
+input[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Focus is visible everywhere, and never on mouse clicks. */
 :focus-visible {
   outline: 2px solid rgb(var(--ring) / 0.65);
@@ -99,14 +144,26 @@ body {
 
 @layer components {
   /* ---------- surfaces ---------- */
+  /* Every surface picks a radius step and carries the same 1px top sheen, so a card reads as one plane
+     lifted off the page instead of a drawn rectangle. */
   .card {
-    @apply rounded-[10px] border border-line-soft bg-s1;
+    @apply border border-line-soft bg-s1;
+    border-radius: var(--r-xl);
+    box-shadow: var(--sheen);
   }
   .card-hover {
-    @apply transition-colors hover:border-line;
+    @apply transition-[border-color,background-color,transform] duration-200 hover:border-line-strong;
   }
   .surface-raised {
-    @apply rounded-[10px] border border-line-soft bg-s2;
+    @apply border border-line-soft bg-s2;
+    border-radius: var(--r-lg);
+    box-shadow: var(--sheen);
+  }
+  /* Subtle glass, only where a surface floats over content (rail, topbar, sheet headers). */
+  .glass {
+    background: rgb(var(--s1) / 0.72);
+    backdrop-filter: blur(16px) saturate(1.25);
+    -webkit-backdrop-filter: blur(16px) saturate(1.25);
   }
 
   /* ---------- page scaffolding ---------- */
@@ -125,7 +182,9 @@ body {
 
   /* ---------- dashboard board ---------- */
   .board {
-    @apply overflow-hidden rounded-[10px] border border-line-soft bg-s1;
+    @apply overflow-hidden border border-line-soft bg-s1;
+    border-radius: var(--r-xl);
+    box-shadow: var(--sheen);
   }
   .band {
     @apply grid border-b border-line-soft last:border-b-0;
@@ -180,18 +239,20 @@ body {
     white-space: nowrap;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium;
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium;
+    border-radius: var(--r-sm);
   }
 
   /* ---------- controls ---------- */
   .input {
-    @apply h-9 w-full rounded-[7px] border border-line bg-field px-2.5 text-[13.5px] text-fg outline-none transition-colors placeholder:text-fg4 disabled:opacity-60;
+    @apply h-9 w-full border border-line bg-field px-2.5 text-[13.5px] text-fg outline-none transition-colors placeholder:text-fg4 disabled:opacity-60;
+    border-radius: var(--r-md);
   }
   .input:hover:not(:disabled) {
     @apply border-line-strong;
   }
   .input:focus {
-    border-color: rgb(var(--accent) / 0.6);
+    border-color: rgb(var(--accent) / 0.65);
     box-shadow: 0 0 0 3px rgb(var(--ring) / 0.14);
   }
   .input[aria-invalid='true'] {
@@ -209,6 +270,10 @@ body {
   }
 
   /* ---------- tables ---------- */
+  /* Every table gets the same header treatment, so the hand-rolled ones and the .tbl ones read as one family. */
+  table thead th {
+    @apply bg-s2/40 font-semibold text-fg3;
+  }
   .table-wrap {
     @apply -mx-px overflow-x-auto;
   }
@@ -237,7 +302,8 @@ body {
 
   /* ---------- misc ---------- */
   .skeleton {
-    @apply animate-pulse rounded bg-s2;
+    @apply animate-pulse bg-s2;
+    border-radius: var(--r-sm);
   }
   .scroll-shadow {
     background:
@@ -250,14 +316,14 @@ body {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgb(var(--line));
+  background: rgb(var(--line) / 0.9);
   border: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: 10px;
+  border-radius: var(--r-pill);
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgb(var(--line-strong));
