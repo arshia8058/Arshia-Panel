@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.17.2] - 2026-12-14
+**Subscription page polish.**
+- The client-app grid mixed button widths — cards with a deep link had three actions, cards without had two — so the
+  grid no longer read as a grid. Every card now keeps the same slot rhythm: the primary action (or a dashed
+  "add manually" placeholder of the same shape) spans the row, copy/download split the rest evenly, and the action
+  block is pinned to the card bottom so cards in one row line up.
+- `theme-color` still carried the pre-v3 `#06090b` / `#f6f6f5`, so the browser chrome did not match the page; it is
+  now `#08090b` / `#f4f5f6`.
+- Measured on the running page: cards in a row share a height (225/225, 249/249), all 302px wide at 1100px, six
+  visible cards at 390px, document overflow 0.
+
 ## [1.17.1] - 2026-12-14
 **The subscription link page now speaks the same design system as the panel.**
 - The public `/sub/<token>` page is a separate HTML document with its own stylesheet, so design v3 had not reached it.
