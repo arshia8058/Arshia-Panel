@@ -19,6 +19,7 @@ import { SnapshotService, applyPendingRestore } from './services/backup.js';
 import { BackupScheduleService } from './services/backup-schedule.js';
 import { OperatorService } from './services/operators.js';
 import { AnnouncementService } from './services/announcements.js';
+import { CdnService } from './services/cdn.js';
 import { SystemInfo } from './services/systeminfo.js';
 import { PortsService } from './services/ports.js';
 import { tcpProbe } from './utils/net.js';
@@ -41,6 +42,7 @@ export interface AppContext {
   backupSchedule: BackupScheduleService;
   operators: OperatorService;
   announcements: AnnouncementService;
+  cdn: CdnService;
   ipLimiter: SlidingWindowLimiter;
   subLimiter: SlidingWindowLimiter;
   loginGuard: LoginGuard;
@@ -94,6 +96,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const updates = new UpdateService({ version: config.version, appDir: config.appDir, dataDir: config.dataDir, dbFile, enabled: config.selfUpdate, db, box, logs, settings } as any);
   const ctx: AppContext = {
     config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports,
+    cdn: new CdnService({ db, box }),
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
     loginGuard: new LoginGuard(5, 60_000, 60 * 60_000),

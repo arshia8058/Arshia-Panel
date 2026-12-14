@@ -13,6 +13,7 @@ import { registerUpdateRoutes } from './admin/update.js';
 import { registerOperatorRoutes } from './admin/operators.js';
 import { HttpError, setCsrfKnownHosts } from './admin/common.js';
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.js';
+import { registerCdnRoutes } from './modules/cdn/routes.js';
 
 const CSP = [
   "default-src 'self'",
@@ -109,18 +110,21 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   app.setErrorHandler((err: any, req, reply) => {
     const isGateway = false;
     // an operator credit rejection is a conflict with real data, never a server fault (QuotaError carries 409)
-    let status = err instanceof HttpError ? err.status : typeof err.statusCode === 'number' ? err.statusCode : 500;
+    const isHttp = err instanceof HttpError;
+    let status = isHttp ? err.status : typeof err.statusCode === 'number' ? err.statusCode : 500;
     if (status < 400) status = 500;
-    let message = err instanceof HttpError ? err.message : status >= 500 ? 'خطای داخلی سرور' : err.message;
+    let message = isHttp ? err.message : status >= 500 ? 'خطای داخلی سرور' : err.message;
     if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') message = isGateway ? 'Request body too large' : 'حجم درخواست بیش از حد مجاز است';
     if (err.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') message = isGateway ? 'Unsupported content type' : 'نوع محتوا پشتیبانی نمی‌شود';
     if (err.code === 'FST_ERR_CTP_EMPTY_JSON_BODY' || err instanceof SyntaxError) {
       status = 400;
       message = isGateway ? 'Invalid JSON body' : 'بدنهٔ JSON نامعتبر است';
     }
-    if (status >= 500) {
-      // A 500 is a bug, not a user mistake: keep the stack in the log and hand the client a short id so the
-      // panel's message can be matched to this exact log line without exposing internals in the response.
+    if (status >= 500 && !isHttp) {
+      // An *unexpected* 5xx is a bug, not a user mistake: keep the stack in the log and hand the client a short
+      // id so the panel's message can be matched to this exact log line without exposing internals. An
+      // HttpError that carries a 5xx is different: it was thrown on purpose with a message written for the
+      // admin (e.g. "the CDN provider answered 500"), so it is returned as-is instead of being masked.
       const ref = `${req.method} ${req.url.split('?')[0]} @ ${new Date().toISOString()} #${Math.random().toString(36).slice(2, 8)}`;
       ctx.logs.event('error', 'http', `${ref}: ${err.message}${err.stack ? `\n${err.stack}` : ''}`);
       if (reply.sent || reply.raw.headersSent) return;
@@ -174,6 +178,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   registerOperatorRoutes(app, ctx);
   registerUpdateRoutes(app, ctx);
   registerSubscriptionRoutes(app, ctx);
+  registerCdnRoutes(app, ctx);
 
   // Per-operator Telegram bot webhooks (public, validated by secret path + secret token header).
   app.post('/api/telegram/operator-webhook/:secret', async (req, reply) => {

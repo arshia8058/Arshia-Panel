@@ -478,7 +478,58 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     ensure('admins', a, 'config_limit', 'INTEGER NOT NULL DEFAULT -1');
     ensure('admins', a, 'quota_bytes', 'INTEGER NOT NULL DEFAULT 0');
     db.exec('CREATE INDEX IF NOT EXISTS idx_users_created_by ON users(created_by)');
-  }
+  },
+  // 14 (v1.18.0): CDN management. An account holds an encrypted provider token; a domain is one
+  // provider zone imported into the panel (its NS/SSL state is a cache of the last live check);
+  // an origin is a panel-side description of what the zone fronts, used to build the A/AAAA record.
+  // DNS records themselves are never mirrored here — the provider is the single source of truth.
+  `CREATE TABLE IF NOT EXISTS cdn_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    provider TEXT NOT NULL,
+    token_enc TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_checked_at INTEGER,
+    last_status TEXT NOT NULL DEFAULT 'unknown',
+    last_error TEXT
+  );
+  CREATE TABLE IF NOT EXISTS cdn_domains (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES cdn_accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    provider_zone_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unknown',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    ssl_mode TEXT,
+    ssl_status TEXT NOT NULL DEFAULT 'unknown',
+    ns_expected TEXT NOT NULL DEFAULT '[]',
+    ns_actual TEXT NOT NULL DEFAULT '[]',
+    ns_propagation TEXT NOT NULL DEFAULT 'unknown',
+    ns_checked_at INTEGER,
+    proxy_mode TEXT NOT NULL DEFAULT 'proxied',
+    origin_ip TEXT,
+    origin_port INTEGER,
+    origin_proto TEXT NOT NULL DEFAULT 'https',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(account_id, provider_zone_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_cdn_domains_account ON cdn_domains(account_id);
+  CREATE TABLE IF NOT EXISTS cdn_origins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain_id INTEGER NOT NULL REFERENCES cdn_domains(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 443,
+    proto TEXT NOT NULL DEFAULT 'https',
+    proxy INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_cdn_origins_domain ON cdn_origins(domain_id);
+  `
 ];
 
 export async function openDatabase(file: string, opts: OpenOptions = {}): Promise<DB> {
@@ -506,7 +557,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.13.1 migration tracking and backup checksum',
   'v1.13.2 durable notification queue',
   'v1.14.0 drop external panel schema',
-  'v1.16.3 repair columns a released migration added into an earlier step'
+  'v1.16.3 repair columns a released migration added into an earlier step',
+  'v1.18.0 cdn accounts, domains and origins'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {
