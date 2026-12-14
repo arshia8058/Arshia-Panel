@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.17.1] - 2026-12-14
+**The subscription link page now speaks the same design system as the panel.**
+- The public `/sub/<token>` page is a separate HTML document with its own stylesheet, so design v3 had not reached it.
+  It now uses the same radius scale (`--r-xs`…`--r-2xl`, `--r-pill`) instead of the hand-picked 3/4/5/7px: boards and
+  app cards are 14px with the same 1px top sheen, buttons 10px, chips 8px, status badges are pills, and the usage bar
+  is 5px and pill-ended.
+- Same palette: base `#08090B`, card `#0E1013`, raised `#131519`, the neon green `#39FF88` with near-black text on
+  it, blue/amber/red kept, plus the violet token. The light mirror follows.
+- Separators move from a drawn line to the soft seam so the ledger reads as one surface, and the QR popover now
+  carries the same elevation as a panel dialog.
+- No markup, link, format, QR, chart or copy behaviour changed. Verified on the served page: all v3 tokens present,
+  no 3/4/5/7px radii left, and 6 boards / 21 config rows / 44 buttons / 14-day chart intact.
+
 ## [1.17.0] - 2026-12-14
 **Design system v3 — "Obsidian Neon": deep black, neon green, soft corners everywhere.**
 - **One radius scale.** `--r-xs`…`--r-2xl` (6/8/10/12/14/20px) is now the single source of truth, read by both the CSS
