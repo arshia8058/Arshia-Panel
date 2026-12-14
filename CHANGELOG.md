@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.16.2] - 2026-12-13
+Previous UI restored, and user creation can no longer leave a half-created account.
+- **UI.** The table and dialog redesign from 1.16.0 is reverted, at the owner's request: the interface is the
+  v1.15.0 design-system-v2 UI again. No API, route, permission or capability changed, and the QR error message
+  from 1.16.1 is kept.
+- **User creation.** A create inserts the row in memory and only later writes it to disk (plus the activity row
+  and, for an operator, the ledger entry). If a later step failed, the request answered 500 while the row stayed
+  in memory and was persisted by the next unrelated write. All post-insert steps now run in one guard: on failure
+  the row is removed and that removal is flushed, then the original error is raised. An operator's reservation is
+  derived from the user rows, so removing the user frees the credit as well.
+- **Diagnosing a 500.** Every server error now logs the message with its stack under `METHOD /path @ time #id`
+  and returns that same short `ref` in the JSON body, so a 500 on a live box identifies itself instead of being
+  an unactionable «خطای داخلی سرور». Nothing internal is returned to the client.
+- Note: the reported «خطای داخلی سرور» when creating a user could **not** be reproduced on a fresh install, on
+  the packaged build (node:sqlite), as owner or operator, through the upgrade path from v1.3.1/v1.4.0, or with a
+  read-only data directory. The two defects above are real and in that exact code path; if the cause is something
+  else, the crash now names itself in the log with its stack.
+
 ## [1.16.1] - 2026-12-13
 Fix: «خطای داخلی سرور» when a config link is too long for a QR code.
 - Every config link and the subscription URL are rendered as a QR code. The `qrcode` library throws when the text
