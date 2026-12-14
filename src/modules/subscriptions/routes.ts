@@ -301,11 +301,14 @@ button{font:inherit;color:inherit}
 .app-sub{font-size:11.5px;line-height:1.8;color:rgb(var(--fg)/.86)}
 .app-plat{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px;letter-spacing:.04em;color:rgb(var(--muted))}
 .app-note{font-size:10.5px;line-height:1.7;color:rgb(var(--warn))}
-.app-act{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}
+.app-act{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:8px}
 .app-act .btn{flex:1 1 auto;padding:0 10px;font-size:11.5px}
 .app-go,.app-manual{flex:1 1 100%}
 .app-go{white-space:normal;height:auto;min-height:44px;padding:8px 10px}
-.app-manual{font-size:10.5px;color:rgb(var(--muted))}
+.app-manual{display:flex;align-items:center;justify-content:center;min-height:44px;font-size:10.5px;color:rgb(var(--muted));border:1px dashed rgb(var(--line));border-radius:var(--r-md);margin-bottom:6px}
+/* every card keeps three equal action slots, so the grid reads as a grid even when one app has no deep link */
+.app-act .btn,.app-manual{flex:1 1 calc(50% - 3px)}
+.app-act .app-go,.app-act .app-manual{flex:1 1 100%}
 
 /* ---------- configs ---------- */
 .cfg{display:flex;align-items:flex-start;gap:10px;padding:12px 13px;border-bottom:1px solid rgb(var(--line-soft))}
@@ -412,7 +415,7 @@ ${deep ? `<a class="btn btn-primary app-go" href="${esc(deep)}" rel="noopener">$
   const allLinks = entries.map((e) => e.link).join('\n');
   const otherLang = lang === 'fa' ? 'en' : 'fa';
   const expiry = u.expireAt ? `${Math.max(0, Math.ceil((u.expireAt - Date.now()) / 86_400_000))} ${t.days}` : u.startOnFirstUse && !u.activatedAt ? `${u.durationDays} ${t.fromFirst}` : t.unlimited;
-  return `<!doctype html><html lang="${lang}" dir="${lang === 'fa' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#06090b" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f6f6f5" media="(prefers-color-scheme: light)"><title>${esc(u.username)} · ${esc(ctx.settings.general.instanceName)}</title>
+  return `<!doctype html><html lang="${lang}" dir="${lang === 'fa' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light"><meta name="theme-color" content="#08090b" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f4f5f6" media="(prefers-color-scheme: light)"><title>${esc(u.username)} · ${esc(ctx.settings.general.instanceName)}</title>
 <style>${SUB_CSS}</style></head><body><div class="page">
 <header class="head">
 <div class="head-row"><span class="mk">${esc(ctx.settings.general.instanceName)} · ${t.eyebrow}</span><a class="btn btn-ghost lang" href="?lang=${otherLang}">${t.lang}</a></div>
