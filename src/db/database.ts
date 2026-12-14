@@ -445,6 +445,39 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     if (cols.includes('service_source')) {
       try { db.exec('ALTER TABLE users DROP COLUMN service_source'); } catch { /* SQLite without DROP COLUMN: leave it, it is inert */ }
     }
+  },
+  // 13 (v1.16.3): repair a released migration. v1.14.0 added `download_mbps`/`upload_mbps` to the *body* of
+  // migration 7 (v1.12.0) instead of appending a step, so a database stamped 7..12 by v1.12.x/v1.13.x had
+  // already "run" step 7 and never received those columns. From v1.14.0 on, every user INSERT therefore failed
+  // with `table users has no column named download_mbps` — an HTTP 500, no user created — while reads and the
+  // configs of existing users kept working. That is the failure an admin sees after updating from v1.13.x.
+  // This step re-asserts every column the earlier steps add, idempotently, so such a database is repaired on
+  // the next boot instead of staying broken forever.
+  (db: DB) => {
+    const cols = (table: string) => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
+    const ensure = (table: string, added: Set<string>, name: string, decl: string) => {
+      if (added.has(name)) return;
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl}`);
+      added.add(name);
+    };
+    const u = cols('users');
+    ensure('users', u, 'allowed_schemes', "TEXT NOT NULL DEFAULT '[]'");
+    ensure('users', u, 'allowed_securities', "TEXT NOT NULL DEFAULT '[]'");
+    ensure('users', u, 'allowed_transports', "TEXT NOT NULL DEFAULT '[]'");
+    ensure('users', u, 'config_count', 'INTEGER NOT NULL DEFAULT 0');
+    ensure('users', u, 'created_by', 'INTEGER');
+    ensure('users', u, 'conn_limit_enabled', 'INTEGER NOT NULL DEFAULT 0');
+    ensure('users', u, 'download_mbps', 'INTEGER NOT NULL DEFAULT 0');
+    ensure('users', u, 'upload_mbps', 'INTEGER NOT NULL DEFAULT 0');
+    ensure('users', u, 'quota_released', 'INTEGER NOT NULL DEFAULT 0');
+    ensure('users', u, 'quota_msg_title', "TEXT NOT NULL DEFAULT ''");
+    ensure('users', u, 'quota_msg_body', "TEXT NOT NULL DEFAULT ''");
+    ensure('users', u, 'expiry_msg_title', "TEXT NOT NULL DEFAULT ''");
+    ensure('users', u, 'expiry_msg_body', "TEXT NOT NULL DEFAULT ''");
+    const a = cols('admins');
+    ensure('admins', a, 'config_limit', 'INTEGER NOT NULL DEFAULT -1');
+    ensure('admins', a, 'quota_bytes', 'INTEGER NOT NULL DEFAULT 0');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_users_created_by ON users(created_by)');
   }
 ];
 
@@ -472,7 +505,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.13.0 per-operator telegram bots',
   'v1.13.1 migration tracking and backup checksum',
   'v1.13.2 durable notification queue',
-  'v1.14.0 drop external panel schema'
+  'v1.14.0 drop external panel schema',
+  'v1.16.3 repair columns a released migration added into an earlier step'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {

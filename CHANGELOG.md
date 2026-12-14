@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.16.3] - 2026-12-14
+**Fix: «خطای داخلی سرور» when creating a user after updating from v1.13.x.**
+- **Cause, reproduced.** v1.14.0 added `users.download_mbps` and `users.upload_mbps` inside the *body* of migration 7
+  (the v1.12.0 step) instead of appending a new migration step. A database stamped at version 7..12 by v1.12.x or
+  v1.13.x had already "run" step 7, so it never received those columns — and the migration runner only applies steps
+  *after* `user_version`, so it never would. Every later user INSERT then failed with
+  `table users has no column named download_mbps`: an HTTP 500, no user created. Reads kept working, which is why the
+  configs of existing users were unaffected.
+- **Reproduced on real upgrade data**: a v1.13.2 data directory + the v1.16.2 build answered
+  `500 {"error":"خطای داخلی سرور","code":"ERR_SQLITE_ERROR"}`, and the log showed the exact SQLite message.
+- **Fix.** A new migration step (13) re-asserts, idempotently, every column the earlier steps add (`users`:
+  allowed_schemes/securities/transports, config_count, created_by, conn_limit_enabled, download_mbps, upload_mbps,
+  quota_released, quota_msg_*, expiry_msg_*; `admins`: config_limit, quota_bytes). Any database is repaired on the
+  next boot; a database that already has them is untouched. On the same v1.13.2 data directory the same request then
+  answered 200 and the rows were written.
+- Regression test: `tests/integration/upgrade-repair.test.ts` builds exactly that database (columns dropped, stamped
+  back to 12) and asserts the repair plus a real create that lands in the database.
+- Carried over from 1.16.2: the previous UI, the half-created-user rollback, and the self-identifying 500
+  (`ref` + stack in the log).
+
 ## [1.16.2] - 2026-12-13
 Previous UI restored, and user creation can no longer leave a half-created account.
 - **UI.** The table and dialog redesign from 1.16.0 is reverted, at the owner's request: the interface is the
