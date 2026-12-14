@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { ButtonHTMLAttributes, ReactNode, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { Icon } from './icons';
 import { fa } from '../lib/format';
+import { normaliseNumberText, parseNumberText } from '../lib/num';
 
 export function cx(...c: Array<string | false | null | undefined>) {
   return c.filter(Boolean).join(' ');
@@ -177,18 +178,63 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
   );
 }
 
+/**
+ * A numeric field that accepts what a Persian keyboard actually produces.
+ *
+ * `<input type="number">` silently drops non-ASCII digits, so typing «۱۰» left the field at 0 and looked
+ * like "the value will not save". This is a text field with a decimal keypad: the typed text is
+ * normalised to ASCII digits, the number is emitted on every keystroke, and on blur the value is clamped
+ * to min/max and rounded to step. While the field has focus its raw text is kept as typed.
+ */
 export function NumberInput({ value, onChange, min, max, step, className, placeholder }: { value: number | null | undefined; onChange: (v: number | null) => void; min?: number; max?: number; step?: number; className?: string; placeholder?: string }) {
+  const [text, setText] = useState(() => (value == null ? '' : String(value)));
+  const editing = useRef(false);
+  // the parent can change the value (a reload, an edit dialog opening); never fight the person typing
+  useEffect(() => {
+    if (!editing.current) setText(value == null ? '' : String(value));
+  }, [value]);
+
+  const settle = () => {
+    editing.current = false;
+    const n = parseNumberText(text);
+    if (n == null) {
+      setText(value == null ? '' : String(value));
+      return;
+    }
+    let v = n;
+    if (min !== undefined && v < min) v = min;
+    if (max !== undefined && v > max) v = max;
+    if (step && step > 0) {
+      const base = min ?? 0;
+      // keep binary float noise out of the field (0.1 + 0.2 style)
+      v = Number((base + Math.round((v - base) / step) * step).toFixed(6));
+    }
+    if (v !== n) {
+      setText(String(v));
+      onChange(v);
+    } else if (text.trim() !== String(n)) {
+      setText(String(n));
+    }
+  };
+
   return (
     <input
-      type="number"
+      type="text"
       inputMode="decimal"
+      autoComplete="off"
       className={cx('input ltr num text-left', className)}
-      value={value ?? ''}
-      min={min}
-      max={max}
-      step={step}
+      value={text}
       placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
+      onFocus={() => {
+        editing.current = true;
+      }}
+      onChange={(e) => {
+        const clean = normaliseNumberText(e.target.value);
+        setText(clean);
+        const n = parseNumberText(clean);
+        if (n !== null) onChange(n);
+      }}
+      onBlur={settle}
     />
   );
 }
