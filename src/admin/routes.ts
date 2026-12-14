@@ -171,7 +171,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         protocols: core.protocolStatus(),
         services: {
           xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, startedAt: core.xray.startedAt },
-          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable, stats: core.mtproto.stats() },
           publicAddress: { url: core.panelUrl(), source: core.httpsName()?.source ?? ctx.publicUrl.value?.source ?? null, port: core.publicPort, httpsName: core.httpsName()?.name ?? null, directName: core.directName() || null },
           bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
         },
@@ -889,6 +889,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         settings: ctx.settings.mtproto,
         status: core.protocolStatus().find((p) => p.name === 'mtproto'),
         health: core.mtproto.health(),
+        stats: core.mtproto.stats(),
         dcReachable: core.mtproto.dcReachable,
         totalConnections: core.mtproto.totalConnections,
         rejected: core.mtproto.rejected,
@@ -1454,7 +1455,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         network: { rate: core.gateway?.rate() ?? null, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, activeTunnels: core.gateway?.activeTunnels() ?? 0, mtprotoActive: core.mtproto.activeCount(), perProtocol: per },
         services: {
           xray: { state: core.xray.state, error: core.xray.lastError, restarts: core.xray.restarts, startedAt: core.xray.startedAt },
-          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable, stats: core.mtproto.stats() },
           bot: { enabled: ctx.bot.config().enabled, lastError: ctx.bot.config().lastError }
         },
         errors: {
@@ -1538,7 +1539,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         capabilities: core.capabilities,
         services: {
           xray: { state: core.xray.state, version: core.xray.binary?.version ?? null, error: core.xray.lastError, restarts: core.xray.restarts },
-          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable },
+          mtproto: { ...core.mtproto.health(), dcReachable: core.mtproto.dcReachable, stats: core.mtproto.stats() },
           publicAddress: { url: ctx.publicUrl.value?.panelUrl ?? null, source: ctx.publicUrl.value?.source ?? null, port: core.publicPort, learned: ctx.publicUrl.savedOrigin || null, httpsName: core.httpsName()?.name ?? null },
           gateway: { activeTunnels: core.gateway?.activeTunnels() ?? 0, bytesIn: core.gateway?.bytesIn ?? 0, bytesOut: core.gateway?.bytesOut ?? 0, rate: core.gateway?.rate() ?? null }
         },

@@ -76,7 +76,13 @@ export const mtprotoSettingsSchema = z.object({
   adTagChannel: z.string().trim().max(64).default(''),
   /** Last time the tag, its switch or the channel name changed (0 = never set). */
   adTagUpdatedAt: z.number().int().nonnegative().default(0),
-  connectTimeoutMs: z.number().int().min(1000).max(60000).default(10000)
+  connectTimeoutMs: z.number().int().min(1000).max(60000).default(10000),
+  /**
+   * No bytes in either direction for this long closes the session. Telegram pings every 30–60 s, so
+   * this only ever catches a client that vanished (signal loss, NAT rebind) — and frees its device
+   * slot at once instead of waiting for TCP keepalive.
+   */
+  idleTimeoutMs: z.number().int().min(30_000).max(3_600_000).default(180_000)
 });
 
 export const notificationSettingsSchema = z.object({

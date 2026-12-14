@@ -8,6 +8,8 @@ import { tcpProbe } from '../../utils/net.js';
 interface Conn {
   id: string;
   startedAt: number;
+  /** Last time bytes moved in either direction; the idle reaper and the stale-slot eviction read this. */
+  lastActivity: number;
   userId: number;
   ip: string;
   client: net.Socket;
@@ -37,6 +39,14 @@ export interface MtprotoDeps {
   probeSecret(): string;
   /** Maximum simultaneous connections for this user (0 = unlimited). Counted per live session, never per IP. */
   deviceLimit(userId: number): number;
+  /**
+   * Close a session after this long with no bytes in either direction. MTProto clients ping every
+   * 30–60 s, so a silent session is a dead phone, not an idle one; leaving it open burns a device
+   * slot and a socket until TCP keepalive gives up (minutes).
+   */
+  idleTimeoutMs?(): number;
+  /** A session silent for this long may be evicted to make room for a live reconnect of the same user. */
+  staleGraceMs?(): number;
   log(level: 'info' | 'warn' | 'error', msg: string): void;
   testResult(): { ok: boolean; at: number; error?: string | null } | null;
   /** Opens the TCP leg to a Telegram DC (test seam: the sandbox may block real DCs). */
@@ -76,6 +86,14 @@ export class MtprotoAdapter implements ProtocolAdapter {
   rejected = 0;
   /** New connections refused because the user's simultaneous-connection limit was full. */
   rejectedByLimit = 0;
+  /** Sessions closed because nothing moved on them for the idle window (a vanished client). */
+  idleClosed = 0;
+  /** Dead sessions evicted so a live reconnect could take the slot back. */
+  staleEvicted = 0;
+  /** Highest number of simultaneous sessions seen; the panel shows it as the load ceiling. */
+  peakConns = 0;
+  /** When the adapter last started (uptime in the panel). */
+  startedAt = 0;
   readonly me: MiddleProxyConfig | null;
   meActive = 0;
   meTotal = 0;
@@ -133,7 +151,39 @@ export class MtprotoAdapter implements ProtocolAdapter {
   }
 
   health(): Health {
-    return { running: this.d.enabled(), detail: this.d.enabled() ? `${this.conns.size} active connections` : 'disabled in settings', checkedAt: Date.now() };
+    if (!this.d.enabled()) return { running: false, detail: 'disabled in settings', checkedAt: Date.now() };
+    const up = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
+    const mins = Math.floor(up / 60_000);
+    return {
+      running: true,
+      detail: `${this.conns.size} active · peak ${this.peakConns} · up ${mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`}`,
+      checkedAt: Date.now()
+    };
+  }
+
+  /** Everything the dashboard needs about this proxy, all of it measured rather than inferred. */
+  stats() {
+    const now = Date.now();
+    return {
+      enabled: this.d.enabled(),
+      running: this.d.enabled(),
+      uptimeMs: this.startedAt ? now - this.startedAt : 0,
+      active: this.conns.size,
+      peak: this.peakConns,
+      total: this.totalConnections,
+      ordinaryCloses: this.ordinaryCloses,
+      idleClosed: this.idleClosed,
+      staleEvicted: this.staleEvicted,
+      rejected: this.rejected,
+      rejectedByLimit: this.rejectedByLimit,
+      idleTimeoutMs: Math.max(500, this.d.idleTimeoutMs?.() ?? 180_000),
+      staleGraceMs: this.d.staleGraceMs?.() ?? 45_000,
+      dcReachable: this.dcReachable,
+      dcCheckedAt: this.dcCheckedAt,
+      lastError: this.lastError,
+      middle: this.middleProxyStatus(),
+      activeUsers: this.activeByUser().size
+    };
   }
 
   status(): StatusLabel {
@@ -145,6 +195,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
   }
 
   async start() {
+    this.startedAt = Date.now();
     this.detectCapability().catch(() => undefined);
     if (this.adTag()) this.me?.ensure();
   }
@@ -194,6 +245,21 @@ export class MtprotoAdapter implements ProtocolAdapter {
     return n;
   }
 
+  /**
+   * The stalest session of a user that has been silent for at least `graceMs`, if any.
+   * Only a silent session is a candidate: one that is still moving bytes is never evicted.
+   */
+  private stalest(userId: number, graceMs: number): Conn | null {
+    const now = Date.now();
+    let best: Conn | null = null;
+    for (const c of this.conns) {
+      if (c.userId !== userId || c.closed) continue;
+      if (now - c.lastActivity < graceMs) continue;
+      if (!best || c.lastActivity < best.lastActivity) best = c;
+    }
+    return best;
+  }
+
   activeByUser(): Map<number, { conns: number; ips: Set<string> }> {
     const m = new Map<number, { conns: number; ips: Set<string> }>();
     for (const c of this.conns) {
@@ -232,8 +298,18 @@ export class MtprotoAdapter implements ProtocolAdapter {
     try { c.client.destroy(); } catch { /* ignore */ }
     try { c.upstream?.destroy(); } catch { /* ignore */ }
     const dur = Date.now() - c.startedAt;
-    this.d.log('info', `[mtproto] ${c.route} connection closed: user=${c.userId} duration=${dur}ms reason=${c.closeReason || 'normal'} at=${new Date().toISOString()}`);
+    // An ordinary close is the common case (a client that finished); logging every one of them at info
+    // level wrote tens of thousands of rows a day and cost the event loop exactly when the panel was busiest.
+    const ordinary = !reason || reason === 'client closed' || reason === 'upstream closed';
+    if (ordinary) {
+      this.ordinaryCloses++;
+      return;
+    }
+    this.d.log('info', `[mtproto] ${c.route} connection closed: user=${c.userId} duration=${dur}ms reason=${reason}`);
   }
+
+  /** Closes that were just a client or DC hanging up normally; kept as a number, not as log rows. */
+  ordinaryCloses = 0;
 
   /** Handle a raw TCP connection whose first bytes (`head`, ≥ 64 bytes) are not HTTP. */
   handle(sock: net.Socket, head: Buffer) {
@@ -268,10 +344,20 @@ export class MtprotoAdapter implements ProtocolAdapter {
       // count live sessions, not distinct IPs: a mobile user whose public IP changed is the same device,
       // and two devices behind one NAT still count as two connections
       if (limit > 0 && (this.countByUser(userId) >= limit)) {
-        this.rejected++;
-        this.rejectedByLimit++;
-        this.d.log('warn', `[mtproto] user #${userId} rejected: connection limit ${limit} reached`);
-        return sock.destroy();
+        // A phone that changed network leaves a session that will never speak again. Holding its slot
+        // makes the user's reconnect fail — which looks exactly like "it connects but nothing works".
+        // Evict the stalest dead session instead of refusing the live one; a session that is still
+        // moving bytes is never touched and the limit still holds.
+        const victim = this.stalest(userId, this.d.staleGraceMs?.() ?? 45_000);
+        if (victim) {
+          this.staleEvicted++;
+          this.close(victim, 'stale session evicted for a reconnect');
+        } else {
+          this.rejected++;
+          this.rejectedByLimit++;
+          this.d.log('warn', `[mtproto] user #${userId} rejected: connection limit ${limit} reached (${this.countByUser(userId)} live)`);
+          return sock.destroy();
+        }
       }
     }
     const dcId = Math.abs(hs.dc) || 2;
@@ -280,8 +366,9 @@ export class MtprotoAdapter implements ProtocolAdapter {
     this.totalConnections++;
     const tag = this.adTag();
     const route: 'direct' | 'middle' = (tag && this.me?.ready) ? 'middle' : 'direct';
-    const conn: Conn = { id: crypto.randomUUID(), startedAt: Date.now(), userId, ip, client: sock, upstream: null, route, closed: false };
+    const conn: Conn = { id: crypto.randomUUID(), startedAt: Date.now(), lastActivity: Date.now(), userId, ip, client: sock, upstream: null, route, closed: false };
     this.conns.add(conn);
+    if (this.conns.size > this.peakConns) this.peakConns = this.conns.size;
     this.d.log('info', `[mtproto] ${route} connection opened: user=${userId} at=${new Date(conn.startedAt).toISOString()}`);
     if (route === 'middle') return this.viaMiddle(conn, hs, head, dcId, dcAddr, tag as Buffer);
     this.direct(conn, hs, head, dcId, dcAddr, []);
@@ -292,6 +379,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const sock = conn.client;
     const userId = conn.userId;
     const port = this.d.dcPort?.() ?? 443;
+    const idle = Math.max(500, this.d.idleTimeoutMs?.() ?? 180_000);
     const up = this.d.connectDc ? this.d.connectDc(dcAddr, port, this.d.connectTimeoutMs()) : net.connect({ host: dcAddr, port, timeout: this.d.connectTimeoutMs() });
     conn.upstream = up;
     applyTcpKeepAlive(up);
@@ -301,16 +389,32 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const pending: Buffer[] = [];
     if (head.length > 64) pending.push(head.subarray(64));
     let connected = false;
+    let clientBlocked = false;
+    let upstreamBlocked = false;
     if (prePlain.length) {
       pending.splice(0);
       for (const p of prePlain) pending.push(dcHs.enc.update(p));
     }
+    const touch = () => {
+      conn.lastActivity = Date.now();
+    };
     const fromClient = (d: Buffer) => {
       const plain = cDec.update(d);
+      touch();
       this.count(userId, d.length, 0);
       const out = dcHs.enc.update(plain);
-      if (connected) up.write(out);
-      else pending.push(out);
+      if (!connected) return void pending.push(out);
+      // Backpressure: if the DC's side is full, stop reading the client instead of buffering the stream in
+      // the panel's heap. Without this a fast sender against a slow DC grew memory (and GC pauses) until
+      // the connection was dropped — the "gets slower the longer it runs" symptom.
+      if (!up.write(out) && !clientBlocked) {
+        clientBlocked = true;
+        sock.pause();
+        up.once('drain', () => {
+          clientBlocked = false;
+          if (!conn.closed) sock.resume();
+        });
+      }
     };
     // bytes already received after the header were decrypted lazily
     if (!prePlain.length && pending.length) {
@@ -319,7 +423,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
     }
     sock.on('data', fromClient);
     up.on('connect', () => {
-      up.setTimeout(0);
+      up.setTimeout(idle);
       up.setNoDelay(true);
       applyTcpKeepAlive(up);
       connected = true;
@@ -327,14 +431,34 @@ export class MtprotoAdapter implements ProtocolAdapter {
       for (const b of pending.splice(0)) up.write(b);
     });
     up.on('data', (d: Buffer) => {
+      touch();
       const out = cEnc.update(dcHs.dec.update(d));
       this.count(userId, 0, out.length);
-      sock.write(out);
+      if (!sock.write(out) && !upstreamBlocked) {
+        upstreamBlocked = true;
+        up.pause();
+        sock.once('drain', () => {
+          upstreamBlocked = false;
+          if (!conn.closed) up.resume();
+        });
+      }
     });
     const end = (reason?: string) => this.close(conn, reason);
+    // A session with no bytes in either direction is a client that vanished (phone lost signal, NAT
+    // rebind). Closing it frees the device slot immediately instead of waiting for TCP keepalive.
+    sock.setTimeout(idle);
+    sock.on('timeout', () => {
+      this.idleClosed++;
+      end('client idle timeout');
+    });
     up.on('timeout', () => {
+      if (connected) {
+        this.idleClosed++;
+        end('upstream idle timeout');
+        return;
+      }
       this.lastError = `timeout connecting to DC ${dcId} (${dcAddr})`;
-      end('upstream timeout');
+      end('upstream connect timeout');
     });
     up.on('error', (e) => {
       this.lastError = `DC ${dcId}: ${e.message}`;
@@ -383,6 +507,13 @@ export class MtprotoAdapter implements ProtocolAdapter {
     };
     sock.on('error', (e) => end(`client error: ${e.message}`));
     sock.on('close', () => end('client closed'));
+    // Same idle rule as the direct path: a client that stops speaking is gone, not resting.
+    const midIdle = Math.max(500, this.d.idleTimeoutMs?.() ?? 180_000);
+    sock.setTimeout(midIdle);
+    sock.on('timeout', () => {
+      this.idleClosed++;
+      end('client idle timeout');
+    });
     sock.resume();
     const addr = this.me!.pick(hs.dc);
     if (!addr) {

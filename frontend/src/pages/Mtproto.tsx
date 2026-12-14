@@ -7,6 +7,17 @@ import { ago, fa, ms } from '../lib/format';
 import { CopyButton, QrButton, StatusLabel, UserStatus } from '../lib/common';
 import type { Can } from '../App';
 
+/** Uptime as "2h 14m" — measured from the adapter's start, never estimated. */
+function fmtUptime(msValue: number): string {
+  const total = Math.max(0, Math.floor(msValue / 1000));
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${total % 60}s`;
+}
+
 export function MtprotoPage({ can }: { can: Can }) {
   const { data: d, reload } = useApi<any>('/api/admin/mtproto', { interval: 15_000 });
   const [dcs, setDcs] = useState<string | null>(null);
@@ -94,6 +105,36 @@ export function MtprotoPage({ can }: { can: Can }) {
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('اتصال‌ها (فعال / کل / ردشده)', 'Connections (active / total / rejected)')}</div><div className="ltr text-lg">{d.health.detail.split(' ')[0]} / {fa(d.totalConnections)} / {fa(d.rejected)}</div></Card>
         <Card bodyClass="space-y-1"><div className="text-xs text-muted">{L('آخرین آزمون', 'Last test')}</div>{d.test ? <div className={d.test.ok ? 'text-ok' : 'text-bad'}>{d.test.ok ? `✓ ${ms(d.test.ms)}` : `✗ ${d.test.error}`} <span className="text-xs text-muted">{ago(d.test.at)}</span></div> : '—'}</Card>
       </div>
+      {d.stats && (
+        <Card title={L('پایداری', 'Stability')}>
+          <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <div className="text-xs text-muted">{L('مدت فعالیت', 'Uptime')}</div>
+              <div className="ltr text-lg">{fmtUptime(d.stats.uptimeMs)}</div>
+            </div>
+            <div>
+              <div className="text-xs text-muted">{L('فعال / سقف', 'Active / peak')}</div>
+              <div className="ltr text-lg">{fa(d.stats.active)} / {fa(d.stats.peak)}</div>
+            </div>
+            <div>
+              <div className="text-xs text-muted">{L('بسته‌شده به‌خاطر سکوت', 'Closed for silence')}</div>
+              <div className="ltr text-lg">{fa(d.stats.idleClosed)}</div>
+              <div className="text-[11px] text-muted">{L('کلاینت رفته، نه اتصال سالم', 'a vanished client, not a live one')}</div>
+            </div>
+            <div>
+              <div className="text-xs text-muted">{L('جای‌گیری نشست مرده', 'Dead sessions evicted')}</div>
+              <div className="ltr text-lg">{fa(d.stats.staleEvicted)}</div>
+              <div className="text-[11px] text-muted">{L('تا اتصال جدید کاربر رد نشود', 'so a live reconnect is never refused')}</div>
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[11.5px] text-muted">
+            <span>{L('آستانهٔ سکوت', 'Idle cutoff')}: <span className="ltr">{Math.round(d.stats.idleTimeoutMs / 1000)}s</span></span>
+            <span>{L('مهلت جای‌گیری', 'Evict grace')}: <span className="ltr">{Math.round(d.stats.staleGraceMs / 1000)}s</span></span>
+            <span>{L('ردشده به‌خاطر سقف دستگاه', 'Refused by device limit')}: <span className="ltr">{fa(d.stats.rejectedByLimit)}</span></span>
+            <span>{L('بسته‌شدهٔ عادی', 'Ordinary closes')}: <span className="ltr">{fa(d.stats.ordinaryCloses)}</span></span>
+          </div>
+        </Card>
+      )}
       {d.lastError && <div className="text-xs text-warn">{L('آخرین خطا', 'Last error')}: {d.lastError}</div>}
       <Card title={L('تنظیمات', 'Settings')}>
         <div className="space-y-3">

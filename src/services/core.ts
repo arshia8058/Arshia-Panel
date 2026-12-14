@@ -187,6 +187,9 @@ export class PanelCore {
         const u = this.users.get(id);
         return u && u.connLimitEnabled ? u.deviceLimit : 0;
       },
+      // Telegram clients ping every 30–60 s; three silent minutes means the client is gone.
+      idleTimeoutMs: () => this.settings.mtproto.idleTimeoutMs || 180_000,
+      staleGraceMs: () => 45_000,
       log,
       testResult: () => this.testResults('mtproto')['mtproto'] ?? null,
       serverLabel: (ep) => this.serverLabel(ep),
