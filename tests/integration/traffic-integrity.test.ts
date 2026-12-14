@@ -92,6 +92,12 @@ describe('Sudoku traffic integrity', () => {
     await s.start();
     const u = createUser('reset-user');
     await ctx.core.sudoku.syncUser({ panelUserId: u.id, username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: true });
+    // the config write restarts the core: wait for two ready reads in a row before the reset
+    let ready = 0;
+    for (let i = 0; i < 40 && ready < 2; i++) {
+      ready = (await s.trafficSnapshot()).ok ? ready + 1 : 0;
+      if (ready < 2) await new Promise((r) => setTimeout(r, 250));
+    }
     charge('reset-user', 0, 0); // first read stores the baseline
     charge('reset-user', 1_000, 2_000);
     expect(used(u.id)).toBe(3_000);

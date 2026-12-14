@@ -164,6 +164,10 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
   it('resets every protocol counter and reports each result', async () => {
     const u = createUser('reset-user');
     await link(u);
+    // this test controls the counters, so the real core (which reports 0 here) must not rebase them to zero
+    const realSnapshot = (ctx.core.sudoku as any).trafficSnapshot.bind(ctx.core.sudoku);
+    (ctx.core.sudoku as any).trafficSnapshot = async () => ({ ok: true, error: null, users: [{ name: 'reset-user', upTotal: 2e8, downTotal: 1e8, used: 0, limit: 0 }] });
+    try {
     (ctx.core as any).recordSudokuTraffic([{ name: 'reset-user', upTotal: 100, downTotal: 100 }]);
     (ctx.core as any).recordSudokuTraffic([{ name: 'reset-user', upTotal: 2e8, downTotal: 1e8 }]);
     ctx.core.users.addTraffic([{ userId: u.id, protocol: 'vless', up: 1e8, down: 1e8 }]);
@@ -179,6 +183,9 @@ describe('Unified traffic accounting (Sudoku + panel)', () => {
     // traffic after the reset counts from zero; old Sudoku usage is not re-added
     (ctx.core as any).recordSudokuTraffic([{ name: 'reset-user', upTotal: 2.1e8, downTotal: 1e8 }]);
     expect(used(u.id).used).toBe(1e7);
+    } finally {
+      (ctx.core.sudoku as any).trafficSnapshot = realSnapshot;
+    }
   }, 90000);
 
   it('reports a failed Sudoku reset instead of claiming success', async () => {
