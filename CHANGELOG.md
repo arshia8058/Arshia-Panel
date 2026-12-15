@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.18.7] - 2026-12-15
+Sudoku link-cache fix release.
+
+- **Sudoku links:** removed the in-memory `linkCache` in `SudokuService.exportUserLink()` (introduced by v1.18.6 commit 99b5f8c) so each config request regenerates the per-user `sudoku://` link from the current host and user key. The stale cache could hand out a link for a different host/key and break proxy traffic.
+- **Doctor:** handshake log signature changed from `/fallback/i` to `/fell back|fallback to/i` to avoid a false WARN on normal startup lines that merely contain "fallback".
+- **Verified:** production Sudoku traffic tested end-to-end (Mihomo 1.19.32 client, download 2 MB, upload 256 KB, origin 147.135.104.222) attributed to the test user; `diagnose` overall `ready`; 14/14 protocols OK. Data directory restored from backup (admin password, user config, usage counters preserved).
+- **Tests:** build (server + web) and typecheck pass.
+
 ## [1.18.6] - 2026-12-15
 Operator credit and performance fixes.
 

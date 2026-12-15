@@ -242,7 +242,7 @@ export async function diagnoseSudoku(core: DoctorCore, opts: { userId?: number |
     const log = String(core.sudoku.recentLog?.(200) ?? '');
     const signatures: Array<[RegExp, string, string]> = [
       [/Failed to read KIP message/i, 'FAIL', 'KIP handshake failed: the client sent a KIP version this core does not speak — Mihomo older than ' + SUDOKU_MIN_MIHOMO + ' fails exactly like this'],
-      [/fallback/i, 'WARN', 'the core fell back to fallback_address — the TCP connection succeeds but carries no proxy traffic'],
+      [/fell back|fallback to/i, 'WARN', 'the core fell back to fallback_address — the TCP connection succeeds but carries no proxy traffic'],
       [/handshake/i, 'WARN', 'handshake errors in the core log: check the client key and the AEAD method'],
       [/auth|key mismatch|invalid key/i, 'FAIL', 'authentication failure: the client key does not match the account key'],
       [/timeout|deadline exceeded/i, 'WARN', 'timeouts in the core log: check reachability of the public endpoint'],

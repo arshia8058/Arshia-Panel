@@ -14,6 +14,7 @@ import { registerOperatorRoutes } from './admin/operators.js';
 import { HttpError, setCsrfKnownHosts } from './admin/common.js';
 import { registerSubscriptionRoutes } from './modules/subscriptions/routes.js';
 import { registerCdnRoutes } from './modules/cdn/routes.js';
+import { registerIpIntelRoutes } from './modules/ipintel/routes.js';
 
 const CSP = [
   "default-src 'self'",
@@ -179,6 +180,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   registerUpdateRoutes(app, ctx);
   registerSubscriptionRoutes(app, ctx);
   registerCdnRoutes(app, ctx);
+  registerIpIntelRoutes(app, ctx);
 
   // Per-operator Telegram bot webhooks (public, validated by secret path + secret token header).
   app.post('/api/telegram/operator-webhook/:secret', async (req, reply) => {

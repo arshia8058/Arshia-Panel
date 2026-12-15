@@ -22,6 +22,7 @@ import { AnnouncementService } from './services/announcements.js';
 import { CdnService } from './services/cdn.js';
 import { SystemInfo } from './services/systeminfo.js';
 import { PortsService } from './services/ports.js';
+import { IpIntelService } from './services/ipintel.js';
 import { tcpProbe } from './utils/net.js';
 
 export interface AppContext {
@@ -43,6 +44,7 @@ export interface AppContext {
   operators: OperatorService;
   announcements: AnnouncementService;
   cdn: CdnService;
+  ipIntel: IpIntelService;
   ipLimiter: SlidingWindowLimiter;
   subLimiter: SlidingWindowLimiter;
   loginGuard: LoginGuard;
@@ -97,6 +99,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const ctx: AppContext = {
     config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports,
     cdn: new CdnService({ db, box }),
+    ipIntel: new IpIntelService({ store: { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) }, box }),
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
     loginGuard: new LoginGuard(5, 60_000, 60 * 60_000),
