@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.18.4] - 2026-12-15
+Phase 3 audit: permissions, atomic bulk actions, Sudoku sync and analytics.
+
+- **Security:** the raw Sudoku core users API (GET/POST/PUT/DELETE) now needs `protocols.manage`, and the operator route gate no longer allows the `/api/admin/sudoku` prefix. Before, an operator could manage Sudoku core accounts directly because it has `users.read`/`users.write`, bypassing ownership and credit.
+- **Atomicity:** bulk `regenerate-token` runs in one transaction; a failure in the middle leaves every user on its old token.
+- **Sudoku parity:** bulk suspend, reactivate, delete, set-protocols and renew now sync (or delete) the Sudoku core account like the single-user routes do. A failed sync is still logged, and a new periodic reconciliation pushes panel state into the core again every 5 minutes and heals the divergence.
+- **Analytics:** the per-user report includes deleted users with their traffic from `traffic_logs` and the archive, so the rows add up to the totals.
+- **Tests:** new `tests/integration/phase3-audit.test.ts` (operator permission, token rollback and old-link invalidation, Sudoku bulk sync and retry, deleted-user analytics, concurrent quota increases, idempotent migration).
+
 ## [1.18.3] - 2026-12-15
 Phase 2 audit: backup fidelity, bots and bulk parity.
 

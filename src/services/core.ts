@@ -564,6 +564,27 @@ export class PanelCore {
     if (this.users.addTraffic(entries)) void this.syncAdapters();
   }
 
+  private lastSudokuReconcile = 0;
+
+  /**
+   * Pushes the panel's user state into the Sudoku core again. A failed sync on create/edit/suspend/delete is
+   * only logged at the time, so this periodic pass makes the panel the source of truth: any divergence is
+   * healed within a few minutes without the owner touching the user.
+   */
+  async reconcileSudoku(force = false): Promise<void> {
+    if (this.sudoku.state !== 'running') return;
+    if (!force && Date.now() - this.lastSudokuReconcile < 5 * 60_000) return;
+    this.lastSudokuReconcile = Date.now();
+    for (const u of this.users.all()) {
+      if (!u.allowedProtocols.includes('sudoku')) continue;
+      try {
+        await this.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps });
+      } catch (e) {
+        this.logs.event('error', 'sudoku', `reconcile failed for ${u.username}: ${(e as Error).message}`);
+      }
+    }
+  }
+
   async trafficTick() {
     await this.collectTraffic();
     const resets = this.users.applyPeriodicResets();
@@ -588,6 +609,8 @@ export class PanelCore {
     if (this.operators.releaseExpired()) this.activity.log('system', 'scheduler', 'operators.quota_released', null);
     const tr = this.users.statusTransitions();
     if (tr.some((t) => t.from !== undefined)) void this.syncAdapters();
+    // a failed Sudoku sync is retried here (no-op unless the core is running and 5 minutes have passed)
+    void this.reconcileSudoku().catch((e) => this.logs.event('error', 'sudoku', `reconcile failed: ${(e as Error).message}`));
     for (const t of tr) {
       if (t.to === 'expired') this.notes.add('warn', 'user.expired', `User ${t.user.username} expired`, '', `expired:${t.user.id}:${t.user.expireAt}`);
       if (t.to === 'limited') this.notes.add('warn', 'user.limited', `User ${t.user.username} reached the traffic limit`, '', `limited:${t.user.id}:${t.user.lastResetAt}`);

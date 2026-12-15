@@ -157,7 +157,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.addHook('preHandler', async (req) => {
       if (req.session!.admin.role !== 'operator') return;
       const url = req.url.split('?')[0];
-      const allowed = ['/api/admin/users', '/api/admin/config-catalog', '/api/admin/config-preview', '/api/admin/subscriptions', '/api/admin/qr', '/api/admin/my/', '/api/admin/sudoku'];
+      // the raw Sudoku core users API is owner/admin only: an operator has users.write and would otherwise be able
+      // to create, edit or delete Sudoku core accounts directly, bypassing ownership and credit rules
+      const allowed = ['/api/admin/users', '/api/admin/config-catalog', '/api/admin/config-preview', '/api/admin/subscriptions', '/api/admin/qr', '/api/admin/my/'];
       if (!allowed.some((p) => url === p || url.startsWith(p))) throw new HttpError(403, 'دسترسی کافی ندارید / permission denied');
     });
 
@@ -528,6 +530,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         }
         for (const [creator, delta] of deltas) assertQuota(creator, delta);
       }
+      const touched = b.ids.map((id) => users.get(id)).filter((u): u is NonNullable<typeof u> => !!u)
+        .map((u) => ({ id: u.id, username: u.username, sudoku: u.allowedProtocols.includes('sudoku') }));
       db.transaction(() => {
         // renewal re-reserves the credit of users whose expiry released it; inside this transaction a refusal
         // for one user rolls back every reservation and every renew of the batch
@@ -560,7 +564,30 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           done++;
         }
       })();
-      if (b.action === 'regenerate-token') for (const id of b.ids) if (users.get(id)) users.regenerateToken(id);
+      if (b.action === 'regenerate-token') {
+        // all-or-nothing: a failure in the middle must not leave half the batch on a new token and half on the old
+        db.transaction(() => { for (const id of b.ids) if (users.get(id)) users.regenerateToken(id); })();
+      }
+      // keep the Sudoku core in step with the panel, like the single-user routes do; a failure is logged and
+      // the periodic reconciliation pushes the state again
+      if (['suspend', 'reactivate', 'delete', 'set-protocols', 'renew'].includes(b.action)) {
+        for (const s of touched) {
+          try {
+            if (b.action === 'delete') {
+              const su = core.sudoku.findUserByAlias(s.username);
+              if (su) await core.sudoku.deleteUser(su.id);
+            } else if (s.sudoku || users.get(s.id)?.allowedProtocols.includes('sudoku')) {
+              const u = users.get(s.id);
+              if (u?.allowedProtocols.includes('sudoku')) {
+                await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps });
+              } else if (s.sudoku) {
+                const su = core.sudoku.findUserByAlias(s.username);
+                if (su) await core.sudoku.deleteUser(su.id);
+              }
+            }
+          } catch (e) { ctx.logs.event('error', 'sudoku', `bulk ${b.action} sync failed: ${(e as Error).message}`); }
+        }
+      }
       db.flush();
       users.changed();
       activity.log('admin', actor(req), `users.bulk_${b.action.replace(/-/g, '_')}`, `${done} users`, { users: names.slice(0, 100), days: b.days, protocols: b.protocols }, req.ip);
@@ -935,8 +962,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       activity.log('admin', actor(req), 'sudoku.settings', null, b, req.ip);
       return await core.sudoku.status();
     });
-    s.get('/api/admin/sudoku/users', { preHandler: perm('users.read') }, async () => ({ items: core.sudoku.listUsers(), live: await (async () => { try { return await core.sudoku.fetchUsers(); } catch { return null; } })() }));
-    s.post('/api/admin/sudoku/users', { preHandler: perm('users.write') }, async (req) => {
+    s.get('/api/admin/sudoku/users', { preHandler: perm('protocols.manage') }, async () => ({ items: core.sudoku.listUsers(), live: await (async () => { try { return await core.sudoku.fetchUsers(); } catch { return null; } })() }));
+    s.post('/api/admin/sudoku/users', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(z.object({ alias: z.string().trim().min(1).max(64), bandwidthUp: z.number().min(0).max(10000).default(0), bandwidthDown: z.number().min(0).max(10000).default(0), data: z.number().min(0).max(1_000_000).default(0), blocked: z.boolean().default(false), expiresAt: z.number().min(0).default(0) }), req.body);
       try {
         const u = await core.sudoku.createUser({ ...b, expiresAt: b.expiresAt });
@@ -946,7 +973,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         throw new HttpError(400, (e as Error).message);
       }
     });
-    s.put('/api/admin/sudoku/users/:id', { preHandler: perm('users.write') }, async (req) => {
+    s.put('/api/admin/sudoku/users/:id', { preHandler: perm('protocols.manage') }, async (req) => {
       const id = String((req.params as any).id);
       const b = parseBody(z.object({ alias: z.string().trim().min(1).max(64).optional(), bandwidthUp: z.number().min(0).max(10000).optional(), bandwidthDown: z.number().min(0).max(10000).optional(), data: z.number().min(0).max(1_000_000).optional(), blocked: z.boolean().optional(), expiresAt: z.number().min(0).optional() }), req.body);
       try {
@@ -957,7 +984,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         throw new HttpError(400, (e as Error).message);
       }
     });
-    s.delete('/api/admin/sudoku/users/:id', { preHandler: perm('users.write') }, async (req) => {
+    s.delete('/api/admin/sudoku/users/:id', { preHandler: perm('protocols.manage') }, async (req) => {
       const id = String((req.params as any).id);
       await core.sudoku.deleteUser(id);
       activity.log('admin', actor(req), 'sudoku.user.delete', id, null, req.ip);
@@ -1121,6 +1148,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         monthly.set(m, e);
       }
       const all = users.all();
+      const deletedRows = db.prepare('SELECT user_id, username, used_bytes, lifetime_used FROM usage_archive ORDER BY id').all() as Array<{ user_id: number; username: string; used_bytes: number; lifetime_used: number }>;
       const total = [...daily.values()].reduce((a, b) => ({ up: a.up + b.up, down: a.down + b.down }), { up: 0, down: 0 });
       return {
         days,
@@ -1128,7 +1156,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         daily: [...daily.values()].sort((a, b) => a.day.localeCompare(b.day)),
         monthly: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
         byProtocol: [...proto].map(([protocol, bytes]) => ({ protocol, bytes })).sort((a, b) => b.bytes - a.bytes),
-        users: all.map((u) => ({ id: u.id, username: u.username, period: perUser.get(u.id) ?? { up: 0, down: 0 }, used: u.used, quotaBytes: u.quotaBytes, remaining: u.quotaBytes ? Math.max(0, u.quotaBytes - u.used) : null, lifetime: u.lifetimeUsed })).sort((a, b) => b.period.up + b.period.down - (a.period.up + a.period.down)),
+        users: [
+          ...all.map((u) => ({ id: u.id, username: u.username, deleted: false, period: perUser.get(u.id) ?? { up: 0, down: 0 }, used: u.used, quotaBytes: u.quotaBytes, remaining: u.quotaBytes ? Math.max(0, u.quotaBytes - u.used) : null, lifetime: u.lifetimeUsed })),
+          // deleted users: their traffic stays in traffic_logs and in the archive, so the report keeps it too
+          ...deletedRows.map((a) => ({ id: a.user_id, username: a.username, deleted: true, period: perUser.get(a.user_id) ?? { up: 0, down: 0 }, used: a.used_bytes, quotaBytes: 0, remaining: null, lifetime: a.lifetime_used }))
+        ].sort((a, b) => b.period.up + b.period.down - (a.period.up + a.period.down)),
         live: ctx.core.gateway?.rate() ?? { up: 0, down: 0 },
         measurement: 'Xray per-user counters (StatsService) + MTProto socket byte counts, collected every 30 s. Traffic through custom servers is counted the same way because every config terminates at this panel.'
       };
