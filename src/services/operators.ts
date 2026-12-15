@@ -91,8 +91,9 @@ export class OperatorService {
     // traffic already spent stays spent even across periodic resets: use lifetime_used (which addTraffic keeps
     // growing) instead of the current-period used_up/used_down, which a reset would zero out. Fall back to the
     // current-period columns for rows written before lifetime_used existed.
-    const releasedUsed = Number((this.db.prepare("SELECT COALESCE(SUM(CASE WHEN lifetime_used > 0 THEN lifetime_used ELSE used_up + used_down END), 0) n FROM users WHERE created_by = ? AND quota_released = 1").get(adminId) as { n: number }).n ?? 0);
-    const archivedUsed = Number((this.db.prepare('SELECT COALESCE(SUM(CASE WHEN lifetime_used > 0 THEN lifetime_used ELSE used_bytes END), 0) n FROM usage_archive WHERE created_by = ?').get(adminId) as { n: number }).n ?? 0);
+    // lifetime_used is authoritative, but legacy rows may have 0 there while the current-period or archived counters still hold spent bytes; take the larger value so consumed credit is never undercounted.
+    const releasedUsed = Number((this.db.prepare('SELECT COALESCE(SUM(MAX(lifetime_used, used_up + used_down)), 0) n FROM users WHERE created_by = ? AND quota_released = 1').get(adminId) as { n: number }).n ?? 0);
+    const archivedUsed = Number((this.db.prepare('SELECT COALESCE(SUM(MAX(lifetime_used, used_bytes)), 0) n FROM usage_archive WHERE created_by = ?').get(adminId) as { n: number }).n ?? 0);
     const consumed = releasedUsed + archivedUsed;
     return { total, reserved, consumed, free: total < 0 ? -1 : Math.max(0, total - reserved - consumed), unlimited: total < 0 };
   }

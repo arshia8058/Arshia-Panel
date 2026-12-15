@@ -13,6 +13,11 @@ interface CacheEntry {
 }
 const cache = new Map<string, CacheEntry>();
 const pending = new Map<string, Promise<unknown>>();
+/** Per-URL generation bumped whenever that URL's cache is invalidated; in-flight responses from an older generation are discarded. */
+const keyGeneration = new Map<string, number>();
+function bumpKey(key: string) {
+  keyGeneration.set(key, (keyGeneration.get(key) ?? 0) + 1);
+}
 /** Upper bound so a long session (many filtered lists, user detail pages) cannot grow memory without limit. */
 const MAX_CACHE = 300;
 function remember(key: string, entry: CacheEntry) {
@@ -28,10 +33,20 @@ function remember(key: string, entry: CacheEntry) {
 /** Drop cached GETs (all, or those starting with `prefix`) — called after every mutation. */
 export function clearApiCache(prefix = '') {
   if (!prefix) {
+    for (const k of cache.keys()) bumpKey(k);
+    for (const k of pending.keys()) bumpKey(k);
     cache.clear();
+    pending.clear();
     return;
   }
-  for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k);
+  for (const k of [...cache.keys()]) if (k.startsWith(prefix)) {
+    bumpKey(k);
+    cache.delete(k);
+  }
+  for (const k of [...pending.keys()]) if (k.startsWith(prefix)) {
+    bumpKey(k);
+    pending.delete(k);
+  }
 }
 
 // any successful mutation invalidates the GET cache (a create/delete/toggle must never leave stale data behind)
@@ -64,11 +79,18 @@ export function useApi<T>(url: string | null, opts: { interval?: number; ttl?: n
         if (Date.now() - hit.at < ttl) return hit.data as T; // fresh enough, no request at all
       }
       let p = pending.get(url);
+      const requestGen = keyGeneration.get(url) ?? 0;
+      let applied = true;
       if (!p || force) {
         if (force) pending.delete(url);
         if (!pending.get(url)) {
           const run = get<T>(url)
             .then((d) => {
+              // discard responses from a request that started before an invalidation
+              if (requestGen !== (keyGeneration.get(url) ?? 0)) {
+                applied = false;
+                return d;
+              }
               remember(url, { at: Date.now(), data: d });
               return d;
             })
@@ -82,7 +104,7 @@ export function useApi<T>(url: string | null, opts: { interval?: number; ttl?: n
       }
       try {
         const d = (await p) as T;
-        if (alive.current) {
+        if (alive.current && applied && requestGen === (keyGeneration.get(url) ?? 0)) {
           setData(d);
           setError(null);
         }

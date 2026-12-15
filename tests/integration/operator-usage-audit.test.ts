@@ -162,4 +162,34 @@ describe('operator credit and usage history', () => {
     expect(c.consumed).toBeGreaterThanOrEqual(4 * GiB);
   });
 
+
+  it('legacy rows without lifetime_used still contribute their current spent bytes', async () => {
+    const u = await op('POST', '/api/admin/users', body('audit-legacy-active', 10));
+    expect(u.status, u.body).toBe(200);
+    t.ctx.core.users.addTraffic([{ userId: u.json.id, protocol: 'vless', up: 1 * GiB, down: 1 * GiB }]);
+    // simulate a pre-lifetime_used row: zero the authoritative column but keep the period counters
+    t.ctx.db.prepare('UPDATE users SET lifetime_used = 0 WHERE id = ?').run(u.json.id);
+
+    t.ctx.db.prepare('UPDATE users SET expire_at = ? WHERE id = ?').run(Date.now() - 60_000, u.json.id);
+    expect(t.ctx.operators.releaseExpired()).toBeGreaterThanOrEqual(1);
+
+    const c = await credit();
+    expect(c.consumed).toBeGreaterThanOrEqual(2 * GiB);
+  });
+
+  it('legacy archived rows without lifetime_used still contribute used_bytes', async () => {
+    const u = await op('POST', '/api/admin/users', body('audit-legacy-archived', 10));
+    expect(u.status, u.body).toBe(200);
+    t.ctx.core.users.addTraffic([{ userId: u.json.id, protocol: 'vless', up: 3 * GiB, down: 1 * GiB }]);
+    t.ctx.db.prepare('UPDATE users SET lifetime_used = 0 WHERE id = ?').run(u.json.id);
+    t.ctx.db.prepare('UPDATE users SET expire_at = ? WHERE id = ?').run(Date.now() - 60_000, u.json.id);
+    expect(t.ctx.operators.releaseExpired()).toBeGreaterThanOrEqual(1);
+
+    // force the archive row to look legacy too
+    t.ctx.db.prepare('UPDATE usage_archive SET lifetime_used = 0 WHERE user_id = ?').run(u.json.id);
+
+    const c = await credit();
+    expect(c.consumed).toBeGreaterThanOrEqual(4 * GiB);
+  });
+
 });
