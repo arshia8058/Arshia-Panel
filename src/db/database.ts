@@ -552,6 +552,11 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     `);
     // repair earlier operator deletions: a user whose creator no longer exists belongs to the owner again
     db.exec('UPDATE users SET created_by = NULL WHERE created_by IS NOT NULL AND created_by NOT IN (SELECT id FROM admins)');
+  },
+  // 16 (v1.18.3): a restored users backup must not archive the same deleted user twice; the archive row of a
+  // deletion is keyed by the user and the deletion time, so a repeated restore is idempotent.
+  (db) => {
+    try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_archive_dedupe ON usage_archive(user_id, deleted_at)'); } catch { /* keep the old rows; import still checks before insert */ }
   }
 ];
 
@@ -582,7 +587,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.14.0 drop external panel schema',
   'v1.16.3 repair columns a released migration added into an earlier step',
   'v1.18.0 cdn accounts, domains and origins',
-  'v1.18.2 usage archive and owner repair'
+  'v1.18.2 usage archive and owner repair',
+  'v1.18.3 archive dedupe for repeated restore'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {

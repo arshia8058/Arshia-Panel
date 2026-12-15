@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.18.3] - 2026-12-15
+Phase 2 audit: backup fidelity, bots and bulk parity.
+
+- Users JSON backup (version 2) now keeps operator ownership (by username), `quotaReleased`, `lifetimeUsed`, last activity, per-user `traffic_logs` and the deleted-user `usage_archive`. Restoring no longer moves users to the owner, drops usage history or frees reserved credit. A repeated restore is idempotent: traffic buckets are overwritten with the saved values, and archive rows are deduplicated by user + deletion time (migration 16).
+- Full database snapshots already keep all of this; a new test restores the pre-snapshot credit, ownership, archive and traffic logs and checks them byte for byte.
+- Owner Telegram bot `/renew` now reserves the operator credit again for an expired operator user (same rule as the panel). Both bots revoke active connections on `/suspend`. The operator bot `/credit` shows consumed bytes.
+- Operator summary shows live usage plus archived usage of deleted users, matching `credit.consumed`.
+- Bulk renew sets `activated_at` like a single renew.
+
 ## [1.18.2] - 2026-12-15
 Business-logic audit: usage credit and history.
 

@@ -147,6 +147,8 @@ export class UserService {
   private credCache = new Map<number, { enc: string; creds: CredentialSet }>();
 
   constructor(private readonly db: DB, private readonly box: SecretBox) {}
+  /** Read-only handle for backup export (traffic logs and the usage archive live outside the user list). */
+  get dbHandle(): DB { return this.db; }
 
   onChange(fn: () => void) {
     this.listeners.push(fn);
@@ -341,19 +343,25 @@ export class UserService {
   }
 
   /** Import path: keeps the given credentials and token (backup restore). */
-  importUser(i: UserInput & { creds: CredentialSet; subToken: string; status: string; createdAt: number; usedUp: number; usedDown: number; activatedAt: number | null }, replaceId?: number): number {
+  importUser(i: UserInput & {
+    creds: CredentialSet; subToken: string; status: string; createdAt: number; usedUp: number; usedDown: number; activatedAt: number | null;
+    /** restore fidelity: operator ownership, reservation state, lifetime usage and last activity */
+    createdBy?: number | null; quotaReleased?: boolean; lifetimeUsed?: number; lastActivityAt?: number | null;
+  }, replaceId?: number): number {
     const now = Date.now();
     if (replaceId) this.db.prepare('DELETE FROM users WHERE id = ?').run(replaceId);
+    const lifetime = Math.max(Number(i.lifetimeUsed ?? 0), i.usedUp + i.usedDown);
     const info = this.db
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, activated_at, quota_bytes, used_up, used_down, lifetime_used, reset_period, last_reset_at,
-          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, device_limit, conn_limit_enabled,
-          download_mbps, upload_mbps, note, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, quota_released, device_limit, conn_limit_enabled,
+          download_mbps, upload_mbps, note, last_activity_at, sub_token_hash, sub_token_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(i.creds)), i.status === 'suspended' ? 'suspended' : 'active', i.createdAt || now, now, i.expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0,
-        i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, i.usedUp + i.usedDown, i.resetPeriod, now, JSON.stringify(i.allowedProtocols),
+        i.activatedAt, i.quotaBytes, i.usedUp, i.usedDown, lifetime, i.resetPeriod, now, JSON.stringify(i.allowedProtocols),
         JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []), i.configCount ?? 0,
-        i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.downloadMbps ?? 0, i.uploadMbps ?? 0, i.note, sha256(i.subToken), this.box.encrypt(i.subToken));
+        i.createdBy ?? null, i.quotaReleased ? 1 : 0, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.downloadMbps ?? 0, i.uploadMbps ?? 0, i.note, i.lastActivityAt ?? null,
+        sha256(i.subToken), this.box.encrypt(i.subToken));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(i.subToken), now);
     return id;

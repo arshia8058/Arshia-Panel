@@ -196,7 +196,7 @@ describe('users, configs and subscriptions', () => {
     expect(prev.json.duplicates.length).toBe(exp.json.users.length);
     const file = { ...exp.json, users: [...exp.json.users, { ...exp.json.users[0], username: 'restored1', subToken: 'x'.repeat(32) }] };
     const r = await call('POST', '/api/admin/backup/users/import', { backup: file, mode: 'merge', confirm: true });
-    expect(r.json).toEqual({ added: 1, replaced: 0, skipped: exp.json.users.length });
+    expect(r.json).toEqual({ added: 1, replaced: 0, skipped: exp.json.users.length, archived: 0 });
   });
   it('dashboard and analytics return measured data only', async () => {
     const d = await call('GET', '/api/admin/dashboard');

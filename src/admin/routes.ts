@@ -548,8 +548,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
             if (u.createdBy != null) ctx.operators.record(u.createdBy, me(req).id, actor(req), 'user.delete', u.quotaReleased ? 0 : u.quotaBytes, 0, `${u.username} used ${u.used} bytes`);
           }
           else if (b.action === 'renew') {
-            const base = u.expireAt && u.expireAt > Date.now() ? u.expireAt : Date.now();
-            db.prepare('UPDATE users SET expire_at = ?, updated_at = ? WHERE id = ?').run(base + b.days! * 86_400_000, Date.now(), id);
+            const now = Date.now();
+            const base = u.expireAt && u.expireAt > now ? u.expireAt : now;
+            // same rule as a single renew: a renewed "start on first use" user is activated too
+            db.prepare('UPDATE users SET expire_at = ?, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?').run(base + b.days! * 86_400_000, now, now, id);
           } else if (b.action === 'reset-traffic') db.prepare('UPDATE users SET used_up = 0, used_down = 0, last_reset_at = ? WHERE id = ?').run(Date.now(), id);
           else if (b.action === 'set-protocols') {
             if (!b.protocols) throw new HttpError(400, 'protocols required');

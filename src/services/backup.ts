@@ -31,20 +31,52 @@ const userSchema = z.object({
   connLimitEnabled: z.boolean().default(false),
   note: z.string().max(1000).default(''),
   subToken: z.string().min(16).max(128),
-  creds: z.object({ uuid: z.string().uuid(), password: z.string().min(8).max(128), mtSecret: z.string().regex(/^[0-9a-f]{32}$/) })
+  creds: z.object({ uuid: z.string().uuid(), password: z.string().min(8).max(128), mtSecret: z.string().regex(/^[0-9a-f]{32}$/) }),
+  // v2 (1.18.3): ownership, reservation state, lifetime usage, traffic history and deleted-user archive
+  createdBy: z.string().nullable().default(null),
+  quotaReleased: z.boolean().default(false),
+  lifetimeUsed: z.number().min(0).optional(),
+  lastActivityAt: z.number().nullable().default(null),
+  trafficLogs: z.array(z.object({ bucket: z.number().int(), protocol: z.string().max(32), up: z.number().min(0), down: z.number().min(0) })).max(200000).default([])
 });
-const fileSchema = z.object({ format: z.literal(USERS_BACKUP_FORMAT), version: z.number(), exportedAt: z.number(), users: z.array(userSchema).max(100000) });
+const archiveSchema = z.object({
+  userId: z.number().int(), username: z.string().default(''), createdBy: z.string().nullable().default(null), quotaBytes: z.number().min(0).default(0),
+  usedBytes: z.number().min(0).default(0), lifetimeUsed: z.number().min(0).default(0), quotaReleased: z.boolean().default(false),
+  deletedAt: z.number().int(), deletedByName: z.string().default('')
+});
+const fileSchema = z.object({
+  format: z.literal(USERS_BACKUP_FORMAT), version: z.number(), exportedAt: z.number(),
+  users: z.array(userSchema).max(100000),
+  usageArchive: z.array(archiveSchema).max(200000).default([])
+});
 
 export function exportUsers(users: UserService) {
+  const db = users.dbHandle;
+  const adminNames = new Map<number, string>();
+  for (const a of db.prepare('SELECT id, username FROM admins').all() as Array<{ id: number; username: string }>) adminNames.set(a.id, a.username);
+  const traffic = db.prepare('SELECT user_id, bucket, protocol, up, down FROM traffic_logs ORDER BY user_id, bucket, protocol').all() as Array<{ user_id: number; bucket: number; protocol: string; up: number; down: number }>;
+  const byUser = new Map<number, Array<{ bucket: number; protocol: string; up: number; down: number }>>();
+  for (const t of traffic) {
+    const list = byUser.get(t.user_id) ?? [];
+    list.push({ bucket: t.bucket, protocol: t.protocol, up: t.up, down: t.down });
+    byUser.set(t.user_id, list);
+  }
+  const archive = db.prepare('SELECT * FROM usage_archive ORDER BY id').all() as any[];
   return {
     format: USERS_BACKUP_FORMAT,
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
     users: users.all().map((u) => ({
       username: u.username, status: u.status, createdAt: u.createdAt, expireAt: u.expireAt, durationDays: u.durationDays, startOnFirstUse: u.startOnFirstUse,
       activatedAt: u.activatedAt, quotaBytes: u.quotaBytes, usedUp: u.usedUp, usedDown: u.usedDown, resetPeriod: u.resetPeriod, allowedProtocols: u.allowedProtocols,
       allowedSchemes: u.allowedSchemes, allowedSecurities: u.allowedSecurities, allowedTransports: u.allowedTransports, configCount: u.configCount,
-      deviceLimit: u.deviceLimit, connLimitEnabled: u.connLimitEnabled, downloadMbps: u.downloadMbps, uploadMbps: u.uploadMbps, note: u.note, subToken: users.subToken(u.id), creds: users.creds(u.id)
+      deviceLimit: u.deviceLimit, connLimitEnabled: u.connLimitEnabled, downloadMbps: u.downloadMbps, uploadMbps: u.uploadMbps, note: u.note, subToken: users.subToken(u.id), creds: users.creds(u.id),
+      createdBy: u.createdBy != null ? adminNames.get(u.createdBy) ?? null : null, quotaReleased: u.quotaReleased, lifetimeUsed: u.lifetimeUsed, lastActivityAt: u.lastActivityAt,
+      trafficLogs: byUser.get(u.id) ?? []
+    })),
+    usageArchive: archive.map((a) => ({
+      userId: a.user_id, username: a.username, createdBy: a.created_by != null ? adminNames.get(a.created_by) ?? null : null, quotaBytes: a.quota_bytes,
+      usedBytes: a.used_bytes, lifetimeUsed: a.lifetime_used, quotaReleased: !!a.quota_released, deletedAt: a.deleted_at, deletedByName: a.deleted_by_name ?? ''
     }))
   };
 }
@@ -80,23 +112,29 @@ export function applyUsersImport(db: DB, users: UserService, raw: unknown, mode:
   const { preview, parsed } = previewUsersImport(users, raw);
   const dup = new Map(preview.duplicates.map((d) => [d.username.toLowerCase(), d.existingId]));
   const allowed = new Set(preview.new.map((n) => n.toLowerCase()));
-  let added = 0, replaced = 0, skipped = 0;
+  const ops = new Map<string, number>();
+  for (const a of db.prepare("SELECT id, username FROM admins WHERE role = 'operator'").all() as Array<{ id: number; username: string }>) ops.set(a.username.toLowerCase(), a.id);
+  const creatorId = (name: string | null) => (name ? ops.get(name.toLowerCase()) ?? null : null);
+  const log = db.prepare('INSERT INTO traffic_logs(bucket, user_id, protocol, up, down) VALUES (?, ?, ?, ?, ?) ON CONFLICT(bucket, user_id, protocol) DO UPDATE SET up = excluded.up, down = excluded.down');
+  const arch = db.prepare('INSERT OR IGNORE INTO usage_archive(user_id, username, created_by, quota_bytes, used_bytes, lifetime_used, quota_released, deleted_at, deleted_by, deleted_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)');
+  let added = 0, replaced = 0, skipped = 0, archived = 0;
   db.transaction(() => {
     for (const u of parsed.users) {
       const k = u.username.toLowerCase();
-      if (allowed.has(k)) {
-        users.importUser(u as any);
-        allowed.delete(k);
-        added++;
-      } else if (dup.has(k) && mode === 'overwrite') {
-        users.importUser(u as any, dup.get(k));
-        dup.delete(k);
-        replaced++;
-      } else skipped++;
+      const input = { ...u, createdBy: creatorId(u.createdBy), quotaReleased: u.quotaReleased, lifetimeUsed: u.lifetimeUsed, lastActivityAt: u.lastActivityAt } as any;
+      let id: number | null = null;
+      if (allowed.has(k)) { id = users.importUser(input); allowed.delete(k); added++; }
+      else if (dup.has(k) && mode === 'overwrite') { id = users.importUser(input, dup.get(k)); dup.delete(k); replaced++; }
+      else { skipped++; continue; }
+      for (const l of u.trafficLogs) log.run(l.bucket, id, l.protocol, l.up, l.down);
+    }
+    // deleted-user usage: dedupe by user + deletion time so a repeated restore never charges twice
+    for (const a of parsed.usageArchive) {
+      archived += arch.run(a.userId, a.username, creatorId(a.createdBy), a.quotaBytes, a.usedBytes, a.lifetimeUsed, a.quotaReleased ? 1 : 0, a.deletedAt, a.deletedByName).changes;
     }
   })();
   users.changed();
-  return { added, replaced, skipped };
+  return { added, replaced, skipped, archived };
 }
 
 /** Full database snapshots in <data>/backups (restored on the next start). */

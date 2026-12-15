@@ -220,8 +220,10 @@ export function registerOperatorRoutes(app: FastifyInstance, ctx: AppContext) {
         counts[u.effectiveStatus]++;
         used += u.used;
       }
+      // usage of deleted users stays visible in the summary, like it stays charged in credit.consumed
+      const archivedUsed = Number((ctx.db.prepare('SELECT COALESCE(SUM(used_bytes), 0) n FROM usage_archive WHERE created_by = ?').get(a.id) as { n: number }).n ?? 0);
       const near = !c.unlimited && c.total > 0 && c.free <= Math.max(c.total * 0.1, 1 * GiB);
-      return { credit: c, counts, used, nearLimit: near, username: a.username };
+      return { credit: c, counts, used: used + archivedUsed, activeUsed: used, archivedUsed, nearLimit: near, username: a.username };
     });
 
     s.get('/api/admin/my/ledger', { preHandler: perm('users.read') }, async (req) => {

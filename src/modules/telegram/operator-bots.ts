@@ -279,6 +279,7 @@ export class OperatorBotManager {
         const u = find(args[0]);
         if (!u) return reply('User not found');
         users.setStatus(u.id, cmd === '/suspend' ? 'suspended' : 'active');
+        if (cmd === '/suspend') this.core.conns.revokeUser(u.id, 'user_disabled');
         this.activity.log('bot', `tg:${chatId}`, cmd === '/suspend' ? 'users.suspend' : 'users.reactivate', u.username);
         return reply(`${u.username}: ${cmd === '/suspend' ? 'suspended' : 'reactivated'}`);
       }
@@ -303,7 +304,7 @@ export class OperatorBotManager {
       }
       case '/credit': {
         const cr = this.operators.credit(adminId);
-        return reply(`Credit: total ${fmtBytes(cr.total)} reserved ${fmtBytes(cr.reserved)} free ${fmtBytes(cr.free)}`);
+        return reply(`Credit: total ${fmtBytes(cr.total)} reserved ${fmtBytes(cr.reserved)} consumed ${fmtBytes(cr.consumed)} free ${fmtBytes(cr.free)}`);
       }
       case '/id':
         return reply(`Your chat id: ${chatId}`);

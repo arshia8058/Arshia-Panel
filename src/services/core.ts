@@ -144,7 +144,7 @@ export class PanelCore {
   /** Container-aware CPU / memory / disk (cgroup limits, not the host's). ARSHIA_SYS_ROOT: test fixture root. */
   readonly sys = new SysResources(process.env.ARSHIA_SYS_ROOT || '/');
 
-  private readonly operators: OperatorService;
+  readonly operators: OperatorService;
 
   constructor(
     private readonly db: DB,
