@@ -1,0 +1,83 @@
+{
+  "sourceVersion": 16,
+  "operatorId": 2,
+  "credit": {
+    "total": 429496729600,
+    "reserved": 118111600640,
+    "consumed": 3221225472,
+    "free": 308163903488,
+    "unlimited": false
+  },
+  "users": [
+    {
+      "id": 1,
+      "username": "mig-active",
+      "created_by": 2,
+      "quota_bytes": 107374182400,
+      "used": 15032385536,
+      "lifetime_used": 15032385536,
+      "quota_released": 0,
+      "expire_at": 1802524685325,
+      "status": "active"
+    },
+    {
+      "id": 2,
+      "username": "mig-expired",
+      "created_by": 2,
+      "quota_bytes": 53687091200,
+      "used": 2147483648,
+      "lifetime_used": 2147483648,
+      "quota_released": 1,
+      "expire_at": 1797340625333,
+      "status": "active"
+    },
+    {
+      "id": 4,
+      "username": "mig-suspended",
+      "created_by": 2,
+      "quota_bytes": 10737418240,
+      "used": 536870912,
+      "lifetime_used": 536870912,
+      "quota_released": 0,
+      "expire_at": 1798204685343,
+      "status": "suspended"
+    },
+    {
+      "id": 5,
+      "username": "mig-owner",
+      "created_by": null,
+      "quota_bytes": 21474836480,
+      "used": 3221225472,
+      "lifetime_used": 3221225472,
+      "quota_released": 0,
+      "expire_at": 1799932685349,
+      "status": "active"
+    }
+  ],
+  "trafficByUser": {
+    "1": 15032385536,
+    "2": 2147483648,
+    "3": 1073741824,
+    "4": 536870912,
+    "5": 3221225472
+  },
+  "archiveRows": [
+    {
+      "user_id": 3,
+      "username": "mig-deleted",
+      "created_by": 2,
+      "quota_bytes": 32212254720,
+      "used_bytes": 1073741824,
+      "lifetime_used": 1073741824,
+      "quota_released": 0,
+      "deleted_at": 1797340685340
+    }
+  ],
+  "tokens": {
+    "mig-active": "LDLru_9kSbLyqBCLyJcLK2Gt2EOI54cJ",
+    "mig-expired": "bXYP184-1GB6s9ceGneR5j56NqkPHDbS",
+    "mig-suspended": "9Q6rWcnHkSMruvX9g2NRi64qNzAbVGki",
+    "mig-owner": "VkJHmYZqPRrOBVkq5LAw5_ZnEyYwnHB_"
+  },
+  "orphanId": null
+}

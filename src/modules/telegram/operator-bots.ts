@@ -244,11 +244,10 @@ export class OperatorBotManager {
     const c = this.config(adminId);
     const reply = (t: string) => this.call(adminId, 'sendMessage', { chat_id: chatId, text: t.slice(0, 4000), disable_web_page_preview: true });
     if (!c.adminChatIds.includes(chatId)) {
-      if (cmd === '/start' || cmd === '/id') await reply(`Operator bot.\\nYour chat id: ${chatId}\\nAsk the panel owner to add it.`);
+      if (cmd === '/start' || cmd === '/id') await reply(`Operator bot.\nYour chat id: ${chatId}\nAsk the panel owner to add it.`);
       return;
     }
     const users = this.core.users;
-    const admin = this.core? null : null;
     const owned = (u: any) => !!u && (users.get(u.id)?.createdBy === adminId);
     const find = (name?: string) => {
       const u = name ? users.getByUsername(name) : null;
@@ -258,21 +257,21 @@ export class OperatorBotManager {
     switch (cmd) {
       case '/start':
       case '/help':
-        return reply('Commands:\\n/status — service status\\n/users — user counts\\n/user <name>\\n/suspend <name>\\n/activate <name>\\n/renew <name> <days>\\n/resetusage <name>\\n/credit — credit status\\n/id');
+        return reply('Commands:\n/status — service status\n/users — user counts\n/user <name>\n/suspend <name>\n/activate <name>\n/renew <name> <days>\n/resetusage <name>\n/credit — credit status\n/id');
       case '/status': {
         const lines = this.core.protocolStatus().map((p: any) => `${p.name}: ${p.text?.en ?? p.text}`);
-        return reply(`Xray: ${this.core.xray.state}\\nMTProto: ${this.core.mtproto.health().detail}\\n${lines.join('\\n')}`);
+        return reply(`Xray: ${this.core.xray.state}\nMTProto: ${this.core.mtproto.health().detail}\n${lines.join('\n')}`);
       }
       case '/users': {
         const rows = users.statusRowsFor(adminId);
         const counts: Record<string, number> = { total: 0, active: 0, on_hold: 0, suspended: 0, expired: 0, limited: 0 };
         for (const u of rows) { counts.total++; counts[u.effectiveStatus] = (counts[u.effectiveStatus] ?? 0) + 1; }
-        return reply(`Users: ${counts.total}\\nActive: ${counts.active}\\nOn hold: ${counts.on_hold}\\nSuspended: ${counts.suspended}\\nExpired: ${counts.expired}\\nLimited: ${counts.limited}`);
+        return reply(`Users: ${counts.total}\nActive: ${counts.active}\nOn hold: ${counts.on_hold}\nSuspended: ${counts.suspended}\nExpired: ${counts.expired}\nLimited: ${counts.limited}`);
       }
       case '/user': {
         const u = find(args[0]);
         if (!u) return reply('User not found');
-        return reply(`${u.username}\\nStatus: ${u.effectiveStatus}\\nUsed: ${fmtBytes(u.used)}${u.quotaBytes ? ` / ${fmtBytes(u.quotaBytes)}` : ' (unlimited)'}\\nExpires: ${u.expireAt ? new Date(u.expireAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}`);
+        return reply(`${u.username}\nStatus: ${u.effectiveStatus}\nUsed: ${fmtBytes(u.used)}${u.quotaBytes ? ` / ${fmtBytes(u.quotaBytes)}` : ' (unlimited)'}\nExpires: ${u.expireAt ? new Date(u.expireAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}`);
       }
       case '/suspend':
       case '/activate': {
@@ -280,6 +279,7 @@ export class OperatorBotManager {
         if (!u) return reply('User not found');
         users.setStatus(u.id, cmd === '/suspend' ? 'suspended' : 'active');
         if (cmd === '/suspend') this.core.conns.revokeUser(u.id, 'user_disabled');
+        await this.core.syncSudokuUser(users.get(u.id)!);
         this.activity.log('bot', `tg:${chatId}`, cmd === '/suspend' ? 'users.suspend' : 'users.reactivate', u.username);
         return reply(`${u.username}: ${cmd === '/suspend' ? 'suspended' : 'reactivated'}`);
       }
@@ -292,6 +292,7 @@ export class OperatorBotManager {
           users.renew(u.id, days);
         })();
         this.db.flush();
+        await this.core.syncSudokuUser(users.get(u.id)!);
         this.activity.log('bot', `tg:${chatId}`, 'users.renew', u.username);
         return reply(`${u.username}: +${days} days`);
       }
@@ -299,6 +300,7 @@ export class OperatorBotManager {
         const u = find(args[0]);
         if (!u) return reply('User not found');
         users.resetTraffic(u.id);
+        await this.core.syncSudokuUser(users.get(u.id)!);
         this.activity.log('bot', `tg:${chatId}`, 'users.reset_traffic', u.username);
         return reply(`${u.username}: usage reset`);
       }

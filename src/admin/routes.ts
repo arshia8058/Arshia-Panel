@@ -308,8 +308,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         db.flush();
       } catch (e) {
         // roll the row back out of memory and persist that rollback; the operator's reservation is derived from
-        // the user rows (SUM over created_by), so removing the user frees the credit as well
-        try { users.delete(u.id); db.flush(); } catch { /* report the original failure, not the cleanup */ }
+        // the user rows (SUM over created_by), so removing the user frees the credit as well. No archive row:
+        // this user never existed for the admin, so it must not appear as a deleted user in reports.
+        try { users.delete(u.id, undefined, false); db.flush(); } catch { /* report the original failure, not the cleanup */ }
         throw e;
       }
       return { ...u, configCount };
@@ -392,8 +393,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     s.delete('/api/admin/users/:id', { preHandler: perm('users.write') }, async (req) => {
       const u = ownedUser(req, idParam(req));
-      const su = core.sudoku.findUserByAlias(u.username);
-      if (su) { try { await core.sudoku.deleteUser(su.id); } catch (e) { ctx.logs.event('error', 'sudoku', `delete failed: ${(e as Error).message}`); } }
+      await core.removeSudokuUser(u.username);
       core.conns.revokeUser(u.id, 'user_disabled');
       users.delete(u.id, { id: me(req).id, username: actor(req) });
       if (u.createdBy != null) ctx.operators.record(u.createdBy, me(req).id, actor(req), 'user.delete', u.quotaReleased ? 0 : u.quotaBytes, 0, `${u.username} used ${u.used} bytes`);
@@ -437,7 +437,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         try { await core.sudoku.syncUser({ username: nu.username, quotaBytes: nu.quotaBytes, expireAt: nu.expireAt, allowed: true, canConnect: nu.effectiveStatus === 'active' || nu.effectiveStatus === 'on_hold', bandwidthUp: nu.uploadMbps, bandwidthDown: nu.downloadMbps }); } catch (e) { ctx.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`); }
       }
     }, z.object({ days: z.number().int().min(1).max(36500), resetUsage: z.boolean().default(false) }));
-    userAction('reset-traffic', (id) => users.resetTraffic(id));
+    userAction('reset-traffic', async (id) => {
+      users.resetTraffic(id);
+      const u = users.get(id);
+      if (u?.allowedProtocols.includes('sudoku')) {
+        await core.syncSudokuUser(u);
+      }
+    });
     userAction('regenerate-token', (id) => ({ urls: subUrls(ctx, users.regenerateToken(id)) }));
     userAction('regenerate-credentials', (id) => users.regenerateCredentials(id));
     // the Telegram proxy block of the user's own page: enable/disable and/or set a new secret
@@ -574,15 +580,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         for (const s of touched) {
           try {
             if (b.action === 'delete') {
-              const su = core.sudoku.findUserByAlias(s.username);
-              if (su) await core.sudoku.deleteUser(su.id);
+              await core.removeSudokuUser(s.username);
             } else if (s.sudoku || users.get(s.id)?.allowedProtocols.includes('sudoku')) {
               const u = users.get(s.id);
               if (u?.allowedProtocols.includes('sudoku')) {
                 await core.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps });
               } else if (s.sudoku) {
-                const su = core.sudoku.findUserByAlias(s.username);
-                if (su) await core.sudoku.deleteUser(su.id);
+                await core.removeSudokuUser(s.username);
               }
             }
           } catch (e) { ctx.logs.event('error', 'sudoku', `bulk ${b.action} sync failed: ${(e as Error).message}`); }

@@ -170,6 +170,7 @@ export class TelegramBot {
         if (!u) return reply('User not found');
         users.setStatus(u.id, cmd === '/suspend' ? 'suspended' : 'active');
         if (cmd === '/suspend') this.core.conns.revokeUser(u.id, 'user_disabled');
+        await this.core.syncSudokuUser(users.get(u.id)!);
         act(cmd === '/suspend' ? 'users.suspend' : 'users.reactivate', u.username);
         return reply(`${u.username}: ${cmd === '/suspend' ? 'suspended' : 'reactivated'}`);
       }
@@ -182,6 +183,7 @@ export class TelegramBot {
           this.db.transaction(() => { this.core.operators.reserveRenewal(u.id); users.renew(u.id, days); })();
           this.db.flush();
         } else users.renew(u.id, days);
+        await this.core.syncSudokuUser(users.get(u.id)!);
         act('users.renew', u.username);
         return reply(`${u.username}: +${days} days`);
       }
@@ -189,6 +191,7 @@ export class TelegramBot {
         const u = find(args[0]);
         if (!u) return reply('User not found');
         users.resetTraffic(u.id);
+        await this.core.syncSudokuUser(users.get(u.id)!);
         act('users.reset_traffic', u.username);
         return reply(`${u.username}: usage reset`);
       }

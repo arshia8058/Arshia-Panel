@@ -1,0 +1,82 @@
+{
+  "sourceVersion": 14,
+  "operatorId": 2,
+  "credit": {
+    "total": 429496729600,
+    "reserved": 118111600640,
+    "free": 311385128960,
+    "unlimited": false
+  },
+  "users": [
+    {
+      "id": 1,
+      "username": "mig-active",
+      "created_by": 2,
+      "quota_bytes": 107374182400,
+      "used": 15032385536,
+      "lifetime_used": 15032385536,
+      "quota_released": 0,
+      "expire_at": 1802524678276,
+      "status": "active"
+    },
+    {
+      "id": 2,
+      "username": "mig-expired",
+      "created_by": 2,
+      "quota_bytes": 53687091200,
+      "used": 2147483648,
+      "lifetime_used": 2147483648,
+      "quota_released": 1,
+      "expire_at": 1797340618284,
+      "status": "active"
+    },
+    {
+      "id": 4,
+      "username": "mig-suspended",
+      "created_by": 2,
+      "quota_bytes": 10737418240,
+      "used": 536870912,
+      "lifetime_used": 536870912,
+      "quota_released": 0,
+      "expire_at": 1798204678305,
+      "status": "suspended"
+    },
+    {
+      "id": 5,
+      "username": "mig-owner",
+      "created_by": null,
+      "quota_bytes": 21474836480,
+      "used": 3221225472,
+      "lifetime_used": 3221225472,
+      "quota_released": 0,
+      "expire_at": 1799932678313,
+      "status": "active"
+    },
+    {
+      "id": 6,
+      "username": "mig-orphan",
+      "created_by": 3,
+      "quota_bytes": 5368709120,
+      "used": 0,
+      "lifetime_used": 0,
+      "quota_released": 0,
+      "expire_at": 1799932678467,
+      "status": "active"
+    }
+  ],
+  "trafficByUser": {
+    "1": 15032385536,
+    "2": 2147483648,
+    "4": 536870912,
+    "5": 3221225472
+  },
+  "archiveRows": [],
+  "tokens": {
+    "mig-active": "XIGV743xbKakkj349Rxoms6Qgy_JMMyU",
+    "mig-expired": "mGTMCIMXpoBWOxtPZeGHDHWaXsixEM_8",
+    "mig-suspended": "uefD1QoY5zLD1MrNP7KUOKMWIloU0ozf",
+    "mig-owner": "3xjoCATYnXS5cU_c41bk9wD2E5dzyJB7",
+    "mig-orphan": "Ui7KuDHZ98eXXrlPluqQkR-8Tcimx1WA"
+  },
+  "orphanId": 6
+}

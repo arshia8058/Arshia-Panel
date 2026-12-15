@@ -566,6 +566,65 @@ export class PanelCore {
 
   private lastSudokuReconcile = 0;
 
+  private sudokuPendingDeletes(): string[] {
+    try {
+      const raw = this.settings.getState('sudoku.pendingDeletes');
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveSudokuPendingDeletes(list: string[]): void {
+    this.settings.setState('sudoku.pendingDeletes', JSON.stringify([...new Set(list)].slice(0, 500)));
+  }
+
+  /** Push one panel user into the Sudoku core; a failure is logged and the reconcile tick heals it. */
+  async syncSudokuUser(u: UserRow): Promise<void> {
+    if (!u.allowedProtocols.includes('sudoku')) return;
+    try {
+      await this.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps });
+    } catch (e) {
+      this.logs.event('error', 'sudoku', `sync failed: ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * Remove the Sudoku core account of a panel user. When the core is down the alias is queued in settings and
+   * the reconcile tick retries the delete, so deleting a user in the panel always reaches the core even after
+   * a transient failure (the alias is gone from `users` by then, so the user loop alone cannot heal it).
+   */
+  async removeSudokuUser(username: string): Promise<boolean> {
+    let su: ReturnType<SudokuService['findUserByAlias']>;
+    try {
+      su = this.sudoku.findUserByAlias(username);
+    } catch (e) {
+      this.logs.event('error', 'sudoku', `delete lookup failed: ${(e as Error).message}`);
+      const pending = this.sudokuPendingDeletes();
+      pending.push(username);
+      this.saveSudokuPendingDeletes(pending);
+      return false;
+    }
+    if (!su) {
+      const pending = this.sudokuPendingDeletes();
+      if (pending.includes(username)) this.saveSudokuPendingDeletes(pending.filter((a) => a !== username));
+      return true;
+    }
+    try {
+      await this.sudoku.deleteUser(su.id);
+      const pending = this.sudokuPendingDeletes();
+      if (pending.includes(username)) this.saveSudokuPendingDeletes(pending.filter((a) => a !== username));
+      return true;
+    } catch (e) {
+      const pending = this.sudokuPendingDeletes();
+      pending.push(username);
+      this.saveSudokuPendingDeletes(pending);
+      this.logs.event('error', 'sudoku', `delete failed: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
   /**
    * Pushes the panel's user state into the Sudoku core again. A failed sync on create/edit/suspend/delete is
    * only logged at the time, so this periodic pass makes the panel the source of truth: any divergence is
@@ -575,8 +634,33 @@ export class PanelCore {
     if (this.sudoku.state !== 'running') return;
     if (!force && Date.now() - this.lastSudokuReconcile < 5 * 60_000) return;
     this.lastSudokuReconcile = Date.now();
+    // deletes that failed when they were requested are retried first
+    const pending = this.sudokuPendingDeletes();
+    if (pending.length) {
+      const left: string[] = [];
+      for (const alias of pending) {
+        try {
+          const su = this.sudoku.findUserByAlias(alias);
+          if (su) await this.sudoku.deleteUser(su.id);
+        } catch (e) {
+          left.push(alias);
+          this.logs.event('error', 'sudoku', `delete retry failed for ${alias}: ${(e as Error).message}`);
+        }
+      }
+      this.saveSudokuPendingDeletes(left);
+    }
     for (const u of this.users.all()) {
-      if (!u.allowedProtocols.includes('sudoku')) continue;
+      if (!u.allowedProtocols.includes('sudoku')) {
+        // a core account left behind after sudoku was removed from the user must not keep connecting
+        try {
+          if (this.sudoku.findUserByAlias(u.username)) {
+            await this.sudoku.syncUser({ username: u.username, quotaBytes: 0, expireAt: null, allowed: false, canConnect: false });
+          }
+        } catch (e) {
+          this.logs.event('error', 'sudoku', `reconcile block failed for ${u.username}: ${(e as Error).message}`);
+        }
+        continue;
+      }
       try {
         await this.sudoku.syncUser({ username: u.username, quotaBytes: u.quotaBytes, expireAt: u.expireAt, allowed: true, canConnect: u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold', bandwidthUp: u.uploadMbps, bandwidthDown: u.downloadMbps });
       } catch (e) {

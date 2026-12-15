@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.18.5] - 2026-12-15
+Phase 4 + 5 audit: real upgrade paths, backup overwrite fidelity, rollback and final checks.
+
+- **Real upgrade tests:** `tests/integration/phase4-migration.test.ts` upgrades authentic databases created by the real v1.18.1, v1.18.2 and v1.18.3 code (schemas 14, 15 and 16) to v1.18.4+. It checks users, credentials, subscription tokens, traffic logs, archive rows, `created_by` (including the v1.18.1 orphan repair), `quota_released`, owner/operator credit and a second migration run for idempotency. The fixtures keep their throwaway test keys (`.db.key`) so the encrypted columns stay readable, as in a real data folder.
+- **Backup overwrite fix:** overwriting an existing user from a JSON backup now removes that user's old `traffic_logs` buckets too. Before, every overwrite left orphan traffic rows behind and inflated lifetime/dashboard/analytics totals while the old id was gone.
+- **Create rollback fix:** when a create request fails after the insert, the cleanup no longer writes a deleted-user `usage_archive` row for a user the admin was told never existed.
+- **Sudoku retry:** a user delete whose Sudoku core call fails is queued in settings (`sudoku.pendingDeletes`) and retried by the periodic reconcile. Reconcile also blocks a core account left behind after sudoku was removed from a user. Both Telegram bots (owner and operator) now push suspend/reactivate/renew/reset-usage to the Sudoku core like the panel does.
+- **Operator bot text:** help/status/users/user replies use real newlines instead of a literal `\n` sequence.
+- **UI:** the Edit user dialog button now says "Save changes" ("ذخیره تغییرات") instead of "Create user".
+- **Tests:** new `tests/integration/phase4-audit.test.ts` (overwrite traffic/credit, failed-create rollback, bulk renew rollback, 400 GiB credit lifecycle and report consistency, corrupt snapshot restore, bot newline/Sudoku sync, Sudoku delete retry, database integrity). With the real Sudoku binary (`SUDOKU_BIN`), all 31 previously skipped Sudoku tests pass; the suite's only skipped tests are the 4 opt-in live CDN tests.
+
 ## [1.18.4] - 2026-12-15
 Phase 3 audit: permissions, atomic bulk actions, Sudoku sync and analytics.
 

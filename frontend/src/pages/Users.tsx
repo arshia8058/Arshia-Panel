@@ -390,7 +390,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   for (const x of preview?.incompatible ?? []) reasons.set(x.reason, (reasons.get(x.reason) ?? 0) + 1);
 
   return (
-    <Modal open wide onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} disabled={blocked} onClick={save}>{L('ساخت کاربر', 'Create user')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
+    <Modal open wide onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} disabled={blocked} onClick={save}>{isNew ? L('ساخت کاربر', 'Create user') : L('ذخیره تغییرات', 'Save changes')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
       <div className="space-y-4">
         {/* 1. user information */}
         <div className="grid gap-3 sm:grid-cols-2">
