@@ -92,6 +92,8 @@ export class SudokuService {
   private restartTimer: NodeJS.Timeout | null = null;
   private stabilityTimer: NodeJS.Timeout | null = null;
   private opQueue: Promise<unknown> = Promise.resolve();
+  /** Cached generated links: key = userId + public host + user key, value = sudoku:// link. */
+  private linkCache = new Map<string, string>();
   private withLock<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.opQueue.then(fn, fn);
     this.opQueue = next.then(() => undefined, () => undefined);
@@ -764,6 +766,9 @@ export class SudokuService {
     // the core sees an unknown handshake and either drops it or sends it to the fallback address.
     assertUserLinkKey(u.key, this.masterPublicKey());
     if (!this.installed()) throw new Error('not installed');
+    const cacheKey = `${u.id}\u0000${publicHost}\u0000${u.key}`;
+    const cached = this.linkCache.get(cacheKey);
+    if (cached) return cached;
     const cfg: any = {
       mode: 'client',
       local_port: 1080,
@@ -783,7 +788,9 @@ export class SudokuService {
       const out = execFileSync(this.binaryPath, ['-c', tmp, '-export-link'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
       const m = /Short link .*?:\s*(sudoku:\/\/\S+)/.exec(out);
       if (!m) throw new Error('failed to export link');
-      return m[1].trim();
+      const link = m[1].trim();
+      this.linkCache.set(cacheKey, link);
+      return link;
     } finally {
       try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
     }
