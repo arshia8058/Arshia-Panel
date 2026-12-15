@@ -1499,7 +1499,8 @@ export class PanelCore {
     }
     const since = Date.now() - 30 * 86_400_000;
     const traffic = this.db.prepare('SELECT COALESCE(SUM(up),0) up, COALESCE(SUM(down),0) down FROM traffic_logs WHERE bucket >= ?').get(since) as { up: number; down: number };
-    const total = this.db.prepare('SELECT COALESCE(SUM(lifetime_used),0) t FROM users').get() as { t: number };
+    // deleted users keep their lifetime traffic in the immutable archive, so the total never drops on delete
+    const total = this.db.prepare('SELECT (SELECT COALESCE(SUM(lifetime_used),0) FROM users) + (SELECT COALESCE(SUM(lifetime_used),0) FROM usage_archive) t').get() as { t: number };
     const byProto = this.db.prepare('SELECT protocol, SUM(up+down) bytes FROM traffic_logs WHERE bucket >= ? GROUP BY protocol ORDER BY bytes DESC').all(since);
     const dist = new Map<string, number>();
     for (const u of all) for (const p of u.allowedProtocols) dist.set(p, (dist.get(p) ?? 0) + 1);

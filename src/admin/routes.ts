@@ -393,8 +393,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const su = core.sudoku.findUserByAlias(u.username);
       if (su) { try { await core.sudoku.deleteUser(su.id); } catch (e) { ctx.logs.event('error', 'sudoku', `delete failed: ${(e as Error).message}`); } }
       core.conns.revokeUser(u.id, 'user_disabled');
-      users.delete(u.id);
-      if (u.createdBy != null) ctx.operators.record(u.createdBy, me(req).id, actor(req), 'user.delete', u.quotaReleased ? 0 : u.quotaBytes, 0, u.username);
+      users.delete(u.id, { id: me(req).id, username: actor(req) });
+      if (u.createdBy != null) ctx.operators.record(u.createdBy, me(req).id, actor(req), 'user.delete', u.quotaReleased ? 0 : u.quotaBytes, 0, `${u.username} used ${u.used} bytes`);
       db.flush();
       activity.log('admin', actor(req), 'users.delete', u.username, null, req.ip);
       return { ok: true };
@@ -543,9 +543,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           else if (b.action === 'reactivate') db.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(Date.now(), id);
           else if (b.action === 'delete') {
             core.conns.revokeUser(id, 'user_disabled');
-            // traffic_logs has no foreign key: remove its rows explicitly, like the single-user delete does
-            db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
-            db.prepare('DELETE FROM users WHERE id = ?').run(id);
+            // same path as the single delete: archive the usage, keep traffic_logs, charge consumed credit
+            users.delete(id, { id: me(req).id, username: actor(req) });
+            if (u.createdBy != null) ctx.operators.record(u.createdBy, me(req).id, actor(req), 'user.delete', u.quotaReleased ? 0 : u.quotaBytes, 0, `${u.username} used ${u.used} bytes`);
           }
           else if (b.action === 'renew') {
             const base = u.expireAt && u.expireAt > Date.now() ? u.expireAt : Date.now();
@@ -1276,8 +1276,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!a) throw new HttpError(404, 'not found');
       if (id === req.session!.admin.id) throw new HttpError(400, 'you cannot delete yourself');
       if (a.role === 'owner' && ctx.auth.ownerCount() <= 1) throw new HttpError(400, 'cannot delete the last owner');
-      ctx.auth.deleteAdmin(id);
-      activity.log('admin', actor(req), 'admins.delete', a.username, null, req.ip);
+      // users of a deleted operator go back to the owner instead of pointing at a row that no longer exists
+      let moved = 0;
+      db.transaction(() => {
+        if (a.role === 'operator') moved = db.prepare('UPDATE users SET created_by = NULL WHERE created_by = ?').run(id).changes;
+        ctx.auth.deleteAdmin(id);
+      })();
+      db.flush();
+      activity.log('admin', actor(req), 'admins.delete', a.username, { usersMovedToOwner: moved }, req.ip);
       return { ok: true };
     });
     s.get('/api/admin/login-history', { preHandler: perm('admins.manage') }, async () => ({ items: ctx.auth.loginHistory(200) }));

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.18.2] - 2026-12-15
+Business-logic audit: usage credit and history.
+
+- Deleting a user (single or bulk) no longer erases its traffic history. The rows stay in traffic_logs and the usage is written to the append-only `usage_archive` table (migration 15).
+- Traffic a user already consumed stays charged to its operator. Credit is now `total - reserved - consumed`: expired users keep their used bytes charged, deleted users keep them charged through the archive. Free credit can no longer jump back to the full 400 GiB after a user with real usage is deleted. A credit cut below reserved + consumed is refused (409).
+- Dashboard lifetime traffic keeps matching real usage after a user is deleted.
+- Deleting an operator moves its users back to the owner; the migration also repairs users that pointed at an admin that no longer exists.
+- Bulk delete now uses the same archive path as single delete.
+
 ## [1.18.1] - 2026-12-14
 Operator credit at creation.
 

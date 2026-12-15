@@ -529,7 +529,30 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_cdn_origins_domain ON cdn_origins(domain_id);
-  `
+  `,
+  // 15 (v1.18.2): immutable usage archive. Deleting a user must never erase its traffic history, and the
+  // bytes it consumed stay charged to its operator's credit. Additive only; existing rows are untouched.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS usage_archive (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        username TEXT NOT NULL DEFAULT '',
+        created_by INTEGER,
+        quota_bytes INTEGER NOT NULL DEFAULT 0,
+        used_bytes INTEGER NOT NULL DEFAULT 0,
+        lifetime_used INTEGER NOT NULL DEFAULT 0,
+        quota_released INTEGER NOT NULL DEFAULT 0,
+        deleted_at INTEGER NOT NULL,
+        deleted_by INTEGER,
+        deleted_by_name TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_archive_creator ON usage_archive(created_by);
+      CREATE INDEX IF NOT EXISTS idx_traffic_logs_user ON traffic_logs(user_id, bucket);
+    `);
+    // repair earlier operator deletions: a user whose creator no longer exists belongs to the owner again
+    db.exec('UPDATE users SET created_by = NULL WHERE created_by IS NOT NULL AND created_by NOT IN (SELECT id FROM admins)');
+  }
 ];
 
 export async function openDatabase(file: string, opts: OpenOptions = {}): Promise<DB> {
@@ -558,7 +581,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.13.2 durable notification queue',
   'v1.14.0 drop external panel schema',
   'v1.16.3 repair columns a released migration added into an earlier step',
-  'v1.18.0 cdn accounts, domains and origins'
+  'v1.18.0 cdn accounts, domains and origins',
+  'v1.18.2 usage archive and owner repair'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {

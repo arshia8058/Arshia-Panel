@@ -444,10 +444,19 @@ export class UserService {
    * subscriptions/clients/configurations, but traffic_logs has no FK and an old database may have been
    * created before foreign_keys was enforced — so the rows are removed explicitly and atomically.
    */
-  delete(id: number): boolean {
+  delete(id: number, by?: { id: number | null; username: string }): boolean {
     let ok = false;
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM traffic_logs WHERE user_id = ?').run(id);
+      // traffic history is never erased: the used bytes go to the append-only archive, so the operator's
+      // consumed credit and the lifetime dashboard totals keep matching after the user row is gone
+      const row = this.db.prepare('SELECT id, username, created_by, quota_bytes, used_up, used_down, lifetime_used, quota_released FROM users WHERE id = ?').get(id) as
+        | { id: number; username: string; created_by: number | null; quota_bytes: number; used_up: number; used_down: number; lifetime_used: number; quota_released: number }
+        | undefined;
+      if (row) {
+        this.db
+          .prepare('INSERT INTO usage_archive(user_id, username, created_by, quota_bytes, used_bytes, lifetime_used, quota_released, deleted_at, deleted_by, deleted_by_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(row.id, row.username, row.created_by ?? null, Number(row.quota_bytes ?? 0), Number(row.used_up ?? 0) + Number(row.used_down ?? 0), Number(row.lifetime_used ?? 0), row.quota_released ? 1 : 0, Date.now(), by?.id ?? null, by?.username ?? '');
+      }
       this.db.prepare('DELETE FROM configurations WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM clients WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(id);

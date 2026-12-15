@@ -77,14 +77,16 @@ describe('corrupt rows do not break the panel', () => {
     }
   });
 
-  it('deleting a user removes its traffic history, configs and subscriptions (no orphan rows)', async () => {
+  it('deleting a user keeps its traffic history in the archive, removes configs and subscriptions (no orphan rows)', async () => {
     const u = (await call('POST', '/api/admin/users', { username: 'orphancheck' })).json;
     const bucket = Math.floor(Date.now() / 1_800_000) * 1_800_000;
     t.ctx.db.prepare('INSERT INTO traffic_logs(bucket, user_id, protocol, up, down) VALUES (?, ?, ?, ?, ?)').run(bucket, u.id, 'vless', 10, 20);
     t.ctx.db.prepare("INSERT INTO configurations(user_id, name, inbound_id, server_id, overrides, enabled, created_at, updated_at) SELECT ?, 'x', id, NULL, '{}', 1, ?, ? FROM inbounds LIMIT 1").run(u.id, Date.now(), Date.now());
     expect((await call('DELETE', `/api/admin/users/${u.id}`)).status).toBe(200);
     const count = (sql: string) => (t.ctx.db.prepare(sql).get(u.id) as { c: number }).c;
-    expect(count('SELECT COUNT(*) c FROM traffic_logs WHERE user_id = ?')).toBe(0);
+    // traffic history is never erased: the log rows stay and the usage is archived for the operator's credit
+    expect(count('SELECT COUNT(*) c FROM traffic_logs WHERE user_id = ?')).toBe(1);
+    expect(count('SELECT COUNT(*) c FROM usage_archive WHERE user_id = ?')).toBe(1);
     expect(count('SELECT COUNT(*) c FROM configurations WHERE user_id = ?')).toBe(0);
     expect(count('SELECT COUNT(*) c FROM subscriptions WHERE user_id = ?')).toBe(0);
   });

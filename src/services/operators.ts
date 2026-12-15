@@ -29,7 +29,9 @@ export interface Credit {
   total: number;
   /** Sum of the quotas of this operator's users that still hold a reservation. */
   reserved: number;
-  /** total - reserved; -1 = unlimited. */
+  /** Bytes consumed by users whose reservation already ended (expired or deleted); never given back. */
+  consumed: number;
+  /** total - reserved - consumed; -1 = unlimited. */
   free: number;
   unlimited: boolean;
 }
@@ -81,10 +83,15 @@ export class OperatorService {
 
   credit(adminId: number): Credit {
     const a = this.db.prepare('SELECT role, quota_bytes FROM admins WHERE id = ?').get(adminId) as { role: string; quota_bytes: number } | undefined;
-    if (!a) return { total: 0, reserved: 0, free: 0, unlimited: false };
+    if (!a) return { total: 0, reserved: 0, consumed: 0, free: 0, unlimited: false };
     const total = a.role === 'owner' ? -1 : Number(a.quota_bytes ?? 0);
     const reserved = Number((this.db.prepare('SELECT COALESCE(SUM(quota_bytes), 0) n FROM users WHERE created_by = ? AND quota_released = 0').get(adminId) as { n: number }).n ?? 0);
-    return { total, reserved, free: total < 0 ? -1 : Math.max(0, total - reserved), unlimited: total < 0 };
+    // traffic already spent stays spent: an expired user whose reservation was released keeps its used bytes,
+    // and a deleted user keeps them in the immutable usage_archive table (the user row is gone)
+    const releasedUsed = Number((this.db.prepare("SELECT COALESCE(SUM(used_up + used_down), 0) n FROM users WHERE created_by = ? AND quota_released = 1").get(adminId) as { n: number }).n ?? 0);
+    const archivedUsed = Number((this.db.prepare('SELECT COALESCE(SUM(used_bytes), 0) n FROM usage_archive WHERE created_by = ?').get(adminId) as { n: number }).n ?? 0);
+    const consumed = releasedUsed + archivedUsed;
+    return { total, reserved, consumed, free: total < 0 ? -1 : Math.max(0, total - reserved - consumed), unlimited: total < 0 };
   }
 
   assertFree(adminId: number, bytes: number): void {
@@ -135,9 +142,9 @@ export class OperatorService {
     this.db.transaction(() => {
       const before = this.credit(adminId);
       if (before.unlimited) throw new QuotaError('an owner has no credit limit');
-      if (total < before.reserved) {
+      if (total < before.reserved + before.consumed) {
         throw new QuotaError(
-          `اعتبار جدید از اعتبار رزروشده کمتر است — رزروشده ${gib(before.reserved)} / the new credit is below the reserved amount (${gib(before.reserved)})`
+          `اعتبار جدید از اعتبار رزروشده و مصرف‌شده کمتر است — رزروشده ${gib(before.reserved)}، مصرف‌شده ${gib(before.consumed)} / the new credit is below the reserved and consumed amount (reserved ${gib(before.reserved)}, consumed ${gib(before.consumed)})`
         );
       }
       this.db.prepare('UPDATE admins SET quota_bytes = ? WHERE id = ?').run(total, adminId);
