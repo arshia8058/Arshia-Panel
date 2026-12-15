@@ -448,6 +448,7 @@ export class SudokuService {
   private startExpiryTimer(): void {
     if (this.expiryTimer) clearInterval(this.expiryTimer);
     this.expiryTimer = setInterval(() => { void this.enforceExpiry(); }, 60_000);
+    this.expiryTimer.unref();
   }
 
   async enforceExpiry(): Promise<void> {

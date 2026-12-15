@@ -88,8 +88,11 @@ export class OperatorService {
     const reserved = Number((this.db.prepare('SELECT COALESCE(SUM(quota_bytes), 0) n FROM users WHERE created_by = ? AND quota_released = 0').get(adminId) as { n: number }).n ?? 0);
     // traffic already spent stays spent: an expired user whose reservation was released keeps its used bytes,
     // and a deleted user keeps them in the immutable usage_archive table (the user row is gone)
-    const releasedUsed = Number((this.db.prepare("SELECT COALESCE(SUM(used_up + used_down), 0) n FROM users WHERE created_by = ? AND quota_released = 1").get(adminId) as { n: number }).n ?? 0);
-    const archivedUsed = Number((this.db.prepare('SELECT COALESCE(SUM(used_bytes), 0) n FROM usage_archive WHERE created_by = ?').get(adminId) as { n: number }).n ?? 0);
+    // traffic already spent stays spent even across periodic resets: use lifetime_used (which addTraffic keeps
+    // growing) instead of the current-period used_up/used_down, which a reset would zero out. Fall back to the
+    // current-period columns for rows written before lifetime_used existed.
+    const releasedUsed = Number((this.db.prepare("SELECT COALESCE(SUM(CASE WHEN lifetime_used > 0 THEN lifetime_used ELSE used_up + used_down END), 0) n FROM users WHERE created_by = ? AND quota_released = 1").get(adminId) as { n: number }).n ?? 0);
+    const archivedUsed = Number((this.db.prepare('SELECT COALESCE(SUM(CASE WHEN lifetime_used > 0 THEN lifetime_used ELSE used_bytes END), 0) n FROM usage_archive WHERE created_by = ?').get(adminId) as { n: number }).n ?? 0);
     const consumed = releasedUsed + archivedUsed;
     return { total, reserved, consumed, free: total < 0 ? -1 : Math.max(0, total - reserved - consumed), unlimited: total < 0 };
   }

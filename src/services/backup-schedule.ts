@@ -41,6 +41,7 @@ export interface BackupScheduleDeps {
 
 export class BackupScheduleService {
   private timer: NodeJS.Timeout | null = null;
+  private initialTimer: NodeJS.Timeout | null = null;
   private failedAt = 0;
 
   constructor(private readonly d: BackupScheduleDeps) {}
@@ -122,16 +123,22 @@ export class BackupScheduleService {
   }
 
   start(): void {
-    if (this.timer) return;
+    if (this.timer || this.initialTimer) return;
     // writing a snapshot is synchronous, so two ticks cannot overlap; give startup a minute, then check every five
-    setTimeout(() => this.runIfDue(), 60_000).unref();
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = null;
+      void this.runIfDue();
+    }, 60_000);
+    this.initialTimer.unref();
     this.timer = setInterval(() => this.runIfDue(), TICK_MS);
     this.timer.unref();
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
+    if (this.initialTimer) clearTimeout(this.initialTimer);
     this.timer = null;
+    this.initialTimer = null;
   }
 
   private lastRunAt(): number | null {

@@ -144,4 +144,22 @@ describe('operator credit and usage history', () => {
     const dangling = t.ctx.db.prepare('SELECT COUNT(*) n FROM users WHERE created_by IS NOT NULL AND created_by NOT IN (SELECT id FROM admins)').get() as any;
     expect(dangling.n).toBe(0);
   });
+
+  it('a periodic usage reset does not give spent traffic back when the user later expires', async () => {
+    const u = await op('POST', '/api/admin/users', body('audit-reset-expired', 10));
+    expect(u.status, u.body).toBe(200);
+    t.ctx.core.users.addTraffic([{ userId: u.json.id, protocol: 'vless', up: 2 * GiB, down: 2 * GiB }]);
+    // a period boundary resets the current counters, but lifetime_used keeps the spent bytes
+    t.ctx.core.users.resetTraffic(u.json.id);
+    const before = t.ctx.db.prepare('SELECT used_up, used_down, lifetime_used FROM users WHERE id = ?').get(u.json.id) as any;
+    expect(before.used_up + before.used_down).toBe(0);
+    expect(before.lifetime_used).toBe(4 * GiB);
+
+    t.ctx.db.prepare('UPDATE users SET expire_at = ? WHERE id = ?').run(Date.now() - 60_000, u.json.id);
+    expect(t.ctx.operators.releaseExpired()).toBeGreaterThanOrEqual(1);
+
+    const c = await credit();
+    expect(c.consumed).toBeGreaterThanOrEqual(4 * GiB);
+  });
+
 });

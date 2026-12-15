@@ -512,7 +512,9 @@ export class PanelCore {
     void this.conns.poll();
     every(300_000, () => this.checkServers());
     every(6 * 3600_000, () => this.runAllTests('system'));
-    setTimeout(() => void this.checkServers().catch(() => undefined), 5000).unref();
+    const startupCheck = setTimeout(() => void this.checkServers().catch(() => undefined), 5000);
+    startupCheck.unref();
+    this.timers.push(startupCheck);
   }
 
   async stop() {
