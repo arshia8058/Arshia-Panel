@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.6] - 2026-12-15
+Operator credit and performance fixes.
+
+- **Operator credit:** legacy credit counters use MAX and in-flight GETs are discarded; operator credit is preserved across periodic resets and cleanup timers are tracked.
+- **Performance:** per-user Sudoku links are cached in `SudokuService.exportUserLink()` to avoid repeated binary spawns on config requests.
+- **Tests:** full suite passes with these changes.
+
 ## [1.18.5] - 2026-12-15
 Phase 4 + 5 audit: real upgrade paths, backup overwrite fidelity, rollback and final checks.
 
