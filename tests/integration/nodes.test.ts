@@ -188,6 +188,17 @@ describe('multi-node registry', () => {
     expect(list.body).not.toContain(ADMIN.password);
   });
 
+  it('never writes the node password to the event log or the audit trail', async () => {
+    const a = api(main.app, cookie);
+    await a('POST', `/api/admin/nodes/${nodeId}/test`);
+    const events = main.ctx.db.prepare("SELECT message, meta FROM events WHERE message LIKE '%' || ? || '%' OR meta LIKE '%' || ? || '%'").all(ADMIN.password, ADMIN.password);
+    expect(events).toHaveLength(0);
+    const ops = main.ctx.db.prepare("SELECT detail FROM node_ops WHERE detail LIKE '%' || ? || '%'").all(ADMIN.password);
+    expect(ops).toHaveLength(0);
+    const logs = main.ctx.db.prepare("SELECT message FROM events WHERE category = 'nodes'").all() as Array<{ message: string }>;
+    for (const l of logs) expect(l.message).not.toContain(ADMIN.password);
+  });
+
   it('returns node name and location per user in the users list', async () => {
     const a = api(main.app, cookie);
     const created = await a('POST', '/api/admin/users', {

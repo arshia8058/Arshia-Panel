@@ -282,53 +282,59 @@ export class NodeService {
    * update it otherwise, and record each node's verdict separately.
    */
   async syncUser(user: { id: number; username: string; password?: string; allowedProtocols: string[]; quotaBytes: number; expireAt: number | null }, actor: string, ip?: string | null): Promise<NodeSyncResult[]> {
-    const out: NodeSyncResult[] = [];
-    for (const a of this.assignments(user.id)) {
-      if (!a.node) continue;
-      if (!a.node.enabled) {
-        out.push(this.result(a.node, a.location, false, 'نود غیرفعال است / the node is disabled'));
-        continue;
-      }
-      try {
-        const secret = a.secret_enc ? this.d.box.decrypt(a.secret_enc) : randomToken(18);
-        const session = await remote.login(this.endpoint(a.node));
-        let remoteId = a.remote_user_id;
-        const up = await remote.upsertUser(session, { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt }, remoteId);
-        if (!up.id) {
-          // The remote no longer knows the account: recreate once, with the same stored secret.
-          const again = await remote.upsertUser(session, { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt }, null);
-          remoteId = again.id;
-        } else remoteId = up.id;
-        const configs = remoteId ? await remote.fetchConfigs(session, remoteId) : [];
-        this.d.db.prepare("UPDATE user_nodes SET remote_user_id = ?, remote_username = ?, secret_enc = ?, status = 'ok', last_error = NULL, last_synced_at = ?, updated_at = ? WHERE id = ?")
-          .run(remoteId, user.username, this.d.box.encrypt(secret), Date.now(), Date.now(), a.id);
-        this.op(a.node_id, user.id, 'sync', true, `${configs.length} config(s)`, actor, ip);
-        out.push({ ...this.result(a.node, a.location, true, `${configs.length} کانفیگ از پنل مقصد دریافت شد`), remoteUserId: remoteId, configs });
-      } catch (e) {
-        const msg = (e as Error).message;
-        this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run(msg.slice(0, 400), Date.now(), a.id);
-        this.op(a.node_id, user.id, 'sync', false, msg, actor, ip);
-        out.push(this.result(a.node, a.location, false, msg));
-      }
+    const assignments = this.assignments(user.id);
+    // Nodes are independent, so they are contacted in parallel: one dead node costs the caller one timeout,
+    // not one timeout per node. The result keeps the assignment order.
+    const tasks = assignments.map((a) => this.syncOne(user, a, actor, ip));
+    return Promise.all(tasks);
+  }
+
+  private async syncOne(user: { id: number; username: string; allowedProtocols: string[]; quotaBytes: number; expireAt: number | null }, a: AssignmentRow & { node: NodeRow | null; location: LocationRow | null }, actor: string, ip?: string | null): Promise<NodeSyncResult> {
+    if (!a.node) return { nodeId: a.node_id, nodeName: '', location: null, ok: false, detail: 'نود حذف شده است / the node no longer exists' };
+    if (!a.node.enabled) {
+      return this.result(a.node, a.location, false, 'نود غیرفعال است / the node is disabled');
     }
-    return out;
+    try {
+      const secret = a.secret_enc ? this.d.box.decrypt(a.secret_enc) : randomToken(18);
+      const session = await remote.login(this.endpoint(a.node));
+      let remoteId = a.remote_user_id;
+      const up = await remote.upsertUser(session, { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt }, remoteId);
+      if (!up.id) {
+        // The remote no longer knows the account: recreate once, with the same stored secret.
+        const again = await remote.upsertUser(session, { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt }, null);
+        remoteId = again.id;
+      } else remoteId = up.id;
+      const configs = remoteId ? await remote.fetchConfigs(session, remoteId) : [];
+      this.d.db.prepare("UPDATE user_nodes SET remote_user_id = ?, remote_username = ?, secret_enc = ?, status = 'ok', last_error = NULL, last_synced_at = ?, updated_at = ? WHERE id = ?")
+        .run(remoteId, user.username, this.d.box.encrypt(secret), Date.now(), Date.now(), a.id);
+      this.op(a.node_id, user.id, 'sync', true, `${configs.length} config(s)`, actor, ip);
+      return { ...this.result(a.node, a.location, true, `${configs.length} کانفیگ از پنل مقصد دریافت شد`), remoteUserId: remoteId, configs };
+    } catch (e) {
+      const msg = (e as Error).message;
+      this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run(msg.slice(0, 400), Date.now(), a.id);
+      this.op(a.node_id, user.id, 'sync', false, msg, actor, ip);
+      return this.result(a.node, a.location, false, msg);
+    }
   }
 
   /** Remote configs of every assignment whose last sync succeeded. Never throws for one node. */
   async configsFor(userId: number): Promise<Array<{ nodeId: number; nodeName: string; location: string | null; country: string | null; configs: remote.RemoteConfig[] }>> {
-    const out: Array<{ nodeId: number; nodeName: string; location: string | null; country: string | null; configs: remote.RemoteConfig[] }> = [];
-    for (const a of this.assignments(userId)) {
-      if (!a.node || !a.remote_user_id || a.status !== 'ok') continue;
-      try {
-        const session = await remote.login(this.endpoint(a.node));
-        const configs = await remote.fetchConfigs(session, a.remote_user_id);
-        out.push({ nodeId: a.node.id, nodeName: a.node.name, location: a.location?.code ?? null, country: a.location?.code ?? null, configs });
-      } catch (e) {
-        this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run((e as Error).message.slice(0, 400), Date.now(), a.id);
-        this.log('warn', `node #${a.node.id} configs unavailable: ${(e as Error).message}`);
-      }
-    }
-    return out;
+    const assigned = this.assignments(userId).filter((a) => a.node && a.remote_user_id && a.status === 'ok');
+    // Parallel for the same reason as syncUser: the detail view must not wait for a slow node N times.
+    const groups = await Promise.all(
+      assigned.map(async (a) => {
+        try {
+          const session = await remote.login(this.endpoint(a.node!));
+          const configs = await remote.fetchConfigs(session, a.remote_user_id!);
+          return { nodeId: a.node!.id, nodeName: a.node!.name, location: a.location?.code ?? null, country: a.location?.code ?? null, configs };
+        } catch (e) {
+          this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run((e as Error).message.slice(0, 400), Date.now(), a.id);
+          this.log('warn', `node #${a.node!.id} configs unavailable: ${(e as Error).message}`);
+          return null;
+        }
+      })
+    );
+    return groups.filter((g): g is { nodeId: number; nodeName: string; location: string | null; country: string | null; configs: remote.RemoteConfig[] } => g !== null);
   }
 
   /** Remove the assignment and, best effort, the account it created on the remote. */
