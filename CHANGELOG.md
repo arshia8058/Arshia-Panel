@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.19.0] - 2026-12-16
+Multi-node: one panel drives several panels, each in its own location.
+
+- **Node registry** (migration 17, additive): `nodes`, `node_locations`, `user_nodes`, `node_ops`. A node is another Arshia-Panel reached through its real admin API — login, `/api/auth/status`, create/update user, fetch that node's own configs. No existing table or row is touched; an upgraded database keeps every user, token, quota and expiry (verified against the real v1.18.1/v1.18.2/v1.18.3 fixtures).
+- **Locations:** a node can carry several ISO locations; a user's assignment stores node + location separately, so one panel is not assumed to be one country.
+- **User creation:** `POST /api/admin/users` accepts `nodes: [{ nodeId, locationId? }]` and returns a per-node verdict (`ok`, `detail`, `remoteUserId`, `configs`) beside the created user. The local user is created and flushed **before** any node is contacted: a dead node is recorded and reported, never undoes the local user, never blocks the other nodes, and never changes traffic, expiry or quota.
+- **Idempotency:** the remote id is stored per assignment; a retry PUTs the same account and a remote 404 recreates it once with the same stored secret — repeated sync cannot create a duplicate.
+- **Parallel fan-out:** nodes are contacted concurrently, so one unresponsive node costs one 12 s timeout instead of N × 12 s (measured: 10.0 s with three dead nodes, previously ~30 s).
+- **Users list:** per-user node chips (name + location flag + status dot), a multi-node badge, and `nodeId` / `nodeMode=multi|none` filters — served by two extra queries per page (245 users / 10 nodes: 1.1 ms median).
+- **User detail:** a Nodes tab showing each assignment's node, location, live status, remote id, last sync and last error, with add / remove / re-locate against the real API.
+- **Security:** node credentials are encrypted with the panel's SecretBox and never returned by the API, the event log or the `node_ops` audit; targets must be HTTPS, private/loopback addresses need an explicit `ARSHIA_NODES_ALLOW_PRIVATE`, every DNS answer is checked, redirects are refused, responses are capped at 1 MiB and every call times out at 12 s. A panel with TOTP enabled cannot be linked and says so.
+- **Tests:** 577 pass, 23 skipped (19 Sudoku suites need the real core via `SUDOKU_BIN`, 4 opt-in CDN live). New: `tests/integration/nodes.test.ts` (real second panel), `tests/integration/nodes-three.test.ts` (three real panels on loopback, migration on a real v1.18.3 database), `tests/unit/nodes-client.test.ts` (URL policy, redirect refusal, 12 s timeout).
+- **Not verified here:** real internet-hosted panels in different countries (the test panels are loopback), the socket-level MTProto suites (this host must not run a proxy; CI runs them), and a production deployment — none was performed from this environment.
+
 ## [1.18.9] - 2026-12-16
 Sudoku link cache (done correctly) and the MTProto middle-proxy handoff.
 
