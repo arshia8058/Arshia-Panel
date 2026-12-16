@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useApi, useDebounced } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
-import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Input, Loading, Modal, NumberInput, PageHeader, Pagination, SearchInput, Select, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
+import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Flag, Input, Loading, Modal, NumberInput, PageHeader, Pagination, SearchInput, Select, StatusDot, Tabs, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
 import { ago, bytes, dateTime, fa } from '../lib/format';
 import { CopyButton, GB, QrButton, UserStatus } from '../lib/common';
@@ -120,6 +120,18 @@ export function UsersPage({ can }: { can: Can }) {
                     <td className="p-3">
                       <div className="ltr flex items-center gap-2 font-medium">{u.online && <span className="h-2 w-2 rounded-full bg-accent shadow shadow-accent" title="online" />}{u.username}</div>
                       <div className="ltr text-[11px] text-muted">{u.allowedProtocols.join(' · ')}{u.configCount > 0 ? ` · ${u.configCount} cfg` : ''}</div>
+                      {u.nodes?.length ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {u.nodes.length > 1 ? <Badge tone="accent">{L('چند-نودی', 'multi-node')}</Badge> : null}
+                          {u.nodes.map((n: any) => (
+                            <span key={n.id} className="inline-flex items-center gap-1 rounded-full border border-line px-1.5 py-0.5 text-[10px] text-muted">
+                              <StatusDot tone={n.enabled ? (n.status === 'ok' ? 'ok' : n.status === 'error' ? 'bad' : 'muted') : 'muted'} />
+                              {n.location ? <Flag c={{ code: n.location }} /> : null}
+                              <span className="rtl">{n.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="p-3"><UserStatus s={u.effectiveStatus} /></td>
                     <td className="p-3">
@@ -410,7 +422,23 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
     <Modal open wide onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} disabled={blocked} onClick={save}>{isNew ? L('ساخت کاربر', 'Create user') : L('ذخیره تغییرات', 'Save changes')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
       <div className="space-y-4">
         {isNew && (nodesList.data?.items ?? []).filter((n: any) => n.enabled).length ? (
-          <Card title={L('نود و لوکیشن', 'Node & location')} action={<span className="text-xs text-muted">{L('اختیاری', 'optional')}</span>}>
+          <Card
+            title={L('نود و لوکیشن', 'Node & location')}
+            action={
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted">{L('اختیاری', 'optional')}</span>
+                <Button
+                  variant="ghost"
+                  onClick={() => setNodeSel(Object.fromEntries((nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => [n.id, n.locations?.length === 1 ? n.locations[0].id : null])))}
+                >
+                  {L('همهٔ نودهای فعال', 'All active nodes')}
+                </Button>
+                <Button variant="ghost" onClick={() => setNodeSel({})} disabled={!Object.keys(nodeSel).length}>
+                  {L('پاک‌کردن', 'Clear')}
+                </Button>
+              </div>
+            }
+          >
             <div className="space-y-2">
               {(nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => {
                 const on = n.id in nodeSel;
@@ -424,7 +452,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
                           setNodeSel((s) => {
                             const c = { ...s };
                             if (on) delete c[n.id];
-                            else c[n.id] = null;
+                            else c[n.id] = n.locations?.length === 1 ? n.locations[0].id : null;
                             return c;
                           })
                         }
@@ -612,7 +640,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
   const cfgs = useApi<any>(`/api/admin/users/${id}/configs`);
   const traffic = useApi<any>(`/api/admin/users/${id}/traffic?days=30`);
   const act = useApi<any>(`/api/admin/users/${id}/activity`);
-  const [tab, setTab] = useState<'overview' | 'configs' | 'traffic' | 'activity'>('overview');
+  const [tab, setTab] = useState<'overview' | 'nodes' | 'configs' | 'traffic' | 'activity'>('overview');
   const confirm = useConfirm();
   const toast = useToast();
   const write = can('users.write');
@@ -636,7 +664,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
         {u.online && <Badge tone="accent">online</Badge>}
         {u.mtprotoConnections && <Badge tone="blue">MTProto: {fa(u.mtprotoConnections.conns)} conns / {fa(u.mtprotoConnections.ips)} IP</Badge>}
       </div>
-      <Tabs value={tab} onChange={setTab} items={[{ value: 'overview', label: L('خلاصه', 'Overview') }, { value: 'configs', label: L('کانفیگ‌ها', 'Configs') }, { value: 'traffic', label: L('ترافیک', 'Traffic') }, { value: 'activity', label: L('فعالیت', 'Activity') }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ value: 'overview', label: L('خلاصه', 'Overview') }, { value: 'nodes', label: L('نودها', 'Nodes') }, { value: 'configs', label: L('کانفیگ‌ها', 'Configs') }, { value: 'traffic', label: L('ترافیک', 'Traffic') }, { value: 'activity', label: L('فعالیت', 'Activity') }]} />
       <div className="mt-4">
         {tab === 'overview' && (
           <div className="space-y-4">
@@ -758,8 +786,129 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
         {tab === 'activity' && (!act.data ? <Loading /> : !act.data.items.length ? <EmptyState title="—" /> : act.data.items.map((a: any) => (
           <div key={a.id} className="ltr flex justify-between gap-2 border-b border-line py-2 text-xs"><span>{a.actor} · {a.action}</span><span className="text-muted">{dateTime(a.ts)}</span></div>
         )))}
+        {tab === 'nodes' && <NodeAssignments id={id} can={can} onChanged={() => { reload(); onChanged(); }} />}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Node assignments of one user: what is attached, where it lives, whether the remote still knows it, and
+ * add/remove/re-locate. Every write goes through the API — a failure is shown per node, never swallowed.
+ */
+function NodeAssignments({ id, can, onChanged }: { id: number; can: Can; onChanged: () => void }) {
+  const list = useApi<any>(`/api/admin/users/${id}/nodes`);
+  const nodes = useApi<any>('/api/admin/nodes');
+  const toast = useToast();
+  const write = can('users.write');
+  const [addNode, setAddNode] = useState('');
+  const [addLoc, setAddLoc] = useState('');
+  const [busy, setBusy] = useState(false);
+  const items: any[] = list.data?.items ?? [];
+  const all: any[] = nodes.data?.items ?? [];
+  const available = all.filter((n) => n.enabled && !items.some((a) => a.nodeId === n.id));
+  const chosen = all.find((n) => String(n.id) === addNode);
+  const current = () => items.map((a) => ({ nodeId: a.nodeId, locationId: a.location?.id ?? null }));
+
+  const save = async (next: Array<{ nodeId: number; locationId: number | null }>, msg: string) => {
+    setBusy(true);
+    try {
+      const r = await put<any>(`/api/admin/users/${id}/nodes`, { items: next });
+      const failed = (r?.items ?? []).filter((x: any) => !x.ok);
+      toast(failed.length ? L(`${failed.length} نود خطا داد — بقیه ذخیره شد`, `${failed.length} node(s) failed — the rest applied`) : msg, failed.length ? 'bad' : 'ok');
+      list.reload();
+      nodes.reload();
+      onChanged();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const add = async () => {
+    if (!chosen) return;
+    await save([...current(), { nodeId: chosen.id, locationId: addLoc ? Number(addLoc) : null }], L('نود اضافه شد', 'Node assigned'));
+    setAddNode('');
+    setAddLoc('');
+  };
+
+  const remove = async (nodeId: number) => {
+    setBusy(true);
+    try {
+      await del(`/api/admin/users/${id}/nodes/${nodeId}`);
+      toast(L('اتصال نود حذف شد؛ حجم و انقضا دست نخورد', 'Node unassigned; quota and expiry untouched'));
+      list.reload();
+      nodes.reload();
+      onChanged();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const move = async (nodeId: number, locationId: string) => {
+    await save(current().map((x) => (x.nodeId === nodeId ? { ...x, locationId: locationId ? Number(locationId) : null } : x)), L('لوکیشن به‌روز شد', 'Location updated'));
+  };
+
+  if (!list.data) return <Loading />;
+  if (!all.length) return <EmptyState icon="server" title={L('نودی ثبت نشده', 'No nodes registered')} desc={L('از صفحهٔ نودها یک پنل اضافه کنید.', 'Add a panel from the Nodes page.')} />;
+
+  return (
+    <div className="space-y-3">
+      {!items.length ? <p className="text-sm text-muted">{L('این کاربر به هیچ نودی وصل نیست.', 'This user is not assigned to any node.')}</p> : null}
+      {items.map((a) => {
+        const node = all.find((n) => n.id === a.nodeId);
+        return (
+          <div key={a.id} className="rounded-lg border border-line bg-panel2 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusDot tone={a.nodeEnabled ? (a.status === 'ok' ? 'ok' : a.status === 'error' ? 'bad' : 'muted') : 'muted'} />
+              <span className="font-medium">{a.nodeName ?? `#${a.nodeId}`}</span>
+              {a.location ? <Flag c={{ code: a.location.code, name: a.location.name || a.location.code }} withName /> : <span className="text-xs text-muted">{L('بدون لوکیشن', 'no location')}</span>}
+              <Badge tone={a.status === 'ok' ? 'ok' : a.status === 'error' ? 'bad' : 'default'}>{a.status}</Badge>
+              {a.remoteUserId ? <span className="ltr text-[11px] text-muted">remote #{a.remoteUserId}</span> : null}
+              <span className="flex-1" />
+              {write ? (
+                <>
+                  {node?.locations?.length ? (
+                    <Select value={String(a.location?.id ?? '')} onChange={(e) => move(a.nodeId, e.target.value)} className="w-36" disabled={busy}>
+                      <option value="">{L('لوکیشن', 'location')}</option>
+                      {node.locations.map((l: any) => <option key={l.id} value={l.id}>{l.code}</option>)}
+                    </Select>
+                  ) : null}
+                  <Button variant="ghost" icon="trash" onClick={() => remove(a.nodeId)} disabled={busy}>{L('حذف اتصال', 'Remove')}</Button>
+                </>
+              ) : null}
+            </div>
+            {a.nodeUrl ? <div className="ltr mt-1 truncate text-[11px] text-muted">{a.nodeUrl}</div> : null}
+            <div className="mt-1 text-[11px] text-muted">
+              {L('آخرین همگام‌سازی', 'Last sync')}: {a.lastSyncedAt ? ago(a.lastSyncedAt) : '—'}
+            </div>
+            {a.lastError ? <p className="mt-1 text-xs text-bad">{a.lastError}</p> : null}
+          </div>
+        );
+      })}
+
+      {write && available.length ? (
+        <div className="rounded-lg border border-line p-3">
+          <div className="mb-2 text-xs text-muted">{L('افزودن نود', 'Add a node')}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={addNode} onChange={(e) => { setAddNode(e.target.value); setAddLoc(''); }} className="w-48">
+              <option value="">{L('انتخاب نود', 'choose a node')}</option>
+              {available.map((n) => <option key={n.id} value={String(n.id)}>{n.name}</option>)}
+            </Select>
+            {chosen?.locations?.length ? (
+              <Select value={addLoc} onChange={(e) => setAddLoc(e.target.value)} className="w-36">
+                <option value="">{L('لوکیشن (اختیاری)', 'location (optional)')}</option>
+                {chosen.locations.map((l: any) => <option key={l.id} value={l.id}>{l.code}</option>)}
+              </Select>
+            ) : null}
+            <Button onClick={add} disabled={!chosen || busy} icon="plus">{L('افزودن', 'Add')}</Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

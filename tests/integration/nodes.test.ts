@@ -179,4 +179,70 @@ describe('multi-node registry', () => {
     const list = await a('GET', `/api/admin/users/${row.id}/nodes`);
     expect(list.json.items).toHaveLength(0);
   }, 30_000);
+
+  it('stores the node password encrypted, never as plaintext', async () => {
+    const row = main.ctx.db.prepare('SELECT password_enc FROM nodes WHERE id = ?').get(nodeId) as { password_enc: string };
+    expect(row.password_enc).not.toBe(ADMIN.password);
+    expect(row.password_enc.startsWith('v1:')).toBe(true);
+    const list = await api(main.app, cookie)('GET', '/api/admin/nodes');
+    expect(list.body).not.toContain(ADMIN.password);
+  });
+
+  it('returns node name and location per user in the users list', async () => {
+    const a = api(main.app, cookie);
+    const created = await a('POST', '/api/admin/users', {
+      username: 'node-carol',
+      quotaGb: 1,
+      days: 5,
+      allowedProtocols: ['vless'],
+      allowedSchemes: ['http'],
+      nodes: [{ nodeId, locationId }]
+    });
+    expect(created.status).toBe(200);
+    const page = await a('GET', '/api/admin/users?search=node-carol');
+    const row = page.json.items.find((u: any) => u.username === 'node-carol');
+    expect(row.nodes).toHaveLength(1);
+    expect(row.nodes[0].name).toBe('Test Node NL');
+    expect(row.nodes[0].location).toBe('NL');
+    expect(row.nodes[0].status).toBe('ok');
+  }, 30_000);
+
+  it('assigns and removes a node from the detail endpoints without touching usage', async () => {
+    const a = api(main.app, cookie);
+    const created = await a('POST', '/api/admin/users', { username: 'node-dave', quotaGb: 7, days: 12, allowedProtocols: ['vless'], allowedSchemes: ['http'] });
+    expect(created.status).toBe(200);
+    const id = created.json.id;
+
+    const put = await a('PUT', `/api/admin/users/${id}/nodes`, { items: [{ nodeId, locationId }] });
+    expect(put.status).toBe(200);
+    expect(put.json.items[0].ok).toBe(true);
+
+    const listed = await a('GET', `/api/admin/users/${id}/nodes`);
+    expect(listed.json.items[0].location.code).toBe('NL');
+
+    const typed = await a('GET', `/api/admin/users/${id}`);
+    const removed = await a('DELETE', `/api/admin/users/${id}/nodes/${nodeId}`);
+    expect(removed.status).toBe(200);
+    const after = await a('GET', `/api/admin/users/${id}`);
+    expect(after.json.quotaBytes).toBe(typed.json.quotaBytes);
+    expect(after.json.expireAt).toBe(typed.json.expireAt);
+    expect(after.json.used).toBe(typed.json.used);
+  }, 30_000);
+
+  it('a disabled node fails its own sync instead of being silently used', async () => {
+    const a = api(main.app, cookie);
+    const off = await a('POST', '/api/admin/nodes', { name: 'Off Node', url: 'https://127.0.0.1:9', username: 'x', password: 'y', locations: [{ code: 'FI' }] });
+    if (off.status !== 200) return;
+    await a('PUT', `/api/admin/nodes/${off.json.id}`, { enabled: false });
+
+    const created = await a('POST', '/api/admin/users', { username: 'node-erin', quotaGb: 2, days: 3, allowedProtocols: ['vless'], allowedSchemes: ['http'] });
+    const id = created.json.id;
+    const put = await a('PUT', `/api/admin/users/${id}/nodes`, { items: [{ nodeId, locationId }, { nodeId: off.json.id }] });
+    expect(put.status).toBe(200);
+    const healthy = put.json.items.find((x: any) => x.nodeId === nodeId);
+    const disabled = put.json.items.find((x: any) => x.nodeId === off.json.id);
+    expect(healthy.ok).toBe(true);
+    expect(disabled.ok).toBe(false);
+    expect(String(disabled.detail)).toMatch(/غیرفعال|disabled/);
+  }, 30_000);
 });

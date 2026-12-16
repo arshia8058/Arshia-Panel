@@ -360,6 +360,26 @@ export class NodeService {
     return out;
   }
 
+  /** Compact per-user node summary for the users table: one query for the whole page. */
+  nodeSummaryForUsers(userIds: number[]): Map<number, Array<{ id: number; name: string; location: string | null; status: string; enabled: boolean }>> {
+    const out = new Map<number, Array<{ id: number; name: string; location: string | null; status: string; enabled: boolean }>>();
+    if (!userIds.length) return out;
+    const marks = userIds.map(() => '?').join(',');
+    const rows = this.d.db
+      .prepare(`SELECT un.user_id, n.id, n.name, n.enabled, un.status, nl.code
+                FROM user_nodes un
+                JOIN nodes n ON n.id = un.node_id
+                LEFT JOIN node_locations nl ON nl.id = un.location_id
+                WHERE un.user_id IN (${marks}) ORDER BY un.id`)
+      .all(...userIds) as Array<{ user_id: number; id: number; name: string; enabled: number; status: string; code: string | null }>;
+    for (const r of rows) {
+      const arr = out.get(r.user_id) ?? [];
+      arr.push({ id: r.id, name: r.name, location: r.code ?? null, status: r.status, enabled: !!r.enabled });
+      out.set(r.user_id, arr);
+    }
+    return out;
+  }
+
   private result(node: NodeRow, location: LocationRow | null, ok: boolean, detail: string): NodeSyncResult {
     return { nodeId: node.id, nodeName: node.name, location: location ? { id: location.id, code: location.code, name: location.name } : null, ok, detail };
   }

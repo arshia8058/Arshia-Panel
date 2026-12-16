@@ -200,6 +200,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       // one pass over the live sessions for the whole page (was two scans plus a user-row read per user)
       const summaries = core.conns.summaries(r.items);
       const nodeMap = ctx.nodes.nodeIdsForUsers(r.items.map((u) => u.id));
+      const nodeInfo = ctx.nodes.nodeSummaryForUsers(r.items.map((u) => u.id));
       return {
         ...r,
         items: r.items.map((u) => {
@@ -209,7 +210,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
             online: core.online.has(u.id),
             activeConnections: s?.active ?? 0,
             connectionStatus: s?.status ?? 'off',
-            nodeIds: nodeMap.get(u.id) ?? []
+            nodeIds: nodeMap.get(u.id) ?? [],
+            nodes: nodeInfo.get(u.id) ?? []
           };
         }),
         page: q.page,
