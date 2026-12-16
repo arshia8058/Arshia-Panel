@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomToken } from '../security/crypto.js';
 import type { SettingsService } from './settings.js';
@@ -19,6 +20,10 @@ export const SUDOKU_CORE_VERSION = '0.5.2-1';
 export const SUDOKU_MIN_MIHOMO = '1.19.31';
 const DEFAULT_PORT = 8388;
 const DEFAULT_CONTROLLER_PORT = 29090;
+/** How long a minted per-user link may be reused before the core is asked again. */
+const LINK_TTL_MS = 10 * 60_000;
+/** Upper bound for the link cache; the oldest entry is dropped first. */
+const LINK_CACHE_MAX = 512;
 
 interface SudokuUser {
   id: string;
@@ -92,6 +97,17 @@ export class SudokuService {
   private restartTimer: NodeJS.Timeout | null = null;
   private stabilityTimer: NodeJS.Timeout | null = null;
   private opQueue: Promise<unknown> = Promise.resolve();
+  /**
+   * Minted per-user links, keyed by everything the output depends on (user id, the user's private key,
+   * advertised host:port, master key). Every call used to spawn the core binary synchronously — up to 30 s
+   * per subscription/config request — to mint the same link again. Any write to users.json, a port change
+   * or a re-key clears the map, so a rotated, blocked or moved user can never be served from it.
+   */
+  private linkCache = new Map<string, { at: number; link: string }>();
+  private clearLinkCache(): void {
+    this.linkCache.clear();
+  }
+
   private withLock<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.opQueue.then(fn, fn);
     this.opQueue = next.then(() => undefined, () => undefined);
@@ -150,6 +166,8 @@ export class SudokuService {
   }
   setPort(p: number): void {
     this.setState('port', String(p));
+    // Links carry host:port, so every cached one is stale for the new listener.
+    this.clearLinkCache();
   }
   controllerPort(): number {
     const v = this.getState('controllerPort');
@@ -191,6 +209,8 @@ export class SudokuService {
     priv = mPriv[1].trim();
     this.setState('masterPublicKey', this.box.encrypt(pub));
     this.setState('masterPrivateKey', this.box.encrypt(priv));
+    // The master key is part of every link's key; a new pair invalidates every cached link.
+    this.clearLinkCache();
     return { publicKey: pub, privateKey: priv };
   }
 
@@ -265,6 +285,8 @@ export class SudokuService {
   private writeUsers(users: SudokuUser[]): void {
     const enc = users.map((u) => ({ ...u, key: this.encryptKey(u.key) }));
     fs.writeFileSync(this.usersFile, JSON.stringify(enc, null, 2), { mode: 0o600 });
+    // Any user write can rotate a key, block, expire or delete the account: no cached link may survive it.
+    this.clearLinkCache();
   }
 
   writeConfig(): boolean {
@@ -764,6 +786,13 @@ export class SudokuService {
     // the core sees an unknown handshake and either drops it or sends it to the fallback address.
     assertUserLinkKey(u.key, this.masterPublicKey());
     if (!this.installed()) throw new Error('not installed');
+    // Everything that changes the minted link is in this key: user, their private key, the advertised
+    // endpoint and the master key. A hit therefore cannot be a link for another user, host or key pair.
+    const cacheKey = createHash('sha256')
+      .update([u.id, u.key, publicHost, String(this.port()), this.masterPublicKey() ?? ''].join('\u0000'))
+      .digest('hex');
+    const cached = this.linkCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < LINK_TTL_MS) return cached.link;
     const cfg: any = {
       mode: 'client',
       local_port: 1080,
@@ -783,7 +812,15 @@ export class SudokuService {
       const out = execFileSync(this.binaryPath, ['-c', tmp, '-export-link'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
       const m = /Short link .*?:\s*(sudoku:\/\/\S+)/.exec(out);
       if (!m) throw new Error('failed to export link');
-      return m[1].trim();
+      const link = m[1].trim();
+      if (this.linkCache.size >= LINK_CACHE_MAX) {
+        let oldestKey: string | null = null;
+        let oldestAt = Infinity;
+        for (const [k, v] of this.linkCache) if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
+        if (oldestKey) this.linkCache.delete(oldestKey);
+      }
+      this.linkCache.set(cacheKey, { at: Date.now(), link });
+      return link;
     } finally {
       try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
     }

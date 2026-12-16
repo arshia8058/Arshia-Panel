@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.18.9] - 2026-12-16
+Sudoku link cache (done correctly) and the MTProto middle-proxy handoff.
+
+- **Sudoku performance:** per-user links are cached again, but keyed by *everything the output depends on* — user id, the user's private key, the advertised `host:port` and the master key — and the map is cleared on every `users.json` write, port change or re-key. v1.18.6's cache (removed in v1.18.7) could hand out a link minted for another host or key; this one cannot serve a rotated, blocked or moved user. Every subscription/config request used to spawn the core binary synchronously (30 s timeout) to mint the same link; measured with a stub core: **2.08 ms → 0.049 ms per link (≈42×, 60 spawns → 1)**. The real Go core is heavier than a stub, so the production saving is larger.
+- **MTProto middle-proxy fallback:** the relay now detaches its own `error`/`close`/`timeout` listeners before handing the socket to the direct relay (they were anonymous wrappers, so the old `removeListener` calls never matched) and clears the middle idle timeout. A later client error used to close the relay a second time and stamp the wrong close reason.
+- **Audit notes (read-only pass):** `npm audit --omit=dev` → 0 vulnerabilities; CSP, HSTS (behind TLS), X-Frame-Options, COOP and nosniff headers present; session cookie is `httpOnly` + `SameSite=strict` + `secure` when the edge terminates TLS; every query is a prepared statement (the dynamic `SET` lists in CDN/connection filters use fixed column names, never request keys).
+- **Tests:** 546 pass, 23 skipped (19 Sudoku suites need the real core via `SUDOKU_BIN`, 4 opt-in CDN live tests). New `tests/unit/sudoku-link-cache.test.ts` proves the memoisation *and* the invalidation (endpoint change, user write, block).
+- **Not verified here:** the three socket-level MTProto suites (`mtproto-proxy`, `mtproto-stability`, `middle-proxy`) — this host must not run a proxy of any kind; CI runs them. Real Sudoku core traffic also needs a host where the core may run.
+
 ## [1.18.8] - 2026-12-16
 MTProto proxy stability, rebased onto v1.18.7 (the current release line).
 

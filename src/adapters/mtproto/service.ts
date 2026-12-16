@@ -544,21 +544,28 @@ export class MtprotoAdapter implements ProtocolAdapter {
       if (reason) conn.closeReason = reason;
       this.close(conn, reason);
     };
-    sock.on('error', (e) => end(`client error: ${e.message}`));
-    sock.on('close', () => end('client closed'));
+    const onClientError = (e: Error) => end(`client error: ${e.message}`);
+    const onClientClose = () => end('client closed');
+    const onClientTimeout = () => {
+      this.idleClosed++;
+      end('client idle timeout');
+    };
+    sock.on('error', onClientError);
+    sock.on('close', onClientClose);
     // Same idle rule as the direct path: a client that stops speaking is gone, not resting.
     const midIdle = Math.max(500, this.d.idleTimeoutMs?.() ?? 180_000);
     sock.setTimeout(midIdle);
-    sock.on('timeout', () => {
-      this.idleClosed++;
-      end('client idle timeout');
-    });
+    sock.on('timeout', onClientTimeout);
     sock.resume();
     const addr = this.me!.pick(hs.dc);
     if (!addr) {
+      // Hand the socket over to the direct relay clean: its own handlers must be the only ones left, or a
+      // later client error/timeout closes the relay twice (and reports the wrong reason).
       sock.removeListener('data', onClient);
-      sock.removeListener('error', end);
-      sock.removeListener('close', end);
+      sock.removeListener('error', onClientError);
+      sock.removeListener('close', onClientClose);
+      sock.removeListener('timeout', onClientTimeout);
+      sock.setTimeout(0);
       this.meFail(`no middle proxy for DC ${hs.dc}`);
       conn.route = 'direct';
       return this.direct(conn, hs, Buffer.alloc(0), dcId, dcAddr, plainBuf.splice(0));
