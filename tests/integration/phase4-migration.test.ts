@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { api, login, makeApp } from '../helpers/app.js';
-import { migrate } from '../../src/db/database.js';
+import { migrate, MIGRATION_NAMES } from '../../src/db/database.js';
 import { openRawDatabase } from '../../src/db/driver.js';
 
 const GiB = 1024 ** 3;
@@ -18,9 +18,9 @@ const fixtures = path.join(process.cwd(), 'tests', 'fixtures', 'migrations');
  * operator-deletion behaviour. They are opened here by the new code, exactly like a panel upgrade.
  */
 for (const [label, sourceVersion, until] of [
-  ['1.18.1', 14, [15, 16]],
-  ['1.18.2', 15, [16]],
-  ['1.18.3', 16, []]
+  ['1.18.1', 14, [15, 16, 17]],
+  ['1.18.2', 15, [16, 17]],
+  ['1.18.3', 16, [17]]
 ] as Array<[string, number, number[]]>) {
   describe(`upgrade v${label} → current`, () => {
     it('keeps every user, token, usage, archive row and credit value, and re-running the migration changes nothing', async () => {
@@ -40,7 +40,7 @@ for (const [label, sourceVersion, until] of [
 
       const t = await makeApp(dir);
       try {
-        expect(t.ctx.db.pragma('user_version', { simple: true })).toBe(16);
+        expect(t.ctx.db.pragma('user_version', { simple: true })).toBe(MIGRATION_NAMES.length);
         const applied = t.ctx.db.prepare('SELECT version, status FROM schema_migrations ORDER BY version').all() as any[];
         for (const v of until) {
           expect(applied.find((m) => m.version === v)?.status).toBe('applied');

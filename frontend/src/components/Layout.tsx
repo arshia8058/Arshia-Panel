@@ -19,6 +19,7 @@ export const NAV = [
   { id: 'mtproto', label: L('پروکسی تلگرام', 'Telegram Proxy'), icon: 'telegram', group: 'net', perm: 'protocols.manage' },
   { id: 'sudoku', label: L('Sudoku', 'Sudoku'), icon: 'protocol', group: 'net', perm: 'protocols.manage' },
   { id: 'servers', label: L('سرورها', 'Servers'), icon: 'server', group: 'net', perm: 'servers.manage' },
+  { id: 'nodes', label: L('نودها', 'Nodes'), icon: 'server', group: 'net', perm: 'servers.manage' },
   { id: 'cdn', label: L('مدیریت CDN', 'CDN Management'), icon: 'globe', group: 'net', perm: 'servers.manage' },
   { id: 'ip-intel', label: L('IP Intelligence', 'IP Intelligence'), icon: 'shield', group: 'net', perm: 'servers.manage' },
   { id: 'performance', label: L('بنچمارک و اتصال هوشمند', 'Benchmark & Smart'), icon: 'analytics', group: 'net', perm: 'servers.manage' },

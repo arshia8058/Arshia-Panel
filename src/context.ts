@@ -20,6 +20,7 @@ import { BackupScheduleService } from './services/backup-schedule.js';
 import { OperatorService } from './services/operators.js';
 import { AnnouncementService } from './services/announcements.js';
 import { CdnService } from './services/cdn.js';
+import { NodeService } from './services/nodes/service.js';
 import { SystemInfo } from './services/systeminfo.js';
 import { PortsService } from './services/ports.js';
 import { IpIntelService } from './services/ipintel.js';
@@ -44,6 +45,7 @@ export interface AppContext {
   operators: OperatorService;
   announcements: AnnouncementService;
   cdn: CdnService;
+  nodes: NodeService;
   ipIntel: IpIntelService;
   ipLimiter: SlidingWindowLimiter;
   subLimiter: SlidingWindowLimiter;
@@ -99,6 +101,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const ctx: AppContext = {
     config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports,
     cdn: new CdnService({ db, box }),
+    nodes: new NodeService({ db, box, logs }),
     ipIntel: new IpIntelService({ store: { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) }, box }),
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),

@@ -19,9 +19,12 @@ export function UsersPage({ can }: { can: Can }) {
   const [status, setStatus] = useState('all');
   const [sort, setSort] = useState('newest');
   const [creator, setCreator] = useState('');
+  const [nodeFilter, setNodeFilter] = useState('');
   const q = useDebounced(search, 300);
   const ops = useApi<any>(isOwner ? '/api/admin/operators' : null);
-  const { data, error, reload, loading } = useApi<any>(`/api/admin/users?page=${page}&pageSize=25&search=${encodeURIComponent(q)}&status=${status}&sort=${sort}${creator ? `&createdBy=${creator}` : ''}`, { interval: 30_000 });
+  const nodesApi = useApi<any>('/api/admin/nodes');
+  const nodeQuery = nodeFilter === 'multi' ? '&nodeMode=multi' : nodeFilter === 'none' ? '&nodeMode=none' : nodeFilter ? `&nodeId=${nodeFilter}` : '';
+  const { data, error, reload, loading } = useApi<any>(`/api/admin/users?page=${page}&pageSize=25&search=${encodeURIComponent(q)}&status=${status}&sort=${sort}${creator ? `&createdBy=${creator}` : ''}${nodeQuery}`, { interval: 30_000 });
   const [edit, setEdit] = useState<any | null>(null);
   const [view, setView] = useState<number | null>(null);
   const [sel, setSel] = useState<Set<number>>(new Set());
@@ -60,6 +63,14 @@ export function UsersPage({ can }: { can: Can }) {
             {(ops.data?.items ?? []).map((o: any) => <option key={o.id} value={o.id}>{o.username}</option>)}
           </Select>
         )}
+        {nodesApi.data?.items?.length ? (
+          <Select value={nodeFilter} onChange={(e) => { setNodeFilter(e.target.value); setPage(1); }} className="w-48">
+            <option value="">{L('همهٔ منابع', 'All sources')}</option>
+            {(nodesApi.data.items as any[]).map((n) => <option key={n.id} value={String(n.id)}>{n.name}</option>)}
+            <option value="multi">{L('چند-نودی', 'Multi-node')}</option>
+            <option value="none">{L('بدون نود', 'No node')}</option>
+          </Select>
+        ) : null}
         <div className="min-w-[200px] flex-1"><SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={L('جستجوی نام یا یادداشت', 'Search name or note')} /></div>
         <Select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="w-40">
           {['all', 'active', 'on_hold', 'suspended', 'expired', 'limited'].map((s) => <option key={s} value={s}>{s === 'all' ? L('همه', 'All') : s}</option>)}
@@ -278,6 +289,9 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   }));
   const setProtocols = (v: string[]) => setF((x) => ({ ...x, allowedProtocols: v, telegramProxy: v.includes('mtproto') }));
   const [busy, setBusy] = useState(false);
+  // Multi-node selection (create only): every enabled node can be ticked, with an optional location on it.
+  const nodesList = useApi<any>(isNew && can('servers.manage') ? '/api/admin/nodes' : null);
+  const [nodeSel, setNodeSel] = useState<Record<number, number | null>>({});
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [pvBusy, setPvBusy] = useState(false);
@@ -375,6 +389,9 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         ...(f.telegramProxy && f.telegramProxySecret.trim() ? { telegramProxySecret: f.telegramProxySecret.trim() } : {})
       };
       if (!isNew) body.expireAt = f.expireAt ? new Date(f.expireAt + 'T23:59:59').getTime() : null;
+      if (isNew && Object.keys(nodeSel).length) {
+        body.nodes = Object.entries(nodeSel).map(([id, loc]) => ({ nodeId: Number(id), locationId: loc ?? undefined }));
+      }
       const saved = isNew ? await post<any>('/api/admin/users', body) : await put<any>(`/api/admin/users/${user.id}`, body);
       const cc = Number(saved?.configCount ?? preview.count ?? 0);
       toast(L(`ذخیره شد — ${fa(cc)} کانفیگ`, `Saved — ${cc} configs`));
@@ -392,6 +409,47 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   return (
     <Modal open wide onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} disabled={blocked} onClick={save}>{isNew ? L('ساخت کاربر', 'Create user') : L('ذخیره تغییرات', 'Save changes')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
       <div className="space-y-4">
+        {isNew && (nodesList.data?.items ?? []).filter((n: any) => n.enabled).length ? (
+          <Card title={L('نود و لوکیشن', 'Node & location')} action={<span className="text-xs text-muted">{L('اختیاری', 'optional')}</span>}>
+            <div className="space-y-2">
+              {(nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => {
+                const on = n.id in nodeSel;
+                return (
+                  <div key={n.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
+                    <label className="flex flex-1 items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() =>
+                          setNodeSel((s) => {
+                            const c = { ...s };
+                            if (on) delete c[n.id];
+                            else c[n.id] = null;
+                            return c;
+                          })
+                        }
+                      />
+                      <span className="truncate">{n.name}</span>
+                    </label>
+                    {on && n.locations.length ? (
+                      <Select
+                        value={String(nodeSel[n.id] ?? '')}
+                        onChange={(e) => setNodeSel((s) => ({ ...s, [n.id]: e.target.value ? Number(e.target.value) : null }))}
+                        className="w-40"
+                      >
+                        <option value="">{L('لوکیشن (اختیاری)', 'location (optional)')}</option>
+                        {n.locations.map((l: any) => <option key={l.id} value={l.id}>{l.code}</option>)}
+                      </Select>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-muted">
+              {L('کاربر روی هر نود انتخاب‌شده ساخته می‌شود؛ خطای یک نود بقیه را متوقف نمی‌کند.', 'The user is created on every selected node; one failing node does not stop the rest.')}
+            </p>
+          </Card>
+        ) : null}
         {/* 1. user information */}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={L('نام کاربر', 'Username')}><Input className="ltr" value={f.username} onChange={(e) => set('username', e.target.value)} /></Field>
