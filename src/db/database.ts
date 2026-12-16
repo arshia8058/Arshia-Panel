@@ -557,6 +557,73 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
   // deletion is keyed by the user and the deletion time, so a repeated restore is idempotent.
   (db) => {
     try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_archive_dedupe ON usage_archive(user_id, deleted_at)'); } catch { /* keep the old rows; import still checks before insert */ }
+  },
+  // 17 (v1.19.0): multi-node registry. A node is another Arshia-Panel this instance can drive through its
+  // real admin API; a node can carry several locations, a user can be assigned to several nodes, and every
+  // remote account this panel created is tracked so a retry updates it instead of creating a duplicate.
+  // Additive only: no existing table or row is touched.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        username TEXT NOT NULL,
+        password_enc TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'arshia-panel',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        note TEXT NOT NULL DEFAULT '',
+        version TEXT,
+        status TEXT NOT NULL DEFAULT 'unknown',
+        last_error TEXT,
+        last_checked_at INTEGER,
+        last_ok_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        created_by INTEGER
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_url ON nodes(url);
+
+      CREATE TABLE IF NOT EXISTS node_locations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_node_locations_unique ON node_locations(node_id, code);
+
+      CREATE TABLE IF NOT EXISTS user_nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        location_id INTEGER,
+        remote_user_id INTEGER,
+        remote_username TEXT,
+        secret_enc TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        last_error TEXT,
+        last_synced_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_user_nodes_unique ON user_nodes(user_id, node_id);
+      CREATE INDEX IF NOT EXISTS idx_user_nodes_node ON user_nodes(node_id);
+
+      CREATE TABLE IF NOT EXISTS node_ops (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        node_id INTEGER,
+        user_id INTEGER,
+        action TEXT NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 0,
+        detail TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL DEFAULT '',
+        ip TEXT,
+        at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_node_ops_node ON node_ops(node_id, at);
+    `);
   }
 ];
 
@@ -588,7 +655,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.16.3 repair columns a released migration added into an earlier step',
   'v1.18.0 cdn accounts, domains and origins',
   'v1.18.2 usage archive and owner repair',
-  'v1.18.3 archive dedupe for repeated restore'
+  'v1.18.3 archive dedupe for repeated restore',
+  'v1.19.0 multi-node registry'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {

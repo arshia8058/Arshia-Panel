@@ -187,7 +187,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     // ------------------------------------------------------------ users
     s.get('/api/admin/users', { preHandler: perm('users.read') }, async (req) => {
-      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(64).optional(), status: z.string().max(20).optional(), sort: z.string().max(20).optional(), createdBy: z.string().max(20).optional() }), req.query);
+      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(25), search: z.string().max(64).optional(), status: z.string().max(20).optional(), sort: z.string().max(20).optional(), createdBy: z.string().max(20).optional(), nodeId: z.coerce.number().int().positive().optional(), nodeMode: z.enum(['any', 'multi', 'none']).optional() }), req.query);
       // an operator is always pinned to its own users; the owner may filter by creator ('owner' = NULL)
       let by: number | null | undefined;
       if (isOperator(req)) by = me(req).id;
@@ -199,11 +199,20 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const r = users.list({ ...q, createdBy: by });
       // one pass over the live sessions for the whole page (was two scans plus a user-row read per user)
       const summaries = core.conns.summaries(r.items);
+      const nodeMap = ctx.nodes.nodeIdsForUsers(r.items.map((u) => u.id));
+      const nodeInfo = ctx.nodes.nodeSummaryForUsers(r.items.map((u) => u.id));
       return {
         ...r,
         items: r.items.map((u) => {
           const s = summaries.get(u.id);
-          return { ...u, online: core.online.has(u.id), activeConnections: s?.active ?? 0, connectionStatus: s?.status ?? 'off' };
+          return {
+            ...u,
+            online: core.online.has(u.id),
+            activeConnections: s?.active ?? 0,
+            connectionStatus: s?.status ?? 'off',
+            nodeIds: nodeMap.get(u.id) ?? [],
+            nodes: nodeInfo.get(u.id) ?? []
+          };
         }),
         page: q.page,
         pageSize: q.pageSize
@@ -252,6 +261,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     s.post('/api/admin/users', { preHandler: perm('users.write') }, async (req) => {
       const b = parseBody(userBody, req.body);
+      // Optional multi-node selection: a list of nodes (each with an optional location on that node).
+      const nodeSel = parseBody(
+        z.object({ nodes: z.array(z.object({ nodeId: z.number().int().positive(), locationId: z.number().int().positive().nullable().optional() })).max(50).optional() }),
+        { nodes: (req.body as any)?.nodes }
+      );
       if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
       // The Telegram proxy toggle is one more protocol on the same user record: add it before the
       // preview so its config is counted and charged like any other selection.
@@ -313,7 +327,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         try { users.delete(u.id, undefined, false); db.flush(); } catch { /* report the original failure, not the cleanup */ }
         throw e;
       }
-      return { ...u, configCount };
+      // Multi-node fan-out is deliberately outside the rollback guard: one unreachable node must never undo a
+      // user that exists locally. Each node's verdict is returned so the admin sees exactly what happened.
+      let nodeResults: Awaited<ReturnType<typeof ctx.nodes.syncUser>> = [];
+      if (nodeSel.nodes?.length) {
+        try {
+          ctx.nodes.setAssignments(u.id, nodeSel.nodes, actor(req), req.ip);
+          db.flush();
+          nodeResults = await ctx.nodes.syncUser({ id: u.id, username: u.username, allowedProtocols: u.allowedProtocols, quotaBytes: u.quotaBytes, expireAt: u.expireAt }, actor(req), req.ip);
+        } catch (e) {
+          nodeResults = [{ nodeId: 0, nodeName: '', location: null, ok: false, detail: `انتساب نود انجام نشد: ${(e as Error).message}` }];
+        }
+      }
+      return { ...u, configCount, nodes: nodeResults };
     });
 
     s.get('/api/admin/users/:id', { preHandler: perm('users.read') }, async (req) => {
@@ -1559,6 +1585,169 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       await core.mtproto.detectCapability();
       return core.capabilities;
     });
+    // ------------------------------------------------------------ multi-node
+    const nodeInputShape = z.object({
+      name: z.string().trim().min(2).max(80),
+      url: z.string().trim().min(8).max(500),
+      username: z.string().trim().min(1).max(64),
+      password: z.string().min(1).max(256).optional(),
+      kind: z.string().max(32).optional(),
+      note: z.string().max(500).optional(),
+      enabled: z.boolean().optional(),
+      locations: z.array(z.object({ code: z.string().regex(/^[A-Za-z]{2}$/), name: z.string().max(64).optional(), enabled: z.boolean().optional() })).max(20).optional()
+    });
+    const nodeIdParam = (req: any): number => {
+      const id = Number((req.params as any).id);
+      if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'شناسهٔ نود نامعتبر / invalid node id');
+      return id;
+    };
+    const nodeErr = (e: unknown): never => { throw new HttpError(400, (e as Error).message); };
+
+    s.get('/api/admin/nodes', { preHandler: perm('servers.manage') }, async () => ({
+      items: ctx.nodes.listPublic(),
+      // Shown in the UI so an operator knows whether private targets are allowed in this build.
+      allowPrivate: /^(1|true|yes)$/i.test(process.env.ARSHIA_NODES_ALLOW_PRIVATE ?? '')
+    }));
+
+    // Draft test: proves the credentials and the URL *before* anything is stored.
+    s.post('/api/admin/nodes/test', { preHandler: perm('servers.manage') }, async (req) => {
+      const b = parseBody(z.object({ url: z.string().trim().min(8).max(500), username: z.string().trim().min(1).max(64), password: z.string().min(1).max(256) }), req.body);
+      try {
+        return await ctx.nodes.testDraft(b);
+      } catch (e) {
+        nodeErr(e);
+      }
+    });
+
+    s.post('/api/admin/nodes', { preHandler: perm('servers.manage') }, async (req) => {
+      const b = parseBody(nodeInputShape, req.body);
+      if (!b.password) throw new HttpError(400, 'برای نود جدید رمز لازم است / a password is required for a new node');
+      try {
+        const n = ctx.nodes.create(b as any, actor(req), req.ip);
+        activity.log('admin', actor(req), 'nodes.create', n.name, { url: n.url, locations: n.locations.map((l) => l.code) }, req.ip);
+        db.flush();
+        return n;
+      } catch (e) {
+        nodeErr(e);
+      }
+    });
+
+    s.put('/api/admin/nodes/:id', { preHandler: perm('servers.manage') }, async (req) => {
+      const id = nodeIdParam(req);
+      const b = parseBody(nodeInputShape.partial(), req.body);
+      try {
+        const n = ctx.nodes.update(id, b as any, actor(req), req.ip);
+        activity.log('admin', actor(req), 'nodes.update', n.name, { url: n.url }, req.ip);
+        db.flush();
+        return n;
+      } catch (e) {
+        nodeErr(e);
+      }
+    });
+
+    s.delete('/api/admin/nodes/:id', { preHandler: perm('servers.manage') }, async (req) => {
+      const id = nodeIdParam(req);
+      try {
+        ctx.nodes.remove(id, actor(req), req.ip);
+        activity.log('admin', actor(req), 'nodes.delete', String(id), null, req.ip);
+        db.flush();
+        return { ok: true };
+      } catch (e) {
+        nodeErr(e);
+      }
+    });
+
+    // Real connectivity test against the stored node (login + /api/auth/status over the wire).
+    s.post('/api/admin/nodes/:id/test', { preHandler: perm('servers.manage') }, async (req) => {
+      const id = nodeIdParam(req);
+      const n = await ctx.nodes.test(id, actor(req), req.ip);
+      db.flush();
+      return n;
+    });
+
+    s.post('/api/admin/nodes/:id/locations', { preHandler: perm('servers.manage') }, async (req) => {
+      const id = nodeIdParam(req);
+      const b = parseBody(z.object({ code: z.string().regex(/^[A-Za-z]{2}$/), name: z.string().max(64).optional(), enabled: z.boolean().optional() }), req.body);
+      try {
+        ctx.nodes.addLocation(id, b.code, b.name, b.enabled);
+        db.flush();
+        return { ok: true, node: ctx.nodes.publicView(ctx.nodes.get(id)!) };
+      } catch (e) {
+        nodeErr(e);
+      }
+    });
+
+    s.delete('/api/admin/nodes/locations/:lid', { preHandler: perm('servers.manage') }, async (req) => {
+      const lid = Number((req.params as any).lid);
+      if (!Number.isInteger(lid) || lid <= 0) throw new HttpError(400, 'شناسهٔ لوکیشن نامعتبر / invalid location id');
+      ctx.nodes.removeLocation(lid);
+      db.flush();
+      return { ok: true };
+    });
+
+    // ------------------------------------------------------------ per-user node assignments
+    s.get('/api/admin/users/:id/nodes', { preHandler: perm('users.read') }, async (req) => {
+      const u = ownedUser(req, idParam(req));
+      return {
+        items: ctx.nodes.assignments(u.id).map((a) => ({
+          id: a.id,
+          nodeId: a.node_id,
+          nodeName: a.node?.name ?? null,
+          nodeUrl: a.node?.url ?? null,
+          nodeStatus: a.node?.status ?? null,
+          nodeEnabled: a.node ? !!a.node.enabled : false,
+          location: a.location ? { id: a.location.id, code: a.location.code, name: a.location.name } : null,
+          status: a.status,
+          lastError: a.last_error,
+          lastSyncedAt: a.last_synced_at,
+          remoteUserId: a.remote_user_id
+        }))
+      };
+    });
+
+    // Replace the assignment set. Assigning a node never touches the local user, its traffic or its quota.
+    s.put('/api/admin/users/:id/nodes', { preHandler: perm('users.write') }, async (req) => {
+      const u = ownedUser(req, idParam(req));
+      const b = parseBody(z.object({ items: z.array(z.object({ nodeId: z.number().int().positive(), locationId: z.number().int().positive().nullable().optional() })).max(50), sync: z.boolean().optional() }), req.body);
+      try {
+        ctx.nodes.setAssignments(u.id, b.items, actor(req), req.ip);
+        db.flush();
+      } catch (e) {
+        nodeErr(e);
+      }
+      const results = b.sync === false ? [] : await ctx.nodes.syncUser({ id: u.id, username: u.username, allowedProtocols: u.allowedProtocols, quotaBytes: u.quotaBytes, expireAt: u.expireAt }, actor(req), req.ip);
+      activity.log('admin', actor(req), 'users.nodes', u.username, { nodes: b.items.map((i) => i.nodeId) }, req.ip);
+      db.flush();
+      return { items: results };
+    });
+
+    s.post('/api/admin/users/:id/nodes/sync', { preHandler: perm('users.write') }, async (req) => {
+      const u = ownedUser(req, idParam(req));
+      const items = await ctx.nodes.syncUser({ id: u.id, username: u.username, allowedProtocols: u.allowedProtocols, quotaBytes: u.quotaBytes, expireAt: u.expireAt }, actor(req), req.ip);
+      db.flush();
+      return { items };
+    });
+
+    s.delete('/api/admin/users/:id/nodes/:nodeId', { preHandler: perm('users.write') }, async (req) => {
+      const u = ownedUser(req, idParam(req));
+      const nid = Number((req.params as any).nodeId);
+      if (!Number.isInteger(nid) || nid <= 0) throw new HttpError(400, 'شناسهٔ نود نامعتبر / invalid node id');
+      await ctx.nodes.unassign(u.id, nid, actor(req), req.ip);
+      db.flush();
+      return { ok: true };
+    });
+
+    // The real configs of every assigned node, straight from that node's own API.
+    s.get('/api/admin/users/:id/node-configs', { preHandler: perm('users.read') }, async (req) => {
+      const u = ownedUser(req, idParam(req));
+      const groups = await ctx.nodes.configsFor(u.id);
+      return {
+        items: groups,
+        summary: groups.map((g) => ({ nodeId: g.nodeId, nodeName: g.nodeName, location: g.country, count: g.configs.length }))
+      };
+    });
+
+
   });
 
   void httpGet;

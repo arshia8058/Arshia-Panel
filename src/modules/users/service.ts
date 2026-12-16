@@ -254,10 +254,17 @@ export class UserService {
    * thousand users every page load paid for the whole table. The WHERE/ORDER BY/LIMIT below is the same rule as
    * `effectiveStatus()` (kept as the single source of truth for display); the tests pin both to the same answers.
    */
-  list(opts: { page: number; pageSize: number; search?: string; status?: string; sort?: string; createdBy?: number | null }): { items: UserRow[]; total: number } {
+  list(opts: { page: number; pageSize: number; search?: string; status?: string; sort?: string; createdBy?: number | null; nodeId?: number; nodeMode?: 'any' | 'multi' | 'none' }): { items: UserRow[]; total: number } {
     const now = Date.now();
     const where: string[] = [];
     const args: unknown[] = [];
+    if (opts.nodeId !== undefined) {
+      where.push('EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = u.id AND un.node_id = ?)');
+      args.push(opts.nodeId);
+    }
+    if (opts.nodeMode === 'multi') where.push('(SELECT COUNT(*) FROM user_nodes un WHERE un.user_id = u.id) > 1');
+    if (opts.nodeMode === 'none') where.push('NOT EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = u.id)');
+    if (opts.nodeMode === 'any') where.push('EXISTS (SELECT 1 FROM user_nodes un WHERE un.user_id = u.id)');
     if (opts.createdBy !== undefined) {
       // an operator sees only its own users; 0 = users the owner created directly (created_by is NULL)
       if (opts.createdBy === null) where.push('u.created_by IS NULL');
