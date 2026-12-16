@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.18.8] - 2026-12-16
+MTProto proxy stability, rebased onto v1.18.7 (the current release line).
+
+- **Idle reaping (the "connects, then nothing works" cause):** a session that has moved no bytes in either direction for `mtproto.idleTimeoutMs` (default 180 s; Telegram pings every 30–60 s) is now closed, on both legs and on the middle-proxy path. Before, a phone that changed network left a socket open with no FIN until TCP keepalive gave up minutes later, and since the device limit counts live sessions the same user's reconnect was **refused**.
+- **Stale-slot eviction:** when a user's session limit is full, the stalest session that has been silent for at least 45 s is evicted so the live reconnect is admitted. A session that is still moving bytes is never evicted — the limit still holds.
+- **Backpressure, both directions, both paths:** `write()` returning `false` now pauses the reader (`pause()`/`drain()`) on the direct relay **and** on the middle-proxy relay, in both directions. Before, a fast sender against a slow peer buffered the whole stream in the panel's heap → GC pressure → bursts of latency and finally drops (the "gets slower the longer it runs" symptom). A client that floods before the middle proxy answers is capped at 2 MB instead of growing without bound.
+- **Log volume:** ordinary closes are counted (`ordinaryCloses`) instead of written as one row per connection, and opens are summarised once a minute instead of one row per accept — logging no longer scales with connection count, which is exactly when the event loop is busiest.
+- **Monitoring:** `/api/admin/mtproto` (and the «پایداری» card) reports uptime, active, peak, total, idleClosed, staleEvicted, rejectedByLimit, the live thresholds and middle-proxy state from the adapter itself.
+- **Not verified here:** the socket-level harness (`tests/unit/mtproto-stability.test.ts`) was **not** executed on this host, which is not allowed to run a proxy of any kind, not even a loopback one. Typecheck and web build pass. Run `npx vitest run tests/unit/mtproto-stability.test.ts` on a host where the proxy is allowed before treating this as behaviourally proven.
+
 ## [1.18.7] - 2026-12-15
 Sudoku link-cache fix release.
 

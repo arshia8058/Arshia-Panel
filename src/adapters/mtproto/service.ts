@@ -311,6 +311,20 @@ export class MtprotoAdapter implements ProtocolAdapter {
   /** Closes that were just a client or DC hanging up normally; kept as a number, not as log rows. */
   ordinaryCloses = 0;
 
+  /** Opens are summarised once a minute instead of one row per accept (same write amplification, half the volume). */
+  private openLogAt = 0;
+  private openSince = { direct: 0, middle: 0 };
+
+  private reportOpen(route: 'direct' | 'middle') {
+    this.openSince[route]++;
+    const now = Date.now();
+    if (now - this.openLogAt < 60_000) return;
+    this.openLogAt = now;
+    const { direct, middle } = this.openSince;
+    this.openSince = { direct: 0, middle: 0 };
+    this.d.log('info', `[mtproto] ${direct + middle} connection(s) opened (direct ${direct}, middle ${middle}) · ${this.conns.size} active · peak ${this.peakConns}`);
+  }
+
   /** Handle a raw TCP connection whose first bytes (`head`, ≥ 64 bytes) are not HTTP. */
   handle(sock: net.Socket, head: Buffer) {
     sock.setNoDelay(true);
@@ -369,7 +383,7 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const conn: Conn = { id: crypto.randomUUID(), startedAt: Date.now(), lastActivity: Date.now(), userId, ip, client: sock, upstream: null, route, closed: false };
     this.conns.add(conn);
     if (this.conns.size > this.peakConns) this.peakConns = this.conns.size;
-    this.d.log('info', `[mtproto] ${route} connection opened: user=${userId} at=${new Date(conn.startedAt).toISOString()}`);
+    this.reportOpen(route);
     if (route === 'middle') return this.viaMiddle(conn, hs, head, dcId, dcAddr, tag as Buffer);
     this.direct(conn, hs, head, dcId, dcAddr, []);
   }
@@ -484,13 +498,38 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const ourIp = this.d.publicIp?.() ?? null;
     const localIp = (sock.localAddress || '').replace(/^::ffff:/, '');
     const ours = { ip: ourIp && (isPrivate4(localIp) || localIp.startsWith('127.')) ? ourIp : localIp, port: sock.localPort || 0 };
+    // Backpressure flags, one per direction: a burst of writes must not stack drain listeners.
+    let clientPaused = false;
+    let middlePaused = false;
+    let plainBuffered = 0;
     const send = (p: Buffer) => {
-      for (const m of framer.push(p)) session!.sock.write(session!.writer.frame(proxyReq({ transport, quickAck: m.quickAck, connId, client: clientAddr, ours, adTag: tag, msg: m.msg })));
+      const s = session;
+      if (!s) return;
+      for (const m of framer.push(p)) {
+        const ok = s.sock.write(s.writer.frame(proxyReq({ transport, quickAck: m.quickAck, connId, client: clientAddr, ours, adTag: tag, msg: m.msg })));
+        // Same rule as the direct path: when the middle proxy stops reading, stop pulling from the client
+        // instead of buffering the stream in the panel's heap.
+        if (!ok && !clientPaused) {
+          clientPaused = true;
+          sock.pause();
+          s.sock.once('drain', () => {
+            clientPaused = false;
+            if (!conn.closed) sock.resume();
+          });
+        }
+      }
     };
     const onClient = (d: Buffer) => {
       const plain = hs.dec.update(d);
       this.count(userId, d.length, 0);
-      if (!session) return void plainBuf.push(plain);
+      if (!session) {
+        plainBuf.push(plain);
+        plainBuffered += plain.length;
+        // Nothing is accepted before connect succeeds; a client that floods during that window must not
+        // turn into unbounded memory. Two megabytes is far above any legitimate early burst.
+        if (plainBuffered > 2 * 1024 * 1024) this.close(conn, 'client sent too much before the middle proxy answered');
+        return;
+      }
       try {
         send(plain);
       } catch {
@@ -546,7 +585,15 @@ export class MtprotoAdapter implements ProtocolAdapter {
               if (t === RPC_PROXY_ANS) {
                 const out = hs.enc.update(framer.wrap(p.subarray(16)));
                 this.count(userId, 0, out.length);
-                sock.write(out);
+                // And the other way: a slow client must pause the middle proxy, not grow our heap.
+                if (!sock.write(out) && !middlePaused) {
+                  middlePaused = true;
+                  s.sock.pause();
+                  sock.once('drain', () => {
+                    middlePaused = false;
+                    if (!conn.closed) s.sock.resume();
+                  });
+                }
               } else if (t === RPC_SIMPLE_ACK) {
                 sock.write(hs.enc.update(framer.ack(p.subarray(12, 16))));
               } else if (t === RPC_CLOSE_EXT || t === RPC_CLOSE_CONN) {
