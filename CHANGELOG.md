@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.19.1] - 2026-12-16
+Multi-node: the configs of a user now really come from the nodes that user is assigned to.
+
+- **Root cause:** `core.configsFor()` — the single source of every subscription, config list and QR code — only built entries from the local adapters. The node client existed but nothing called it, so every delivered link pointed at the main server even when Netherlands/Sweden/Germany panels were assigned. Remote users were invisible and a node's failure lost its error kind.
+- **Config generation:** each assigned, enabled node's configs are fetched from that node's own admin API and appended as normal entries (`source = { nodeId, nodeName, location }`, remark `NL · Panel NL · …`). Remote links are parsed so Clash, sing-box and Xray-JSON output work unchanged; the same link from two assignments is emitted once.
+- **Node-scoped links:** `/sub/<token>?node=ID` returns only that node and never falls back to the local panel; `?source=local|nodes` selects one side. Disabled or failing nodes contribute nothing while the rest of the list stays intact.
+- **Identity and errors:** migration 18 (additive) adds `instance_name` and `last_error_kind`; a test stores what the remote reports about itself and whether the failure was auth, network, api or timeout — shown on the Nodes page instead of one flattened message.
+- **Node users:** `GET /api/admin/nodes/:id/users` proxies the node's own user list and marks each account `linked` or remote-only; the Nodes page has a Users dialog, and node configs are badged with their flag in the user detail. The endpoint requires `servers.manage` (the operator gate keeps operators out of node management, and a node's user list spans every operator's accounts).
+- **Tests:** new `tests/integration/nodes-configs.test.ts` (two real panels with distinct addresses: local vs node source, `?node=` never returning the local address, Clash `server:` per node, dedupe, source-tagged admin list, remote-only user, disabled node) and a three-node config-delivery test. Full suite **589 pass / 0 fail** (23 skipped: 19 Sudoku need `SUDOKU_BIN`, 4 opt-in CDN live); typecheck + build green.
+- **Not verified here:** real internet-hosted panels in different countries (test panels are loopback with distinct addresses), the socket-level MTProto suites (this host must not run a proxy; CI runs them), and a production deployment — none was performed from this environment.
+
 ## [1.19.0] - 2026-12-16
 Multi-node: one panel drives several panels, each in its own location.
 
