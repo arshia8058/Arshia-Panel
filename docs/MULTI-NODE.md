@@ -60,6 +60,32 @@ verdict (`ok`, `detail`, `remoteUserId`, `configs`) next to the created user.
 - A panel with TOTP enabled cannot be linked (the login answers `totpRequired`): the node needs a
   dedicated admin without 2FA. This is reported, never worked around.
 
+
+## Config generation (the path that matters)
+
+`core.configsFor(userId, { nodeId?, localOnly? })` is the single source of every config: the panel's own
+entries, then one entry per config of every assigned node, fetched from that node's admin API
+(`NodeService.configEntriesFor`). A remote link is parsed with `parseShareLink`, so Clash, sing-box and
+Xray-JSON output work exactly as for a local entry; the entry keeps `source = { nodeId, nodeName, location }`
+and its `remark` starts with `NL · Panel NL · …`.
+
+- `GET /sub/<token>` → local **and** node configs.
+- `GET /sub/<token>?node=ID` → only that node; it never falls back to the local panel.
+- `GET /sub/<token>?source=local|nodes` → one side only.
+- A node that is disabled, failing or has no account contributes nothing; the other entries are untouched.
+- The same link from two assignments is emitted once (dedupe by link).
+
+## Identity and errors
+
+`POST /api/admin/nodes/:id/test` stores what the remote says about itself (`instanceName`, `version`) and the
+failure kind (`auth`, `network`, `api`, `timeout`) — the UI shows both, so a wrong password is not reported as
+"unreachable". Migration 18 adds those two columns (additive).
+
+## Remote users
+
+`GET /api/admin/nodes/:id/users?search=` proxies the node's own user list and marks each row: `linked` (the
+username exists locally) or remote-only. This is how an account created directly on a node is visible here.
+
 ## Explicitly not supported
 
 - Panel kinds other than `arshia-panel`. The admin API shape is the contract; a different product would

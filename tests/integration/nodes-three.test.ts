@@ -17,6 +17,8 @@ const remotes: Array<Awaited<ReturnType<typeof makeApp>>> = [];
 let main: Awaited<ReturnType<typeof makeApp>>;
 let cookie: string;
 const nodes: Record<string, { id: number; locId: number; url: string }> = {};
+const remoteAddrs: Record<string, string> = {};
+let remoteAddr = '';
 
 async function bootRemote(): Promise<{ app: Awaited<ReturnType<typeof makeApp>>; url: string }> {
   const app = await makeApp();
@@ -38,6 +40,14 @@ beforeAll(async () => {
   const a = api(main.app, cookie);
   for (const [code, name] of targets) {
     const r = await bootRemote();
+    // A distinct public address per node: a delivered config can then be traced to the panel it came from.
+    const octet = 10 + targets.findIndex(([c]) => c === code);
+    remoteAddr = `198.51.100.${octet}`;
+    remoteAddrs[code] = remoteAddr;
+    const rem = remotes[remotes.length - 1];
+    rem.ctx.core.publicPort = 8443;
+    rem.ctx.publicUrl.set({ origin: `http://${remoteAddr}:8443`, panelUrl: `http://${remoteAddr}:8443/`, apiBaseUrl: '', source: 'FORCE_HOST' } as any);
+    rem.ctx.core.invalidatePreview?.();
     const created = await a('POST', '/api/admin/nodes', {
       name: `Panel ${code}`,
       url: r.url,
@@ -103,6 +113,24 @@ describe('three-node production scenario', () => {
     const multi = await a('GET', '/api/admin/users?nodeMode=multi');
     expect(multi.json.items.some((u: any) => u.username === 'tri-alice')).toBe(true);
   });
+
+  it('delivers configs from every selected node, each labelled with its own location', async () => {
+    const a = api(main.app, cookie);
+    const page = await a('GET', '/api/admin/users?search=tri-alice');
+    const row = page.json.items.find((u: any) => u.username === 'tri-alice');
+    const token = main.ctx.core.users.subToken(row.id);
+    const body = (await main.app.inject({ method: 'GET', url: `/sub/${token}?format=plain` })).body;
+    // each node's own address appears, and every delivered line is unique
+    for (const code of ['NL', 'SE', 'DE']) expect(body).toContain(remoteAddrs[code]);
+    const lines = body.split('\n').filter(Boolean);
+    expect(new Set(lines).size).toBe(lines.length);
+
+    // one node only: never the other two addresses
+    const only = (await main.app.inject({ method: 'GET', url: `/sub/${token}?format=plain&node=${nodes.SE.id}` })).body;
+    expect(only).toContain(remoteAddrs.SE);
+    expect(only).not.toContain(remoteAddrs.NL);
+    expect(only).not.toContain(remoteAddrs.DE);
+  }, 60_000);
 
   it('unassigning one node keeps the other two and leaves usage untouched', async () => {
     const a = api(main.app, cookie);

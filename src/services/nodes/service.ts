@@ -2,6 +2,8 @@ import type { DB } from '../../db/database.js';
 import type { SecretBox } from '../../security/crypto.js';
 import type { LogService } from '../logging.js';
 import { randomToken } from '../../security/crypto.js';
+import { parseShareLink } from '../../adapters/xray/config.js';
+import type { ConfigEntry } from '../../adapters/types.js';
 import * as remote from './client.js';
 import { NodeError } from './client.js';
 
@@ -27,8 +29,10 @@ export interface NodeRow {
   enabled: number;
   note: string;
   version: string | null;
+  instance_name: string | null;
   status: 'unknown' | 'ok' | 'error';
   last_error: string | null;
+  last_error_kind: string | null;
   last_checked_at: number | null;
   last_ok_at: number | null;
   created_at: number;
@@ -69,8 +73,10 @@ export interface NodePublic {
   enabled: boolean;
   note: string;
   version: string | null;
+  instanceName: string | null;
   status: NodeRow['status'];
   lastError: string | null;
+  errorKind: string | null;
   lastCheckedAt: number | null;
   lastOkAt: number | null;
   locations: Array<{ id: number; code: string; name: string; enabled: boolean }>;
@@ -139,8 +145,10 @@ export class NodeService {
       enabled: !!n.enabled,
       note: n.note,
       version: n.version,
+      instanceName: n.instance_name,
       status: n.status,
       lastError: n.last_error,
+      errorKind: n.last_error_kind,
       lastCheckedAt: n.last_checked_at,
       lastOkAt: n.last_ok_at,
       locations: this.locations(n.id).map((l) => ({ id: l.id, code: l.code, name: l.name, enabled: !!l.enabled })),
@@ -224,10 +232,10 @@ export class NodeService {
 
   // ---------- connectivity ----------
 
-  async testDraft(input: { url: string; username: string; password: string }): Promise<{ ok: true; url: string; version: string | null; role: string | null; permissions: string[] }> {
+  async testDraft(input: { url: string; username: string; password: string }): Promise<{ ok: true; url: string; version: string | null; instanceName: string | null; role: string | null; permissions: string[] }> {
     const ep: remote.NodeEndpoint = { url: input.url, username: input.username, password: input.password, allowPrivate: this.allowPrivate };
     const r = await remote.testConnection(ep);
-    return { ok: true, url: r.url, version: r.version, role: r.role, permissions: r.permissions };
+    return { ok: true, url: r.url, version: r.version, instanceName: r.instanceName, role: r.role, permissions: r.permissions };
   }
 
   async test(id: number, actor: string, ip?: string | null): Promise<NodePublic> {
@@ -236,14 +244,15 @@ export class NodeService {
     const now = Date.now();
     try {
       const r = await remote.testConnection(this.endpoint(n));
-      this.d.db.prepare("UPDATE nodes SET status = 'ok', version = ?, last_error = NULL, last_checked_at = ?, last_ok_at = ?, updated_at = ? WHERE id = ?").run(r.version, now, now, now, id);
-      this.op(id, null, 'test', true, r.version ?? '', actor, ip);
-      this.log('info', `node #${id} reachable (${r.version ?? 'unknown version'})`);
+      this.d.db.prepare("UPDATE nodes SET status = 'ok', version = ?, instance_name = ?, last_error = NULL, last_error_kind = NULL, last_checked_at = ?, last_ok_at = ?, updated_at = ? WHERE id = ?").run(r.version, r.instanceName, now, now, now, id);
+      this.op(id, null, 'test', true, `${r.instanceName ?? n.name} ${r.version ?? ''}`.trim(), actor, ip);
+      this.log('info', `node #${id} reachable: ${r.instanceName ?? 'unnamed'} ${r.version ?? ''}`.trim());
     } catch (e) {
       const msg = (e as Error).message;
-      this.d.db.prepare("UPDATE nodes SET status = 'error', last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?").run(msg.slice(0, 400), now, now, id);
-      this.op(id, null, 'test', false, msg, actor, ip);
-      this.log('warn', `node #${id} unreachable: ${msg}`);
+      const kind = e instanceof NodeError ? e.kind : 'api';
+      this.d.db.prepare("UPDATE nodes SET status = 'error', last_error = ?, last_error_kind = ?, last_checked_at = ?, updated_at = ? WHERE id = ?").run(msg.slice(0, 400), kind, now, now, id);
+      this.op(id, null, 'test', false, `[${kind}] ${msg}`, actor, ip);
+      this.log('warn', `node #${id} unreachable (${kind}): ${msg}`);
     }
     return this.publicView(this.get(id)!);
   }
@@ -335,6 +344,109 @@ export class NodeService {
       })
     );
     return groups.filter((g): g is { nodeId: number; nodeName: string; location: string | null; country: string | null; configs: remote.RemoteConfig[] } => g !== null);
+  }
+
+  /**
+   * The real configs of this user's nodes, as ConfigEntry objects so the subscription and the panel use them
+   * exactly like local ones. Each entry keeps `source` = the node it belongs to; a node failure only removes
+   * its own entries. This is the path that makes a config come from the node the admin selected.
+   */
+  async configEntriesFor(userId: number, opts: { nodeId?: number } = {}): Promise<ConfigEntry[]> {
+    const assigned = this.assignments(userId).filter((a) => a.node && a.node.enabled && a.remote_user_id && a.status === 'ok' && (!opts.nodeId || a.node!.id === opts.nodeId));
+    if (!assigned.length) return [];
+    const groups = await Promise.all(
+      assigned.map(async (a) => {
+        try {
+          const session = await remote.login(this.endpoint(a.node!));
+          const configs = await remote.fetchConfigs(session, a.remote_user_id!);
+          const label = [a.location?.code, a.node!.name].filter(Boolean).join(' · ');
+          const out: ConfigEntry[] = [];
+          for (const c of configs) {
+            const e = this.toEntry(c, a, label);
+            if (e) out.push(e);
+          }
+          return out;
+        } catch (e) {
+          const msg = (e as Error).message;
+          this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run(msg.slice(0, 400), Date.now(), a.id);
+          this.log('warn', `node #${a.node!.id} configs unavailable: ${msg}`);
+          return [] as ConfigEntry[];
+        }
+      })
+    );
+    const seen = new Set<string>();
+    const out: ConfigEntry[] = [];
+    for (const e of groups.flat()) {
+      if (seen.has(e.link)) continue; // the same link twice (two assignments) is one config
+      seen.add(e.link);
+      out.push(e);
+    }
+    return out;
+  }
+
+  /** One remote config → a ConfigEntry. Xray links are parsed so Clash / sing-box / Xray-JSON work unchanged. */
+  private toEntry(c: remote.RemoteConfig, a: AssignmentRow & { node: NodeRow | null; location: LocationRow | null }, label: string): ConfigEntry | null {
+    if (!c.link || !a.node) return null;
+    const source = { nodeId: a.node.id, nodeName: a.node.name, location: a.location?.code ?? null };
+    if (/^(vless|vmess|trojan|ss):\/\//i.test(c.link)) {
+      try {
+        const p = parseShareLink(c.link);
+        return {
+          protocol: p.protocol,
+          transport: p.transport,
+          variant: c.variant ?? p.variant,
+          profileId: undefined,
+          inboundTag: `node:${a.node.id}`,
+          remark: `${label} · ${p.remark || c.remark || a.node.name}`,
+          link: c.link,
+          endpoint: {
+            serverId: null,
+            name: label,
+            address: p.address,
+            port: p.port,
+            tls: p.tls,
+            sni: p.sni,
+            hostHeader: p.host,
+            fingerprint: p.fingerprint,
+            pathPrefix: ''
+          },
+          params: p,
+          source
+        };
+      } catch {
+        // Unknown shape from a newer remote: keep the link usable instead of dropping the whole node.
+      }
+    }
+    return {
+      protocol: c.protocol || 'link',
+      transport: c.transport || 'raw',
+      variant: c.variant ?? undefined,
+      inboundTag: `node:${a.node.id}`,
+      remark: `${label}${c.remark ? ` · ${c.remark}` : ''}`,
+      link: c.link,
+      endpoint: { serverId: null, name: label, address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: '', pathPrefix: '' },
+      params: {},
+      source
+    };
+  }
+
+  /** The remote's own users, with the local account they map to (if any). Read-only. */
+  async remoteUsers(nodeId: number, opts: { page?: number; pageSize?: number; search?: string } = {}): Promise<{ node: { id: number; name: string; instanceName: string | null }; items: Array<remote.RemoteUserRow & { localUserId: number | null; linked: boolean }>; total: number }> {
+    const n = this.get(nodeId);
+    if (!n) throw new NodeError('نود پیدا نشد / node not found');
+    const session = await remote.login(this.endpoint(n));
+    const r = await remote.fetchUsers(session, opts);
+    const names = r.items.map((u) => u.username).filter(Boolean);
+    const linked = new Map<string, number>();
+    if (names.length) {
+      const marks = names.map(() => '?').join(',');
+      for (const row of this.d.db.prepare(`SELECT id, username FROM users WHERE username IN (${marks})`).all(...names) as Array<{ id: number; username: string }>) linked.set(row.username, row.id);
+    }
+    return {
+      node: { id: n.id, name: n.name, instanceName: n.instance_name },
+      items: r.items.map((u) => ({ ...u, localUserId: linked.get(u.username) ?? null, linked: linked.has(u.username) })),
+      total: r.total
+    };
   }
 
   /** Remove the assignment and, best effort, the account it created on the remote. */

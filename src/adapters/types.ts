@@ -76,6 +76,8 @@ export interface ConfigEntry {
   endpoint: Endpoint;
   /** Structured parameters used by the Clash / sing-box / Xray-JSON serializers. */
   params: Record<string, any>;
+  /** Set when the entry came from a remote node instead of this panel: the node it belongs to. */
+  source?: { nodeId: number; nodeName: string; location: string | null };
 }
 
 export interface ProtocolAdapter {
