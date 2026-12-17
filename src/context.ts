@@ -121,6 +121,8 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
       db.close();
     }
   };
+  // The core is built before the node service, but subscriptions must be able to read node configs.
+  core.attachNodes(ctx.nodes);
   // v1.0.1: the Cloudflare quick tunnel was removed; drop a cloudflared binary left by v1.0.0 (best effort).
   try {
     fs.rmSync(path.join(config.dataDir, 'bin', 'cloudflared'), { force: true });

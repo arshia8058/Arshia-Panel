@@ -27,8 +27,10 @@ interface NodeItem {
   enabled: boolean;
   note: string;
   version: string | null;
+  instanceName: string | null;
   status: 'unknown' | 'ok' | 'error';
   lastError: string | null;
+  errorKind: string | null;
   lastCheckedAt: number | null;
   lastOkAt: number | null;
   locations: NodeLocation[];
@@ -45,6 +47,7 @@ export function NodesPage({ can }: { can: Can }) {
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<number | 'draft' | null>(null);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [usersOf, setUsersOf] = useState<NodeItem | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
   const confirm = useConfirm();
@@ -183,6 +186,7 @@ export function NodesPage({ can }: { can: Can }) {
               <div className="flex shrink-0 gap-1">
                 {writable ? (
                   <>
+                    <Button variant="ghost" icon="users" onClick={() => setUsersOf(n)}>{L('کاربران', 'Users')}</Button>
                     <Button variant="ghost" icon="refresh" onClick={() => testStored(n)} disabled={testing === n.id}>{testing === n.id ? L('در حال تست…', 'Testing…') : L('تست', 'Test')}</Button>
                     <Button variant="ghost" icon="pencil" onClick={() => startEdit(n)}>{L('ویرایش', 'Edit')}</Button>
                     <Button variant="ghost" icon="trash" onClick={() => remove(n)}>{''}</Button>
@@ -196,6 +200,10 @@ export function NodesPage({ can }: { can: Can }) {
             </div>
 
             <dl className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted">
+              <div>
+                <dt>{L('پنل مقصد', 'Remote panel')}</dt>
+                <dd className="text-fg">{n.instanceName ?? '—'}</dd>
+              </div>
               <div>
                 <dt>{L('نسخهٔ پنل', 'Panel version')}</dt>
                 <dd className="ltr text-fg">{n.version ?? '—'}</dd>
@@ -214,7 +222,7 @@ export function NodesPage({ can }: { can: Can }) {
               </div>
             </dl>
 
-            {n.lastError ? <p className="mt-2 line-clamp-2 text-xs text-bad">{n.lastError}</p> : null}
+            {n.lastError ? <p className="mt-2 line-clamp-2 text-xs text-bad">{n.errorKind ? <span className="ltr mr-1 opacity-70">[{n.errorKind}]</span> : null}{n.lastError}</p> : null}
             {n.note ? <p className="mt-2 line-clamp-2 text-xs text-muted">{n.note}</p> : null}
 
             {writable ? (
@@ -274,6 +282,34 @@ export function NodesPage({ can }: { can: Can }) {
           {err ? <p className="text-sm text-bad">{err}</p> : null}
         </div>
       </Modal>
+      <RemoteUsers node={usersOf} onClose={() => setUsersOf(null)} />
     </>
+  );
+}
+
+/** The users that exist on one remote panel, straight from that panel's API. */
+function RemoteUsers({ node, onClose }: { node: NodeItem | null; onClose: () => void }) {
+  const [search, setSearch] = useState('');
+  const q = search.trim();
+  const { data, error } = useApi<any>(node ? `/api/admin/nodes/${node.id}/users?pageSize=100${q ? `&search=${encodeURIComponent(q)}` : ''}` : null);
+  return (
+    <Modal open={!!node} onClose={onClose} title={L(`کاربران ${node?.instanceName ?? node?.name ?? ''}`, `Users on ${node?.instanceName ?? node?.name ?? ''}`)} wide>
+      <div className="space-y-3">
+        <Input dir="ltr" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={L('جستجوی نام کاربر', 'search username')} />
+        {error ? <p className="text-sm text-bad">{error}</p> : !data ? <Loading /> : !data.items.length ? <EmptyState title={L('کاربری پیدا نشد', 'No users found')} /> : (
+          <div className="divide-y divide-line">
+            {data.items.map((u: any) => (
+              <div key={u.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                <span className="ltr min-w-0 flex-1 truncate">{u.username}</span>
+                <Badge tone={u.effectiveStatus === 'active' ? 'ok' : u.effectiveStatus === 'limited' || u.effectiveStatus === 'expired' ? 'bad' : 'default'}>{u.effectiveStatus}</Badge>
+                {u.linked ? <Badge tone="blue" >{L('متصل به پنل اصلی', 'linked')}</Badge> : <Badge tone="warn">{L('فقط روی نود', 'remote-only')}</Badge>}
+                <span className="ltr text-xs text-muted">{u.localUserId ? `#${u.localUserId}` : `#${u.id}`}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {data ? <p className="text-xs text-muted">{L('مجموع', 'total')}: {data.total}</p> : null}
+      </div>
+    </Modal>
   );
 }

@@ -36,6 +36,8 @@ export interface RemoteIdentity {
   role: string | null;
   permissions: string[];
   authenticated: boolean;
+  /** The remote panel's own display name (`instanceName`), so a node is identified by the remote, not by us. */
+  instanceName: string | null;
 }
 
 export interface RemoteConfig {
@@ -178,7 +180,40 @@ export async function identity(session: RemoteSession): Promise<RemoteIdentity> 
     version: typeof r.body.version === 'string' ? r.body.version : null,
     role: r.body.role ?? null,
     permissions: Array.isArray(r.body.permissions) ? r.body.permissions : [],
-    authenticated: !!r.body.authenticated
+    authenticated: !!r.body.authenticated,
+    instanceName: typeof r.body.instanceName === 'string' ? r.body.instanceName : null
+  };
+}
+
+export interface RemoteUserRow {
+  id: number;
+  username: string;
+  effectiveStatus: string;
+  quotaBytes: number;
+  used: number;
+  expireAt: number | null;
+  createdAt: number;
+  allowedProtocols: string[];
+}
+
+/** The remote's own user list — never our database. */
+export async function fetchUsers(session: RemoteSession, opts: { page?: number; pageSize?: number; search?: string } = {}): Promise<{ items: RemoteUserRow[]; total: number }> {
+  const qs = new URLSearchParams({ page: String(opts.page ?? 1), pageSize: String(Math.min(opts.pageSize ?? 50, 200)) });
+  if (opts.search) qs.set('search', opts.search);
+  const r = await call(session, `/api/admin/users?${qs.toString()}`);
+  if (r.status >= 400 || !Array.isArray(r.body?.items)) throw new NodeError(`پنل مقصد لیست کاربران را نداد: ${r.body?.error ?? r.text.slice(0, 160)}`, 'api');
+  return {
+    items: (r.body.items as any[]).map((u) => ({
+      id: Number(u.id),
+      username: String(u.username ?? ''),
+      effectiveStatus: String(u.effectiveStatus ?? u.status ?? 'unknown'),
+      quotaBytes: Number(u.quotaBytes ?? 0),
+      used: Number(u.used ?? 0),
+      expireAt: u.expireAt ?? null,
+      createdAt: Number(u.createdAt ?? 0),
+      allowedProtocols: Array.isArray(u.allowedProtocols) ? u.allowedProtocols.map(String) : []
+    })),
+    total: Number(r.body.total ?? 0)
   };
 }
 

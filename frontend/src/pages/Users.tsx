@@ -760,6 +760,12 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
               <div key={i} className="flex flex-wrap items-center gap-2 rounded-xl border border-line/70 bg-panel2/40 p-2.5">
                 <Badge tone="accent" className="uppercase">{c.protocol === 'shadowsocks' ? 'SS' : c.protocol}</Badge>
                 {c.variant && <Badge tone="blue">{c.variant}</Badge>}
+                {c.source ? (
+                  <Badge tone="warn" className="gap-1">
+                    {c.source.location ? <Flag c={{ code: c.source.location }} /> : null}
+                    {c.source.nodeName}
+                  </Badge>
+                ) : null}
                 <span className="ltr min-w-0 flex-1 truncate text-xs" title={c.profileId ? `${c.remark}\n${L('پروفایل', 'Profile')}: ${c.profileId}` : c.remark}>{c.remark}</span>
                 <CopyButton text={c.link} />
                 <QrButton text={c.link} title={c.remark} />

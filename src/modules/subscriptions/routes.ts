@@ -58,7 +58,13 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
     const canConnect = u.effectiveStatus === 'active' || u.effectiveStatus === 'on_hold';
     const proto = q.proto && /^[a-z]+$/.test(q.proto) ? q.proto : undefined;
     const limit = q.limit ? Math.min(Math.max(Number(q.limit) || 0, 0), 500) : undefined;
-    let entries = canConnect ? await core.configsFor(u.id, { protocol: proto, limit }) : [];
+    // ?node=ID → only that node's configs (the "Netherlands" link); ?source=nodes|local → either side only.
+    const nodeId = q.node && /^\d+$/.test(q.node) ? Number(q.node) : undefined;
+    const source = q.source === 'local' ? 'local' : q.source === 'nodes' ? 'nodes' : undefined;
+    let entries = canConnect ? await core.configsFor(u.id, { protocol: proto, limit, nodeId, localOnly: source === 'local' }) : [];
+    if (source === 'nodes') entries = entries.filter((e) => e.source);
+    else if (source === 'local') entries = entries.filter((e) => !e.source);
+    if (limit && entries.length > limit) entries = entries.slice(0, limit);
     // ?i=N → a single config (the per-config Xray / Fragment / sing-box buttons); N indexes the Xray links in order
     const single = q.i !== undefined && /^\d{1,3}$/.test(q.i) ? Number(q.i) : null;
     if (single !== null) {

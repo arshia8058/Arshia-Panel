@@ -124,6 +124,11 @@ export class PanelCore {
   readonly xray: XrayAdapter;
   readonly mtproto: MtprotoAdapter;
   readonly sudoku: SudokuService;
+  /** Set by createContext once the node service exists (core is built before it). */
+  private nodesSvc: { configEntriesFor(userId: number, opts?: { nodeId?: number }): Promise<ConfigEntry[]> } | null = null;
+  attachNodes(svc: { configEntriesFor(userId: number, opts?: { nodeId?: number }): Promise<ConfigEntry[]> }): void {
+    this.nodesSvc = svc;
+  }
   capabilities: HostCapabilities | null = null;
   gateway: Gateway | null = null;
   /** Port the gateway listens on (set after listen). */
@@ -859,15 +864,16 @@ export class PanelCore {
   }
 
   /** Every config of a user across adapters, servers and custom configurations. */
-  async configsFor(userId: number, opts: { protocol?: string; limit?: number } = {}): Promise<ConfigEntry[]> {
+  async configsFor(userId: number, opts: { protocol?: string; limit?: number; nodeId?: number; localOnly?: boolean } = {}): Promise<ConfigEntry[]> {
     const u = this.users.adapterUser(userId);
     if (!u) return [];
     const row = this.users.get(userId);
-    const out = this.buildEntries(u, userId);
+    // A node-scoped request ("Netherlands only") must not fall back to the local panel: start empty.
+    const out = opts.nodeId ? [] : this.buildEntries(u, userId);
     const sel = row ? selectionOf(row) : ALL_SELECTION;
     let list = out.filter((e) => matchesSelection(e, sel));
     // Sudoku is an independent Go core: append a real per-user link when the user has it and can connect.
-    if (row?.allowedProtocols?.includes('sudoku') && u.allowedProtocols.includes('sudoku') && this.protocolEnabled('sudoku') && this.sudoku.state === 'running' && u.canConnect && (opts.protocol === undefined || opts.protocol === 'sudoku')) {
+    if (!opts.nodeId && row?.allowedProtocols?.includes('sudoku') && u.allowedProtocols.includes('sudoku') && this.protocolEnabled('sudoku') && this.sudoku.state === 'running' && u.canConnect && (opts.protocol === undefined || opts.protocol === 'sudoku')) {
       try {
         const su = await this.sudoku.syncUser({ username: row.username, quotaBytes: row.quotaBytes, expireAt: row.expireAt, allowed: true, canConnect: u.canConnect });
         if (su && !su.blocked && !(su.expiresAt && su.expiresAt < Date.now())) {
@@ -886,6 +892,17 @@ export class PanelCore {
         }
       } catch (e) {
         this.logs?.event?.('error', 'sudoku', `subscription link failed: ${(e as Error).message}`);
+      }
+    }
+    // Configs that live on an assigned node are appended here, fetched from that node's own API. The local
+    // panel is never used as a substitute: a node-scoped request returns only that node's entries, and a dead
+    // node simply contributes nothing while the rest of the list stays intact.
+    if (this.nodesSvc && !opts.localOnly) {
+      try {
+        const remoteEntries = await this.nodesSvc.configEntriesFor(userId, { nodeId: opts.nodeId });
+        if (remoteEntries.length) list = list.concat(remoteEntries);
+      } catch (e) {
+        this.logs?.event?.('warn', 'nodes', `configs for user ${userId} from nodes failed: ${(e as Error).message}`);
       }
     }
     if (opts.protocol) list = list.filter((e) => e.protocol === opts.protocol);

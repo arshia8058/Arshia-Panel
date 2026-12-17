@@ -478,7 +478,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
 
     s.get('/api/admin/users/:id/configs', { preHandler: perm('users.read') }, async (req) => {
       const id = ownedUser(req, idParam(req)).id;
-      return { items: (await core.configsFor(id)).map((e) => ({ protocol: e.protocol, transport: e.transport, security: entryProfile(e).security, variant: e.variant ?? null, profileId: e.profileId ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
+      return { items: (await core.configsFor(id)).map((e) => ({ protocol: e.protocol, transport: e.transport, security: entryProfile(e).security, variant: e.variant ?? null, profileId: e.profileId ?? null, inboundTag: e.inboundTag, remark: e.remark, link: e.link, server: e.endpoint.name, tls: e.endpoint.tls, source: e.source ?? null, extra: e.protocol === 'mtproto' ? { tme: e.params.tme } : undefined })) };
     });
 
     s.get('/api/admin/users/:id/traffic', { preHandler: perm('users.read') }, async (req) => {
@@ -1683,6 +1683,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       ctx.nodes.removeLocation(lid);
       db.flush();
       return { ok: true };
+    });
+
+    // The remote's own users (read-only): this is where accounts that only exist on a node are visible.
+    // servers.manage, not users.read: the operator gate keeps operators out of /api/admin/nodes anyway, and a
+    // node's user list spans every operator's accounts.
+    s.get('/api/admin/nodes/:id/users', { preHandler: perm('servers.manage') }, async (req) => {
+      const id = nodeIdParam(req);
+      const q = parseBody(z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(50), search: z.string().max(64).optional() }), req.query);
+      try {
+        return await ctx.nodes.remoteUsers(id, q);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
     });
 
     // ------------------------------------------------------------ per-user node assignments

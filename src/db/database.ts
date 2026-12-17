@@ -624,6 +624,17 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
       );
       CREATE INDEX IF NOT EXISTS idx_node_ops_node ON node_ops(node_id, at);
     `);
+  },
+  // 18 (v1.19.1): a node is identified by what the remote says about itself, and a failure keeps its kind
+  // (auth / network / api / timeout) instead of one flattened message. Additive; existing rows are untouched.
+  (db) => {
+    const cols = (db.prepare('PRAGMA table_info(nodes)').all() as any[]).map((c) => c.name);
+    const add = (name: string, ddl: string) => {
+      if (cols.includes(name)) return;
+      try { db.exec(`ALTER TABLE nodes ADD COLUMN ${name} ${ddl}`); cols.push(name); } catch { /* ignore */ }
+    };
+    add('instance_name', 'TEXT');
+    add('last_error_kind', 'TEXT');
   }
 ];
 
@@ -656,7 +667,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.18.0 cdn accounts, domains and origins',
   'v1.18.2 usage archive and owner repair',
   'v1.18.3 archive dedupe for repeated restore',
-  'v1.19.0 multi-node registry'
+  'v1.19.0 multi-node registry',
+  'v1.19.1 node identity from the remote'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {
