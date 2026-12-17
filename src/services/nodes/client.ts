@@ -49,6 +49,18 @@ export interface RemoteConfig {
   variant?: string | null;
 }
 
+/** What the remote panel reports about *itself* (`GET /api/admin/node-info`). */
+export interface RemoteNodeInfo {
+  instanceName: string | null;
+  version: string | null;
+  /** Origin the remote serves configs with (its own public address, as it sees it). */
+  publicUrl: string | null;
+  /** The remote's own detected country of its public address; null when it could not be determined. */
+  country: { code: string | null; name: string | null; ip: string | null; state: 'ok' | 'unknown' | 'pending' };
+  hosts: string[];
+  users: number;
+}
+
 const MAX_BODY = 1 << 20; // 1 MiB: every admin answer we consume is far below this
 const TIMEOUT_MS = 12_000;
 
@@ -225,30 +237,77 @@ export interface RemoteUserInput {
   expireAt: number | null;
 }
 
+export interface UpsertResult {
+  id: number | null;
+  created: boolean;
+  /** The remote already has this username under an id we did not know: adopt that id, never create a duplicate. */
+  conflictUsername?: boolean;
+}
+
 /** Create (or update, when remoteId is known) the mirrored account. Returns the remote id. */
-export async function upsertUser(session: RemoteSession, input: RemoteUserInput, remoteId?: number | null): Promise<{ id: number | null; created: boolean }> {
+export async function upsertUser(session: RemoteSession, input: RemoteUserInput, remoteId?: number | null): Promise<UpsertResult> {
+  // The remote's admin API speaks `quotaGb` (it converts to bytes itself), not our internal byte count: sending
+  // `quotaBytes` silently meant "quota 0 = unlimited" for every account this panel ever created on a node.
+  // `expireAt` is absolute and accepted on both create and update, so no relative `days` is needed.
   const payload = {
     username: input.username,
     password: input.password,
     allowedProtocols: input.allowedProtocols,
-    quotaBytes: input.quotaBytes,
-    expireAt: input.expireAt ?? undefined
+    quotaGb: input.quotaBytes > 0 ? input.quotaBytes / 1024 ** 3 : 0,
+    expireAt: input.expireAt ?? null
   };
   if (remoteId) {
     const r = await call(session, `/api/admin/users/${remoteId}`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-arshia-csrf': '1' }, body: JSON.stringify(payload) });
     if (r.status === 404) return { id: null, created: false }; // the remote lost it: the caller recreates
-    if (r.status >= 400) throw new NodeError(`پنل مقصد ویرایش کاربر را رد کرد: ${r.body?.message ?? r.text.slice(0, 160)}`, 'api');
+    if (r.status >= 400) throw new NodeError(`پنل مقصد ویرایش کاربر را رد کرد: ${r.body?.error ?? r.body?.message ?? r.text.slice(0, 160)}`, 'api');
     return { id: remoteId, created: false };
   }
   const r = await call(session, '/api/admin/users', { method: 'POST', headers: { 'content-type': 'application/json', 'x-arshia-csrf': '1' }, body: JSON.stringify(payload) });
-  if (r.status === 409) throw new NodeError('کاربری با همین نام روی پنل مقصد وجود دارد — اتصال را یک بار دیگر بزنید تا متصل شود / a user with this name already exists on the remote', 'api');
-  if (r.status >= 400 || !r.body?.id) throw new NodeError(`پنل مقصد ساخت کاربر را رد کرد: ${r.body?.message ?? r.text.slice(0, 160)}`, 'api');
+  // A 409 is not a failure of the node: the account exists there under an id we never recorded (the panel was
+  // linked after the account was made, or an earlier sync died between creating and storing). The caller
+  // resolves the id by username and updates that account — the alternative was a permanent error state.
+  if (r.status === 409) return { id: null, created: false, conflictUsername: true };
+  if (r.status >= 400 || !r.body?.id) throw new NodeError(`پنل مقصد ساخت کاربر را رد کرد: ${r.body?.error ?? r.body?.message ?? r.text.slice(0, 160)}`, 'api');
   return { id: Number(r.body.id), created: true };
+}
+
+/** Exact-username lookup on the remote, used to adopt an account that already exists there. */
+export async function findUserByUsername(session: RemoteSession, username: string): Promise<RemoteUserRow | null> {
+  const r = await fetchUsers(session, { search: username, pageSize: 50 });
+  // search is a LIKE on the remote: an exact, case-insensitive match is the only safe adoption target.
+  return r.items.find((u) => u.username.toLowerCase() === username.toLowerCase()) ?? null;
 }
 
 export async function removeUser(session: RemoteSession, remoteId: number): Promise<void> {
   const r = await call(session, `/api/admin/users/${remoteId}`, { method: 'DELETE', headers: { 'x-arshia-csrf': '1' } });
-  if (r.status >= 400 && r.status !== 404) throw new NodeError(`پنل مقصد حذف کاربر را رد کرد: ${r.body?.message ?? r.text.slice(0, 160)}`, 'api');
+  if (r.status >= 400 && r.status !== 404) throw new NodeError(`پنل مقصد حذف کاربر را رد کرد: ${r.body?.error ?? r.body?.message ?? r.text.slice(0, 160)}`, 'api');
+}
+
+/**
+ * The remote's self-description. This is the discovery call: it names the instance, its public origin and the
+ * country the remote itself detected for that origin. A panel too old to serve it answers 404, which the caller
+ * treats as "unknown" instead of failing the node.
+ */
+export async function nodeInfo(session: RemoteSession): Promise<RemoteNodeInfo | null> {
+  const r = await call(session, '/api/admin/node-info');
+  if (r.status === 404) return null; // older release: no discovery endpoint, fall back to /api/auth/status
+  if (r.status === 403) return null; // the linked account is an operator without servers.manage
+  if (r.status >= 400 || !r.body) throw new NodeError(`پنل مقصد اطلاعات نود را نداد (HTTP ${r.status})`, 'api');
+  const c = r.body.country ?? {};
+  const state = c.state === 'ok' || c.state === 'unknown' || c.state === 'pending' ? c.state : 'unknown';
+  return {
+    instanceName: typeof r.body.instanceName === 'string' ? r.body.instanceName : null,
+    version: typeof r.body.version === 'string' ? r.body.version : null,
+    publicUrl: typeof r.body.publicUrl === 'string' && r.body.publicUrl ? r.body.publicUrl : null,
+    country: {
+      code: typeof c.code === 'string' && /^[a-z]{2}$/i.test(c.code) ? c.code.toLowerCase() : null,
+      name: typeof c.name === 'string' && c.name ? c.name : null,
+      ip: typeof c.ip === 'string' && c.ip ? c.ip : null,
+      state
+    },
+    hosts: Array.isArray(r.body.hosts) ? r.body.hosts.map(String).filter(Boolean) : [],
+    users: Number(r.body.users ?? 0)
+  };
 }
 
 /** The remote's real configs for this account. Nothing here is synthesised. */
@@ -261,10 +320,16 @@ export async function fetchConfigs(session: RemoteSession, remoteId: number): Pr
     .map((i) => ({ protocol: String(i.protocol ?? ''), link: String(i.link), remark: i.remark ?? null, transport: i.transport ?? null, security: i.security ?? null, variant: i.variant ?? null }));
 }
 
-/** Full connectivity test: URL policy → login → real API answer → identity. */
-export async function testConnection(ep: NodeEndpoint): Promise<RemoteIdentity & { url: string }> {
+/** Full connectivity test: URL policy → login → real API answer → identity (+ the remote's self-description). */
+export async function testConnection(ep: NodeEndpoint): Promise<RemoteIdentity & { url: string; info: RemoteNodeInfo | null }> {
   const session = await login(ep);
   const id = await identity(session);
   if (!id.authenticated) throw new NodeError('پنل مقصد نشست را قبول نکرد / the remote did not accept the session', 'auth');
-  return { ...id, url: session.base };
+  let info: RemoteNodeInfo | null = null;
+  try {
+    info = await nodeInfo(session);
+  } catch {
+    /* an old remote or an operator account without servers.manage: identity alone is enough to connect */
+  }
+  return { ...id, url: session.base, info };
 }

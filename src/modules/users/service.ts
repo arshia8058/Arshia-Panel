@@ -8,6 +8,12 @@ import { newSecret } from '../../adapters/mtproto/obfs.js';
 
 export const ALL_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks', 'mtproto', 'sudoku'] as const;
 export const RESET_PERIODS = ['none', 'daily', 'weekly', 'monthly'] as const;
+/** Where a user's configs come from. See UserRow.configSource. */
+export const CONFIG_SOURCES = ['local', 'nodes', 'both'] as const;
+export type ConfigSource = (typeof CONFIG_SOURCES)[number];
+export function normaliseConfigSource(v: unknown): ConfigSource {
+  return v === 'local' || v === 'nodes' ? v : 'both';
+}
 export type EffectiveStatus = 'active' | 'on_hold' | 'suspended' | 'expired' | 'limited';
 export const GiB = 1024 ** 3;
 /** Iran Standard Time (no DST since 2022). Used for daily/weekly/monthly boundaries and chart buckets. */
@@ -38,6 +44,12 @@ export interface UserRow {
   allowedTransports: string[];
   /** Number of configs this user's selection really generates (quota accounting). */
   configCount: number;
+  /**
+   * Which side actually supplies this user's configs: `local` (this panel only), `nodes` (assigned nodes
+   * only) or `both`. Node-only users are the reason this exists: the local selection must never be used as
+   * a fallback for a user that was deliberately bound to nodes.
+   */
+  configSource: ConfigSource;
   /** Admin who created the user (operator credit); null = owner/system. */
   createdBy: number | null;
   /** Username of the creator, when it still exists. */
@@ -79,6 +91,8 @@ export interface UserInput {
   resetPeriod: (typeof RESET_PERIODS)[number];
   createdBy?: number | null;
   configCount?: number;
+  /** Where this user's configs come from (default both; `nodes` requires at least one assignment). */
+  configSource?: ConfigSource;
   quotaMsgTitle?: string;
   quotaMsgBody?: string;
   expiryMsgTitle?: string;
@@ -183,6 +197,7 @@ export class UserService {
       allowedSecurities: jsonArray<string>(r.allowed_securities),
       allowedTransports: jsonArray<string>(r.allowed_transports),
       configCount: r.config_count ?? 0,
+      configSource: normaliseConfigSource(r.config_source),
       createdBy: r.created_by ?? null,
       creatorName: r.creator_name ?? null,
       quotaReleased: !!r.quota_released,
@@ -335,13 +350,14 @@ export class UserService {
       .prepare(
         `INSERT INTO users(username, cred_enc, status, created_at, updated_at, expire_at, duration_days, start_on_first_use, quota_bytes, reset_period, last_reset_at,
           allowed_protocols, allowed_schemes, allowed_securities, allowed_transports, config_count, created_by, device_limit, conn_limit_enabled,
-          download_mbps, upload_mbps, note,
+          download_mbps, upload_mbps, note, config_source,
           quota_msg_title, quota_msg_body, expiry_msg_title, expiry_msg_body, sub_token_hash, sub_token_enc)
-         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(i.username, this.box.encrypt(JSON.stringify(creds)), now, now, expireAt, i.durationDays, i.startOnFirstUse ? 1 : 0, i.quotaBytes, i.resetPeriod, now,
         JSON.stringify(protocols), JSON.stringify(i.allowedSchemes ?? []), JSON.stringify(i.allowedSecurities ?? []), JSON.stringify(i.allowedTransports ?? []),
         i.configCount ?? 0, i.createdBy ?? null, i.deviceLimit, i.connLimitEnabled ? 1 : 0, i.downloadMbps ?? 0, i.uploadMbps ?? 0, i.note,
+        normaliseConfigSource(i.configSource),
         i.quotaMsgTitle ?? '', i.quotaMsgBody ?? '', i.expiryMsgTitle ?? '', i.expiryMsgBody ?? '', sha256(token), this.box.encrypt(token));
     const id = Number(info.lastInsertRowid);
     this.db.prepare('INSERT INTO subscriptions(user_id, token_hash, created_at) VALUES (?, ?, ?)').run(id, sha256(token), now);
@@ -402,6 +418,7 @@ export class UserService {
     if (patch.allowedSecurities !== undefined) set('allowed_securities', JSON.stringify(patch.allowedSecurities));
     if (patch.allowedTransports !== undefined) set('allowed_transports', JSON.stringify(patch.allowedTransports));
     if (patch.configCount !== undefined) set('config_count', patch.configCount);
+    if (patch.configSource !== undefined) set('config_source', normaliseConfigSource(patch.configSource));
     if (patch.deviceLimit !== undefined) set('device_limit', patch.deviceLimit);
     if (patch.connLimitEnabled !== undefined) set('conn_limit_enabled', patch.connLimitEnabled ? 1 : 0);
     if (patch.downloadMbps !== undefined) set('download_mbps', patch.downloadMbps);

@@ -54,7 +54,12 @@ const userBody = z.object({
   /** Optional Telegram (MTProto) proxy block of the normal create/edit form. */
   telegramProxy: z.boolean().optional(),
   /** 16-byte secret as 32 hex chars, with or without the "dd" prefix; empty = generate one. */
-  telegramProxySecret: z.union([z.string().trim().regex(/^(dd)?[0-9a-fA-F]{32}$/, 'secret: 32 hex chars (16 bytes), optional dd prefix'), z.literal('')]).optional()
+  telegramProxySecret: z.union([z.string().trim().regex(/^(dd)?[0-9a-fA-F]{32}$/, 'secret: 32 hex chars (16 bytes), optional dd prefix'), z.literal('')]).optional(),
+  /**
+   * Where the user's configs come from: `local` (this panel), `nodes` (its assigned nodes only) or `both`.
+   * `nodes` is the node-only mode: the local selection is stored but never served.
+   */
+  configSource: z.enum(['local', 'nodes', 'both']).optional()
 });
 
 function actor(req: FastifyRequest) {
@@ -85,6 +90,7 @@ function toInput(b: Partial<z.infer<typeof userBody>>): Partial<UserInput> {
   // The Telegram proxy block travels with the user: the toggle decides 'mtproto' membership and the
   // optional secret replaces the generated one. Absent = leave the user's current state alone.
   if (b.telegramProxy !== undefined) out.telegramProxy = { enabled: b.telegramProxy, secret: b.telegramProxySecret ?? null };
+  if (b.configSource !== undefined) out.configSource = b.configSource;
   return out;
 }
 
@@ -229,7 +235,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       protocols: z.array(z.enum(ALL_PROTOCOLS)).default([...ALL_PROTOCOLS]),
       schemes: z.array(z.enum(SCHEME_VALUES)).default([...SCHEME_VALUES]),
       securities: z.array(z.enum(SECURITY_VALUES)).default([...SECURITY_VALUES]),
-      transports: z.array(z.enum(TRANSPORT_VALUES)).default([...TRANSPORT_VALUES])
+      transports: z.array(z.enum(TRANSPORT_VALUES)).default([...TRANSPORT_VALUES]),
+      /** Node selections the form currently has; `configSource: 'nodes'` means only those supply the configs. */
+      nodes: z.array(z.number().int().positive()).max(50).optional(),
+      configSource: z.enum(['local', 'nodes', 'both']).optional()
     });
     s.post('/api/admin/config-preview', { preHandler: perm('users.read') }, async (req) => {
       const b = parseBody(selectionBody, req.body);
@@ -237,9 +246,20 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const r = core.previewSelection(sel, { username: b.username, userId: b.userId });
       const actorId = req.session!.admin.id;
       const q = quotaState(actorId);
+      const nodeCount = b.nodes?.length ?? 0;
+      // Node-only: the local selection is not what this user receives, so it must not be reported as the count
+      // (a "0 configs" preview would be a lie in the other direction). The real number comes from the nodes at
+      // create time and is returned in the create answer.
+      const nodeOnly = b.configSource === 'nodes';
+      const count = nodeOnly ? 0 : r.count;
       return {
         ...r,
-        quota: q && q.admin.role !== 'owner' ? { limit: q.limit, used: q.used, remaining: q.limit < 0 ? -1 : Math.max(0, q.limit - q.used), fits: q.limit < 0 || q.used + r.count <= q.limit } : { limit: -1, used: q?.used ?? 0, remaining: -1, fits: true }
+        count,
+        items: nodeOnly ? [] : r.items,
+        configSource: b.configSource ?? 'both',
+        nodeCount,
+        nodeOnly,
+        quota: q && q.admin.role !== 'owner' ? { limit: q.limit, used: q.used, remaining: q.limit < 0 ? -1 : Math.max(0, q.limit - q.used), fits: q.limit < 0 || q.used + count <= q.limit } : { limit: -1, used: q?.used ?? 0, remaining: -1, fits: true }
       };
     });
 
@@ -247,7 +267,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/config-recount', { preHandler: perm('admins.manage') }, async (req) => {
       let n = 0;
       const rows = users.all();
-      const counts = new Map(rows.map((u) => [u.id, core.previewSelection(selectionOf(u), { username: u.username, userId: u.id }).count]));
+      // A node-only user's count belongs to the nodes (it is written after each sync); recomputing it from this
+      // panel's catalog would inflate it with configs the user never receives.
+      const counts = new Map(rows.filter((u) => u.configSource !== 'nodes').map((u) => [u.id, core.previewSelection(selectionOf(u), { username: u.username, userId: u.id }).count]));
       db.transaction(() => {
         for (const [id, c] of counts) {
           db.prepare('UPDATE users SET config_count = ? WHERE id = ?').run(c, id);
@@ -266,6 +288,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         z.object({ nodes: z.array(z.object({ nodeId: z.number().int().positive(), locationId: z.number().int().positive().nullable().optional() })).max(50).optional() }),
         { nodes: (req.body as any)?.nodes }
       );
+      // Node-only mode: the user is served exclusively by its nodes. The local selection is still stored (it is
+      // the shape of the account, and it takes over if the admin switches back), but nothing local is delivered.
+      const configSource: 'local' | 'nodes' | 'both' = b.configSource ?? 'both';
+      if (configSource === 'nodes' && !nodeSel.nodes?.length) {
+        throw new HttpError(400, 'برای «کانفیگ فقط از نود» باید حداقل یک نود انتخاب شود / node-only configs need at least one node');
+      }
       if (users.getByUsername(b.username)) throw new HttpError(409, 'نام کاربری تکراری است / username already exists');
       // The Telegram proxy toggle is one more protocol on the same user record: add it before the
       // preview so its config is counted and charged like any other selection.
@@ -273,8 +301,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const requested = normalizeSelection({ protocols: protocolSel, schemes: b.allowedSchemes, securities: b.allowedSecurities, transports: b.allowedTransports });
       const hasSudoku = protocolSel.includes('sudoku');
       const sudokuOnly = hasSudoku && protocolSel.every((p) => p === 'sudoku');
+      const nodeOnly = configSource === 'nodes';
       let pv: any = null;
-      if (!sudokuOnly) {
+      if (!sudokuOnly && !nodeOnly) {
         // backend-side validation of the address scheme: https is only kept when an HTTPS name really exists,
         // whatever the client sent (hiding the option in the UI is not enough)
         pv = core.previewSelection(requested, { username: b.username });
@@ -290,9 +319,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       // the selection is stored as requested (a filter, not a promise): when an HTTPS name is added later the
       // existing user gains the https links without an edit, and today only the links that really exist are served
-      let configCount = sudokuOnly ? 1 : (pv?.count ?? 0);
-      if (configCount === 0 && !hasSudoku) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند — انتخاب‌ها را اصلاح کنید / this selection produces no valid config');
-      if (configCount === 0 && hasSudoku) configCount = 1;
+      let configCount = nodeOnly ? 0 : sudokuOnly ? 1 : (pv?.count ?? 0);
+      if (configCount === 0 && !hasSudoku && !nodeOnly) throw new HttpError(400, 'این ترکیب هیچ کانفیگ معتبری تولید نمی‌کند — انتخاب‌ها را اصلاح کنید / this selection produces no valid config');
+      if (configCount === 0 && hasSudoku && !nodeOnly) configCount = 1;
       const adminId = me(req).id;
       const input = toInput(b) as UserInput;
       if (isOperator(req) && (input.quotaBytes ?? 0) <= 0) {
@@ -339,7 +368,26 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
           nodeResults = [{ nodeId: 0, nodeName: '', location: null, ok: false, detail: `انتساب نود انجام نشد: ${(e as Error).message}` }];
         }
       }
-      return { ...u, configCount, nodes: nodeResults };
+      if (nodeOnly) {
+        // A node-only user's configs are exactly what the nodes returned. Count that (not the local selection) and
+        // refuse a user that would have nothing to connect with — a stored account with zero configs is not a user.
+        const real = nodeResults.reduce((sum, r) => sum + (r.ok ? (r.configs?.length ?? 0) : 0), 0);
+        if (real === 0) {
+          try { users.delete(u.id, undefined, false); db.flush(); } catch { /* report the reason below */ }
+          const why = nodeResults.map((r) => `${r.nodeName || `#${r.nodeId}`}: ${r.detail}`).join(' | ');
+          throw new HttpError(400, `هیچ نودی کانفیگ نداد؛ کاربر ساخته نشد — ${why || 'no node answered'}`);
+        }
+        try {
+          if (isOperator(req)) assertQuota(adminId, real);
+          users.update(u.id, { configCount: real });
+          configCount = real;
+          db.flush();
+        } catch (e) {
+          try { users.delete(u.id, undefined, false); db.flush(); } catch { /* report the original failure */ }
+          throw e;
+        }
+      }
+      return { ...users.get(u.id)!, configCount, nodes: nodeResults };
     });
 
     s.get('/api/admin/users/:id', { preHandler: perm('users.read') }, async (req) => {
@@ -368,12 +416,20 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       const cur = ownedUser(req, id);
       const patch = toInput(b) as Partial<UserInput>;
+      // `nodes` means "served only by assigned nodes": a user with no assignment would have no config at all, so
+      // that combination is refused here instead of being saved as an empty account.
+      if (patch.configSource === 'nodes' && !ctx.nodes.assignments(id).length) {
+        throw new HttpError(400, 'این کاربر به هیچ نودی متصل نیست؛ اول یک نود اضافه کنید / this user has no node assignment');
+      }
+      const effectiveSource = patch.configSource ?? cur.configSource;
       // quota 0 means unlimited in this panel: an operator may not turn a user into an unlimited one this way
       if (isOperator(req) && patch.quotaBytes !== undefined && patch.quotaBytes <= 0) {
         throw new HttpError(400, 'حجم کاربر باید بیشتر از صفر باشد / the user quota must be more than zero');
       }
       const selectionChanged = b.allowedProtocols !== undefined || b.allowedSchemes !== undefined || b.allowedSecurities !== undefined || b.allowedTransports !== undefined || b.telegramProxy !== undefined;
-      if (selectionChanged) {
+      // A node-only user's stored count is the number of node configs, not the local selection: recomputing it
+      // from the local catalog would charge the creator for links this user never receives.
+      if (selectionChanged && effectiveSource !== 'nodes') {
         const baseProtocols = b.allowedProtocols ?? cur.allowedProtocols;
         const merged = {
           protocols: b.telegramProxy === undefined ? baseProtocols : (b.telegramProxy ? Array.from(new Set([...baseProtocols, 'mtproto'])) : baseProtocols.filter((p) => p !== 'mtproto')),
@@ -1609,6 +1665,35 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       allowPrivate: /^(1|true|yes)$/i.test(process.env.ARSHIA_NODES_ALLOW_PRIVATE ?? '')
     }));
 
+    /**
+     * Self-description, consumed by a parent panel when it links this one as a node. Its whole purpose is that the
+     * parent never has to guess: the instance name, the version and — crucially — the country of *this* panel's own
+     * public address come from here, so a node's location is the destination's real location and not a label the
+     * parent typed. No secret, no user data.
+     */
+    s.get('/api/admin/node-info', { preHandler: perm('servers.manage') }, async () => {
+      const c = core.panelCountry();
+      const publicUrl = core.panelUrl();
+      const hosts = new Set<string>();
+      const add = (v: string | null | undefined) => {
+        if (!v) return;
+        try {
+          const h = new URL(/^[a-z]+:\/\//i.test(v) ? v : `https://${v}`).hostname.replace(/^\[|\]$/g, '');
+          if (h) hosts.add(h);
+        } catch { /* not a host */ }
+      };
+      add(publicUrl);
+      for (const s of core.listServers()) add(core.endpointFor(s)?.address);
+      return {
+        instanceName: ctx.settings.general.instanceName,
+        version: ctx.config.version,
+        publicUrl,
+        country: { code: c.code, name: c.name, ip: c.ip, state: c.state },
+        hosts: [...hosts],
+        users: core.users.all().length
+      };
+    });
+
     // Draft test: proves the credentials and the URL *before* anything is stored.
     s.post('/api/admin/nodes/test', { preHandler: perm('servers.manage') }, async (req) => {
       const b = parseBody(z.object({ url: z.string().trim().min(8).max(500), username: z.string().trim().min(1).max(64), password: z.string().min(1).max(256) }), req.body);
@@ -1623,7 +1708,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const b = parseBody(nodeInputShape, req.body);
       if (!b.password) throw new HttpError(400, 'برای نود جدید رمز لازم است / a password is required for a new node');
       try {
-        const n = ctx.nodes.create(b as any, actor(req), req.ip);
+        const n = await ctx.nodes.create(b as any, actor(req), req.ip);
         activity.log('admin', actor(req), 'nodes.create', n.name, { url: n.url, locations: n.locations.map((l) => l.code) }, req.ip);
         db.flush();
         return n;
@@ -1636,7 +1721,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const id = nodeIdParam(req);
       const b = parseBody(nodeInputShape.partial(), req.body);
       try {
-        const n = ctx.nodes.update(id, b as any, actor(req), req.ip);
+        const n = await ctx.nodes.update(id, b as any, actor(req), req.ip);
         activity.log('admin', actor(req), 'nodes.update', n.name, { url: n.url }, req.ip);
         db.flush();
         return n;
@@ -1722,6 +1807,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.put('/api/admin/users/:id/nodes', { preHandler: perm('users.write') }, async (req) => {
       const u = ownedUser(req, idParam(req));
       const b = parseBody(z.object({ items: z.array(z.object({ nodeId: z.number().int().positive(), locationId: z.number().int().positive().nullable().optional() })).max(50), sync: z.boolean().optional() }), req.body);
+      // A node-only user without a node would be an account with no config: refuse to save that state.
+      if (!b.items.length && u.configSource === 'nodes') {
+        throw new HttpError(400, 'این کاربر فقط از نود کانفیگ می‌گیرد؛ نمی‌توان آخرین نود را حذف کرد / this user is node-only: the last node cannot be removed');
+      }
       try {
         ctx.nodes.setAssignments(u.id, b.items, actor(req), req.ip);
         db.flush();
@@ -1729,6 +1818,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         nodeErr(e);
       }
       const results = b.sync === false ? [] : await ctx.nodes.syncUser({ id: u.id, username: u.username, allowedProtocols: u.allowedProtocols, quotaBytes: u.quotaBytes, expireAt: u.expireAt }, actor(req), req.ip);
+      // Node-only: the stored count is what the nodes really return (this is the number the UI shows and the
+      // creator is charged for). Anything else would report configs the user does not have.
+      if (u.configSource === 'nodes' && results.length) {
+        users.update(u.id, { configCount: results.reduce((n, r) => n + (r.ok ? (r.configs?.length ?? 0) : 0), 0) });
+      }
       activity.log('admin', actor(req), 'users.nodes', u.username, { nodes: b.items.map((i) => i.nodeId) }, req.ip);
       db.flush();
       return { items: results };
@@ -1737,6 +1831,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/users/:id/nodes/sync', { preHandler: perm('users.write') }, async (req) => {
       const u = ownedUser(req, idParam(req));
       const items = await ctx.nodes.syncUser({ id: u.id, username: u.username, allowedProtocols: u.allowedProtocols, quotaBytes: u.quotaBytes, expireAt: u.expireAt }, actor(req), req.ip);
+      if (u.configSource === 'nodes') users.update(u.id, { configCount: items.reduce((n, r) => n + (r.ok ? (r.configs?.length ?? 0) : 0), 0) });
       db.flush();
       return { items };
     });
@@ -1745,6 +1840,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const u = ownedUser(req, idParam(req));
       const nid = Number((req.params as any).nodeId);
       if (!Number.isInteger(nid) || nid <= 0) throw new HttpError(400, 'شناسهٔ نود نامعتبر / invalid node id');
+      if (u.configSource === 'nodes' && ctx.nodes.assignments(u.id).length <= 1) {
+        throw new HttpError(400, 'این کاربر فقط از نود کانفیگ می‌گیرد؛ نمی‌توان آخرین نود را حذف کرد / this user is node-only: the last node cannot be removed');
+      }
       await ctx.nodes.unassign(u.id, nid, actor(req), req.ip);
       db.flush();
       return { ok: true };

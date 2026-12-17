@@ -28,6 +28,12 @@ interface NodeItem {
   note: string;
   version: string | null;
   instanceName: string | null;
+  country: { code: string | null; name: string | null; flag: string };
+  ip: string | null;
+  geoState: 'ok' | 'unknown' | 'pending';
+  geoAt: number | null;
+  publicUrl: string | null;
+  locationMismatch: boolean;
   status: 'unknown' | 'ok' | 'error';
   lastError: string | null;
   errorKind: string | null;
@@ -76,8 +82,9 @@ export function NodesPage({ can }: { can: Can }) {
     setErr(null);
     setResult(null);
     try {
-      const r = await post<{ ok: true; version: string | null; role: string | null; permissions: string[] }>('/api/admin/nodes/test', { url: f.url, username: f.username, password: f.password });
-      setResult({ ok: true, text: L(`اتصال موفق — نسخهٔ پنل مقصد ${r.version ?? 'نامشخص'}`, `Connected — remote version ${r.version ?? 'unknown'}`) });
+      const r = await post<{ ok: true; version: string | null; role: string | null; permissions: string[]; country?: { code: string | null; name: string | null }; ip?: string | null }>('/api/admin/nodes/test', { url: f.url, username: f.username, password: f.password });
+      const where = r.country?.code ? ` · ${r.country.name ?? r.country.code.toUpperCase()}` : ' · کشور نامشخص';
+      setResult({ ok: true, text: L(`اتصال موفق — نسخهٔ پنل مقصد ${r.version ?? 'نامشخص'}${where}${r.ip ? ` (${r.ip})` : ''}`, `Connected — remote version ${r.version ?? 'unknown'}${r.country?.code ? ` · ${r.country.name ?? r.country.code.toUpperCase()}` : ' · country unknown'}${r.ip ? ` (${r.ip})` : ''}`) });
     } catch (e) {
       setResult({ ok: false, text: (e as Error).message });
     } finally {
@@ -195,9 +202,22 @@ export function NodesPage({ can }: { can: Can }) {
               </div>
             </div>
 
-            <div className="mt-3 flex flex-wrap gap-1">
-              {n.locations.length ? n.locations.map((l) => <Flag key={l.id} c={{ code: l.code, name: l.name || l.code }} withName />) : <span className="text-xs text-muted">{L('بدون لوکیشن', 'no locations')}</span>}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {/* The detected country of the destination. `Unknown` is a real answer — never a guessed flag. */}
+              {n.country?.code ? (
+                <Flag c={{ code: n.country.code, name: n.country.name || undefined }} withName />
+              ) : (
+                <Badge tone={n.geoState === 'pending' ? 'warn' : 'default'}>{n.geoState === 'pending' ? L('تشخیص در جریان', 'detecting') : L('کشور نامشخص', 'country unknown')}</Badge>
+              )}
+              {n.ip ? <code className="ltr text-xs text-muted">{n.ip}</code> : null}
+              {n.locationMismatch ? <Badge tone="warn">{L('برچسب لوکیشن با کشور واقعی نمی‌خواند', 'location label ≠ detected country')}</Badge> : null}
             </div>
+            {n.locations.length ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1">
+                <span className="text-xs text-muted">{L('لوکیشن‌های ثبت‌شده:', 'declared locations:')}</span>
+                {n.locations.map((l) => <Flag key={l.id} c={{ code: l.code, name: l.name || l.code }} withName />)}
+              </div>
+            ) : null}
 
             <dl className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted">
               <div>
@@ -302,8 +322,11 @@ function RemoteUsers({ node, onClose }: { node: NodeItem | null; onClose: () => 
               <div key={u.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
                 <span className="ltr min-w-0 flex-1 truncate">{u.username}</span>
                 <Badge tone={u.effectiveStatus === 'active' ? 'ok' : u.effectiveStatus === 'limited' || u.effectiveStatus === 'expired' ? 'bad' : 'default'}>{u.effectiveStatus}</Badge>
-                {u.linked ? <Badge tone="blue" >{L('متصل به پنل اصلی', 'linked')}</Badge> : <Badge tone="warn">{L('فقط روی نود', 'remote-only')}</Badge>}
-                <span className="ltr text-xs text-muted">{u.localUserId ? `#${u.localUserId}` : `#${u.id}`}</span>
+                {/* quota and expiry are the remote's own numbers, not this panel's */}
+                <span className="ltr text-xs text-muted">{u.quotaBytes > 0 ? `${(u.used / 1e9).toFixed(2)} / ${(u.quotaBytes / 1e9).toFixed(2)} GB` : `${(u.used / 1e9).toFixed(2)} GB`}</span>
+                <span className="ltr text-xs text-muted">{u.expireAt ? new Date(u.expireAt).toISOString().slice(0, 10) : L('بدون انقضا', 'no expiry')}</span>
+                {u.linked ? <Badge tone="blue" >{u.linkedBy === 'remote-id' ? L('متصل به پنل اصلی', 'linked') : L('متصل (با نام)', 'linked by name')}</Badge> : <Badge tone="warn">{L('فقط روی نود', 'remote-only')}</Badge>}
+                <span className="ltr text-xs text-muted" title={L('شناسه روی نود / شناسه در این پنل', 'id on the node / id here')}>{`#${u.id}${u.localUserId ? ` / #${u.localUserId}` : ''}`}</span>
               </div>
             ))}
           </div>

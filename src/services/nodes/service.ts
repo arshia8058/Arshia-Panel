@@ -6,6 +6,7 @@ import { parseShareLink } from '../../adapters/xray/config.js';
 import type { ConfigEntry } from '../../adapters/types.js';
 import * as remote from './client.js';
 import { NodeError } from './client.js';
+import { emojiFlag, countryName } from '../geo.js';
 
 /**
  * Multi-node registry. This panel keeps the accounts; a node is another Arshia-Panel it drives through its
@@ -30,6 +31,16 @@ export interface NodeRow {
   note: string;
   version: string | null;
   instance_name: string | null;
+  /** Address the destination really lives on (resolved from the URL or reported by the remote). */
+  ip: string | null;
+  /** ISO 3166-1 alpha-2 of the *destination*, from real geolocation; null = not determined. */
+  country_code: string | null;
+  country_name: string | null;
+  geo_state: 'ok' | 'unknown' | 'pending';
+  geo_at: number | null;
+  /** Origin the remote says it serves configs with. */
+  public_url: string | null;
+  location_source: string;
   status: 'unknown' | 'ok' | 'error';
   last_error: string | null;
   last_error_kind: string | null;
@@ -74,12 +85,20 @@ export interface NodePublic {
   note: string;
   version: string | null;
   instanceName: string | null;
+  /** Real location of the destination. `code`/`name` are null when it could not be determined — never guessed. */
+  country: { code: string | null; name: string | null; flag: string };
+  ip: string | null;
+  geoState: 'ok' | 'unknown' | 'pending';
+  geoAt: number | null;
+  publicUrl: string | null;
   status: NodeRow['status'];
   lastError: string | null;
   errorKind: string | null;
   lastCheckedAt: number | null;
   lastOkAt: number | null;
-  locations: Array<{ id: number; code: string; name: string; enabled: boolean }>;
+  locations: Array<{ id: number; code: string; name: string; enabled: boolean; matchesCountry: boolean | null }>;
+  /** True when every declared location code disagrees with the detected country (a label, not a fact). */
+  locationMismatch: boolean;
   users: number;
 }
 
@@ -98,9 +117,21 @@ export interface NodeDeps {
   db: DB;
   box: SecretBox;
   logs: LogService;
+  /** Country lookup of the destination address (the panel's GeoService). */
+  geo?: GeoLookup;
   /** Tests only: allow http and loopback targets. Never on in production. */
   allowPrivate?: boolean;
   log?: (level: 'info' | 'warn' | 'error', msg: string) => void;
+}
+
+/**
+ * What the node service needs from the country lookup. `lookupHost` resolves a host/IP and asks the GeoIP
+ * providers; it returns state 'unknown' when no provider could answer, which is stored as-is (Unknown in the
+ * UI) instead of inventing a country.
+ */
+export interface GeoLookup {
+  lookupHost(host: string): Promise<{ code: string | null; name: string | null; ip: string | null; state: 'ok' | 'unknown' | 'pending' }>;
+  peek?(host: string): { code: string | null; name: string | null; ip: string | null; state: 'ok' | 'unknown' | 'pending' };
 }
 
 const kindOf = (v: string | undefined): string => (v === 'arshia-panel' || !v ? 'arshia-panel' : 'arshia-panel');
@@ -108,10 +139,20 @@ const kindOf = (v: string | undefined): string => (v === 'arshia-panel' || !v ? 
 export class NodeService {
   private readonly allowPrivate: boolean;
   private readonly log: (level: 'info' | 'warn' | 'error', msg: string) => void;
+  private geo: GeoLookup | null;
+  /** True when a resolver was injected (tests): the network-opt-out switch does not apply to a local fake. */
+  private geoInjected = false;
 
   constructor(private readonly d: NodeDeps) {
     this.allowPrivate = d.allowPrivate ?? /^(1|true|yes)$/i.test(process.env.ARSHIA_NODES_ALLOW_PRIVATE ?? '');
     this.log = d.log ?? ((lvl, msg) => d.logs.event(lvl, 'nodes', msg));
+    this.geo = d.geo ?? null;
+  }
+
+  /** Tests inject a deterministic lookup here; production wires the panel's GeoService in createContext(). */
+  setGeo(geo: GeoLookup | null): void {
+    this.geo = geo;
+    this.geoInjected = !!geo;
   }
 
   // ---------- read ----------
@@ -136,6 +177,10 @@ export class NodeService {
   /** Public shape: never carries password_enc. */
   publicView(n: NodeRow): NodePublic {
     const users = (this.d.db.prepare("SELECT COUNT(*) c FROM user_nodes WHERE node_id = ? AND status <> 'removed'").get(n.id) as { c: number }).c;
+    // The detected country is the destination's; the location rows are operator labels. They are shown side by
+    // side so a wrong label is visible instead of silently becoming the node's country.
+    const locs = this.locations(n.id).map((l) => ({ id: l.id, code: l.code, name: l.name, enabled: !!l.enabled, matchesCountry: n.country_code ? l.code.toLowerCase() === n.country_code : null }));
+    const mismatch = !!n.country_code && locs.length > 0 && locs.every((l) => l.matchesCountry === false);
     return {
       id: n.id,
       name: n.name,
@@ -146,12 +191,18 @@ export class NodeService {
       note: n.note,
       version: n.version,
       instanceName: n.instance_name,
+      country: { code: n.country_code, name: n.country_name, flag: emojiFlag(n.country_code) },
+      ip: n.ip,
+      geoState: n.geo_state,
+      geoAt: n.geo_at,
+      publicUrl: n.public_url,
       status: n.status,
       lastError: n.last_error,
       errorKind: n.last_error_kind,
       lastCheckedAt: n.last_checked_at,
       lastOkAt: n.last_ok_at,
-      locations: this.locations(n.id).map((l) => ({ id: l.id, code: l.code, name: l.name, enabled: !!l.enabled })),
+      locations: locs,
+      locationMismatch: mismatch,
       users
     };
   }
@@ -169,12 +220,50 @@ export class NodeService {
     };
   }
 
+  /**
+   * Remote sessions are cached for a few minutes. Logging in per request looked harmless but every config fetch,
+   * every sync and every user-list read hit the remote's own login endpoint: the remote rightly rate-limits that
+   * (it is a login, not an API call), so the fourth consecutive operation started failing with 429 and a node's
+   * configs silently disappeared. One session per node is also simply faster.
+   */
+  private readonly sessions = new Map<number, { base: string; cookie: string; at: number }>();
+  private static readonly SESSION_TTL = 5 * 60_000;
+
+  private async session(n: NodeRow, password?: string): Promise<remote.RemoteSession> {
+    if (!password) {
+      const c = this.sessions.get(n.id);
+      if (c && Date.now() - c.at < NodeService.SESSION_TTL) return { base: c.base, cookie: c.cookie };
+    }
+    const s = await remote.login(this.endpoint(n, password));
+    this.sessions.set(n.id, { base: s.base, cookie: s.cookie, at: Date.now() });
+    return s;
+  }
+
+  private forgetSession(id: number): void {
+    this.sessions.delete(id);
+  }
+
+  /** Run one remote call; a rejected session is re-established once (the remote restarted, or the cookie expired). */
+  private async withSession<T>(n: NodeRow, fn: (s: remote.RemoteSession) => Promise<T>): Promise<T> {
+    try {
+      return await fn(await this.session(n));
+    } catch (e) {
+      if (e instanceof NodeError && e.kind === 'auth' && this.sessions.has(n.id)) {
+        this.forgetSession(n.id);
+        return fn(await this.session(n));
+      }
+      throw e;
+    }
+  }
+
   // ---------- write ----------
 
-  create(input: NodeInput, actor: string, ip?: string | null): NodePublic {
+  async create(input: NodeInput, actor: string, ip?: string | null): Promise<NodePublic> {
     const now = Date.now();
     const url = String(input.url || '').trim();
     if (this.d.db.prepare('SELECT id FROM nodes WHERE url = ?').get(url)) throw new NodeError('این آدرس قبلاً ثبت شده است / this panel URL is already registered', 'url');
+    // Validate the address (and its DNS answers) before a row exists: the same rules every later call enforces.
+    await remote.normaliseNodeUrl(url, this.allowPrivate);
     const enc = this.d.box.encrypt(input.password ?? '');
     const info = this.d.db
       .prepare('INSERT INTO nodes(name, url, username, password_enc, kind, enabled, note, status, created_at, updated_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
@@ -182,12 +271,16 @@ export class NodeService {
     const id = Number(info.lastInsertRowid);
     for (const l of input.locations ?? []) this.addLocation(id, l.code, l.name, l.enabled);
     this.op(id, null, 'create', true, input.name ?? '', actor, ip);
+    // Discovery runs now, not on the operator's first click: a node that was just added must already report its
+    // real country, its remote identity and whether it answers. A failure is stored, never thrown at the caller.
+    await this.discover(id, actor, ip, input.password);
     return this.publicView(this.get(id)!);
   }
 
-  update(id: number, patch: Partial<NodeInput>, actor: string, ip?: string | null): NodePublic {
+  async update(id: number, patch: Partial<NodeInput>, actor: string, ip?: string | null): Promise<NodePublic> {
     const n = this.get(id);
     if (!n) throw new NodeError('نود پیدا نشد / node not found');
+    const credsChanged = (patch.url !== undefined && patch.url !== n.url) || patch.username !== undefined || !!patch.password;
     const sets: string[] = ['updated_at = ?'];
     const args: unknown[] = [Date.now()];
     if (patch.name !== undefined) { sets.push('name = ?'); args.push(patch.name); }
@@ -201,12 +294,20 @@ export class NodeService {
     if (patch.note !== undefined) { sets.push('note = ?'); args.push(patch.note); }
     if (patch.enabled !== undefined) { sets.push('enabled = ?'); args.push(patch.enabled ? 1 : 0); }
     if (patch.url !== undefined || patch.username !== undefined || patch.password) {
-      // Credentials or address changed: the old verdict no longer applies.
+      // Credentials or address changed: the old verdict no longer applies. So does the old country — it belongs
+      // to the address, not to the row — so it is cleared and re-discovered instead of being shown for a new host.
       sets.push("status = 'unknown'", 'version = NULL', 'last_error = NULL');
+      if (patch.url !== undefined) sets.push('ip = NULL', 'country_code = NULL', 'country_name = NULL', "geo_state = 'pending'", 'geo_at = NULL', 'public_url = NULL');
     }
     args.push(id);
     this.d.db.prepare(`UPDATE nodes SET ${sets.join(', ')} WHERE id = ?`).run(...args);
     this.op(id, null, 'update', true, '', actor, ip);
+    // A new address or new credentials are only useful once they were really tried; otherwise the row would keep
+    // saying "unknown" until someone remembers to press Test.
+    if (credsChanged && (patch.password || patch.username !== undefined || patch.url !== undefined)) {
+      this.forgetSession(id);
+      await this.discover(id, actor, ip, patch.password);
+    }
     return this.publicView(this.get(id)!);
   }
 
@@ -214,6 +315,7 @@ export class NodeService {
   remove(id: number, actor: string, ip?: string | null): void {
     const n = this.get(id);
     if (!n) throw new NodeError('نود پیدا نشد / node not found');
+    this.forgetSession(id);
     this.d.db.prepare('DELETE FROM nodes WHERE id = ?').run(id);
     this.op(id, null, 'delete', true, n.name, actor, ip);
   }
@@ -230,23 +332,43 @@ export class NodeService {
     this.d.db.prepare('DELETE FROM node_locations WHERE id = ?').run(locationId);
   }
 
-  // ---------- connectivity ----------
+  // ---------- connectivity & discovery ----------
 
-  async testDraft(input: { url: string; username: string; password: string }): Promise<{ ok: true; url: string; version: string | null; instanceName: string | null; role: string | null; permissions: string[] }> {
+  async testDraft(input: { url: string; username: string; password: string }): Promise<{ ok: true; url: string; version: string | null; instanceName: string | null; role: string | null; permissions: string[]; country: NodePublic['country']; ip: string | null; geoState: NodePublic['geoState'] }> {
     const ep: remote.NodeEndpoint = { url: input.url, username: input.username, password: input.password, allowPrivate: this.allowPrivate };
     const r = await remote.testConnection(ep);
-    return { ok: true, url: r.url, version: r.version, instanceName: r.instanceName, role: r.role, permissions: r.permissions };
+    // A draft has no row yet: look the destination up directly so the form can show the country before saving.
+    const loc = await this.locate(r.url, null, r.info);
+    return { ok: true, url: r.url, version: r.version, instanceName: r.instanceName, role: r.role, permissions: r.permissions, country: { code: loc.code, name: loc.name, flag: emojiFlag(loc.code) }, ip: loc.ip, geoState: loc.state };
   }
 
-  async test(id: number, actor: string, ip?: string | null): Promise<NodePublic> {
+  /**
+   * Login → identity → self-description → country, stored on the row. One function for "add", "test" and any
+   * later refresh, so a node's status, identity and country can never be written by three different rules.
+   */
+  private async discover(id: number, actor: string, ip?: string | null, password?: string): Promise<void> {
     const n = this.get(id);
     if (!n) throw new NodeError('نود پیدا نشد / node not found');
     const now = Date.now();
     try {
-      const r = await remote.testConnection(this.endpoint(n));
-      this.d.db.prepare("UPDATE nodes SET status = 'ok', version = ?, instance_name = ?, last_error = NULL, last_error_kind = NULL, last_checked_at = ?, last_ok_at = ?, updated_at = ? WHERE id = ?").run(r.version, r.instanceName, now, now, now, id);
-      this.op(id, null, 'test', true, `${r.instanceName ?? n.name} ${r.version ?? ''}`.trim(), actor, ip);
-      this.log('info', `node #${id} reachable: ${r.instanceName ?? 'unnamed'} ${r.version ?? ''}`.trim());
+      const session = await this.session(n, password);
+      const ident = await remote.identity(session);
+      if (!ident.authenticated) throw new NodeError('پنل مقصد نشست را قبول نکرد / the remote did not accept the session', 'auth');
+      // Discovery is best-effort: an older remote without the endpoint still yields identity + URL geolocation.
+      let info: remote.RemoteNodeInfo | null = null;
+      try {
+        info = await remote.nodeInfo(session);
+      } catch (e) {
+        this.log('warn', `node #${id} self-description failed: ${(e as Error).message}`);
+      }
+      const loc = await this.locate(this.endpoint(n, password).url, n.public_url, info);
+      this.d.db
+        .prepare(
+          "UPDATE nodes SET status = 'ok', version = ?, instance_name = ?, public_url = ?, ip = ?, country_code = ?, country_name = ?, geo_state = ?, geo_at = ?, location_source = ?, last_error = NULL, last_error_kind = NULL, last_checked_at = ?, last_ok_at = ?, updated_at = ? WHERE id = ?"
+        )
+        .run(info?.version ?? ident.version, info?.instanceName ?? ident.instanceName, loc.publicUrl, loc.ip, loc.code, loc.name, loc.state, loc.at, loc.source, now, now, now, id);
+      this.op(id, null, 'test', true, `${info?.instanceName ?? ident.instanceName ?? n.name} ${info?.version ?? ident.version ?? ''}`.trim(), actor, ip);
+      this.log('info', `node #${id} reachable: ${info?.instanceName ?? 'unnamed'} ${info?.version ?? ''} · ${loc.code ?? 'unknown'}${loc.ip ? ` (${loc.ip})` : ''}`.trim());
     } catch (e) {
       const msg = (e as Error).message;
       const kind = e instanceof NodeError ? e.kind : 'api';
@@ -254,7 +376,52 @@ export class NodeService {
       this.op(id, null, 'test', false, `[${kind}] ${msg}`, actor, ip);
       this.log('warn', `node #${id} unreachable (${kind}): ${msg}`);
     }
+  }
+
+  async test(id: number, actor: string, ip?: string | null): Promise<NodePublic> {
+    if (!this.get(id)) throw new NodeError('نود پیدا نشد / node not found');
+    await this.discover(id, actor, ip);
     return this.publicView(this.get(id)!);
+  }
+
+  /**
+   * The country of a node is the country of *that destination*:
+   *  1. what the remote detected for its own public address (it knows its own network best),
+   *  2. otherwise geolocation of the address the remote serves configs with,
+   *  3. otherwise geolocation of the address we dial.
+   * No other source: an operator's label is not a country, and a failed lookup stays `unknown`.
+   */
+  private async locate(url: string, previousPublicUrl: string | null, info: remote.RemoteNodeInfo | null): Promise<{ code: string | null; name: string | null; ip: string | null; state: 'ok' | 'unknown' | 'pending'; at: number; source: string; publicUrl: string | null }> {
+    const at = Date.now();
+    const publicUrl = info?.publicUrl ?? previousPublicUrl ?? null;
+    const hosts: string[] = [];
+    for (const raw of [publicUrl, url, ...(info?.hosts ?? [])]) {
+      if (!raw) continue;
+      try {
+        const h = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.replace(/^\[|\]$/g, '');
+        if (h && !hosts.includes(h)) hosts.push(h);
+      } catch {
+        /* not a URL: nothing to look up */
+      }
+    }
+    // 1. the remote's own answer, already validated by the client
+    if (info?.country.state === 'ok' && info.country.code) {
+      return { code: info.country.code, name: info.country.name ?? countryName(info.country.code), ip: info.country.ip, state: 'ok', at, source: 'remote', publicUrl };
+    }
+    // 2/3. resolve + geolocate, first answer wins. ARSHIA_NO_GEOIP=1 disables the providers entirely (the same
+    // switch the local servers honour): the node then reports "unknown" instead of sending its address anywhere.
+    if (this.geo && (this.geoInjected || process.env.ARSHIA_NO_GEOIP !== '1')) {
+      for (const h of hosts) {
+        try {
+          const g = await this.geo.lookupHost(h);
+          if (g.code) return { code: g.code, name: g.name ?? countryName(g.code), ip: g.ip, state: 'ok', at, source: publicUrl ? 'public-url' : 'url', publicUrl };
+          if (g.ip) return { code: null, name: null, ip: g.ip, state: 'unknown', at, source: publicUrl ? 'public-url' : 'url', publicUrl };
+        } catch (e) {
+          this.log('warn', `node country lookup failed for ${h}: ${(e as Error).message}`);
+        }
+      }
+    }
+    return { code: null, name: null, ip: info?.country.ip ?? null, state: 'unknown', at, source: 'none', publicUrl };
   }
 
   // ---------- assignments ----------
@@ -305,15 +472,29 @@ export class NodeService {
     }
     try {
       const secret = a.secret_enc ? this.d.box.decrypt(a.secret_enc) : randomToken(18);
-      const session = await remote.login(this.endpoint(a.node));
-      let remoteId = a.remote_user_id;
-      const up = await remote.upsertUser(session, { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt }, remoteId);
-      if (!up.id) {
-        // The remote no longer knows the account: recreate once, with the same stored secret.
-        const again = await remote.upsertUser(session, { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt }, null);
-        remoteId = again.id;
-      } else remoteId = up.id;
-      const configs = remoteId ? await remote.fetchConfigs(session, remoteId) : [];
+      const input = { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt };
+      // One remote session for the whole operation, re-established once if the remote rejected the cached one.
+      const { remoteId, configs } = await this.withSession(a.node, async (session) => {
+        let id = a.remote_user_id;
+        let up = await remote.upsertUser(session, input, id);
+        if (up.conflictUsername) {
+          // The account already exists on that node under an id this panel never recorded (the node was linked
+          // after the account was made, or an earlier sync died before storing the id). Adopt it and make it match
+          // — retrying the same create could only ever fail again.
+          const existing = await remote.findUserByUsername(session, user.username);
+          if (!existing) throw new NodeError('پنل مقصد گفت نام کاربری تکراری است اما آن کاربر پیدا نشد / the remote reported a duplicate it cannot return', 'api');
+          up = await remote.upsertUser(session, input, existing.id);
+          this.op(a.node_id, user.id, 'adopt', true, `remote user #${existing.id}`, actor, ip);
+        }
+        if (!up.id) {
+          // The remote no longer knows the recorded id (deleted there): recreate once, with the same stored secret.
+          const again = await remote.upsertUser(session, input, null);
+          up = again.conflictUsername ? await this.adoptByName(session, user.username, input) : again;
+        }
+        id = up.id;
+        const list = id ? await remote.fetchConfigs(session, id) : [];
+        return { remoteId: id, configs: list };
+      });
       this.d.db.prepare("UPDATE user_nodes SET remote_user_id = ?, remote_username = ?, secret_enc = ?, status = 'ok', last_error = NULL, last_synced_at = ?, updated_at = ? WHERE id = ?")
         .run(remoteId, user.username, this.d.box.encrypt(secret), Date.now(), Date.now(), a.id);
       this.op(a.node_id, user.id, 'sync', true, `${configs.length} config(s)`, actor, ip);
@@ -326,16 +507,23 @@ export class NodeService {
     }
   }
 
+  /** Resolve a duplicate-name answer into the real remote id and make that account match. */
+  private async adoptByName(session: remote.RemoteSession, username: string, input: remote.RemoteUserInput): Promise<remote.UpsertResult> {
+    const existing = await remote.findUserByUsername(session, username);
+    if (!existing) throw new NodeError(`پنل مقصد کاربر «${username}» را پیدا نکرد / the remote has no user with this name`, 'api');
+    return remote.upsertUser(session, input, existing.id);
+  }
+
   /** Remote configs of every assignment whose last sync succeeded. Never throws for one node. */
   async configsFor(userId: number): Promise<Array<{ nodeId: number; nodeName: string; location: string | null; country: string | null; configs: remote.RemoteConfig[] }>> {
-    const assigned = this.assignments(userId).filter((a) => a.node && a.remote_user_id && a.status === 'ok');
+    const assigned = this.assignments(userId).filter((a) => a.node && a.node.enabled && a.remote_user_id);
     // Parallel for the same reason as syncUser: the detail view must not wait for a slow node N times.
     const groups = await Promise.all(
       assigned.map(async (a) => {
         try {
-          const session = await remote.login(this.endpoint(a.node!));
-          const configs = await remote.fetchConfigs(session, a.remote_user_id!);
-          return { nodeId: a.node!.id, nodeName: a.node!.name, location: a.location?.code ?? null, country: a.location?.code ?? null, configs };
+          const configs = await this.withSession(a.node!, (session) => remote.fetchConfigs(session, a.remote_user_id!));
+          const country = a.node!.country_code ? a.node!.country_code.toUpperCase() : null;
+          return { nodeId: a.node!.id, nodeName: a.node!.name, location: country ?? a.location?.code ?? null, country, configs };
         } catch (e) {
           this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run((e as Error).message.slice(0, 400), Date.now(), a.id);
           this.log('warn', `node #${a.node!.id} configs unavailable: ${(e as Error).message}`);
@@ -352,19 +540,22 @@ export class NodeService {
    * its own entries. This is the path that makes a config come from the node the admin selected.
    */
   async configEntriesFor(userId: number, opts: { nodeId?: number } = {}): Promise<ConfigEntry[]> {
-    const assigned = this.assignments(userId).filter((a) => a.node && a.node.enabled && a.remote_user_id && a.status === 'ok' && (!opts.nodeId || a.node!.id === opts.nodeId));
+    // A stored `status` is a record of the last attempt, not permission to serve: when the remote id is known the
+    // configs are fetched anyway, and a node that really is down removes only its own entries.
+    const assigned = this.assignments(userId).filter((a) => a.node && a.node.enabled && a.remote_user_id && (!opts.nodeId || a.node!.id === opts.nodeId));
     if (!assigned.length) return [];
     const groups = await Promise.all(
       assigned.map(async (a) => {
         try {
-          const session = await remote.login(this.endpoint(a.node!));
-          const configs = await remote.fetchConfigs(session, a.remote_user_id!);
-          const label = [a.location?.code, a.node!.name].filter(Boolean).join(' · ');
+          const configs = await this.withSession(a.node!, (session) => remote.fetchConfigs(session, a.remote_user_id!));
+          const label = this.entryLabel(a);
           const out: ConfigEntry[] = [];
           for (const c of configs) {
             const e = this.toEntry(c, a, label);
             if (e) out.push(e);
           }
+          // The fetch is evidence the node answers: record it so the UI stops showing a stale error.
+          this.d.db.prepare("UPDATE user_nodes SET status = 'ok', last_error = NULL, updated_at = ? WHERE id = ? AND status <> 'ok'").run(Date.now(), a.id);
           return out;
         } catch (e) {
           const msg = (e as Error).message;
@@ -384,10 +575,21 @@ export class NodeService {
     return out;
   }
 
+  /**
+   * Label of a node's entries: the destination's *detected* country first (that is the country of the server the
+   * config points at), then the declared location code, then the node's name. Never the operator's label alone
+   * when real geolocation exists.
+   */
+  private entryLabel(a: AssignmentRow & { node: NodeRow | null; location: LocationRow | null }): string {
+    const country = a.node?.country_code ? a.node.country_code.toUpperCase() : null;
+    return [country ?? a.location?.code ?? null, a.node?.name].filter(Boolean).join(' · ');
+  }
+
   /** One remote config → a ConfigEntry. Xray links are parsed so Clash / sing-box / Xray-JSON work unchanged. */
   private toEntry(c: remote.RemoteConfig, a: AssignmentRow & { node: NodeRow | null; location: LocationRow | null }, label: string): ConfigEntry | null {
     if (!c.link || !a.node) return null;
-    const source = { nodeId: a.node.id, nodeName: a.node.name, location: a.location?.code ?? null };
+    const country = a.node.country_code ? a.node.country_code.toUpperCase() : null;
+    const source = { nodeId: a.node.id, nodeName: a.node.name, location: country ?? a.location?.code ?? null };
     if (/^(vless|vmess|trojan|ss):\/\//i.test(c.link)) {
       try {
         const p = parseShareLink(c.link);
@@ -431,20 +633,35 @@ export class NodeService {
   }
 
   /** The remote's own users, with the local account they map to (if any). Read-only. */
-  async remoteUsers(nodeId: number, opts: { page?: number; pageSize?: number; search?: string } = {}): Promise<{ node: { id: number; name: string; instanceName: string | null }; items: Array<remote.RemoteUserRow & { localUserId: number | null; linked: boolean }>; total: number }> {
+  async remoteUsers(nodeId: number, opts: { page?: number; pageSize?: number; search?: string } = {}): Promise<{ node: { id: number; name: string; instanceName: string | null; country: NodePublic['country'] }; items: Array<remote.RemoteUserRow & { localUserId: number | null; localUsername: string | null; linked: boolean; linkedBy: 'remote-id' | 'username' | null }>; total: number }> {
     const n = this.get(nodeId);
     if (!n) throw new NodeError('نود پیدا نشد / node not found');
-    const session = await remote.login(this.endpoint(n));
-    const r = await remote.fetchUsers(session, opts);
+    const r = await this.withSession(n, (session) => remote.fetchUsers(session, opts));
+    // Mapping: this panel's own assignment row records the remote id, which is the identity that cannot drift
+    // (a remote username can be renamed there). The name is only a fallback for accounts created before the id
+    // was recorded — and it is labelled as such instead of being presented as a certain match.
+    const ids = r.items.map((u) => u.id);
     const names = r.items.map((u) => u.username).filter(Boolean);
-    const linked = new Map<string, number>();
+    const byId = new Map<number, { userId: number; username: string }>();
+    const byName = new Map<string, { userId: number; username: string }>();
+    if (ids.length) {
+      const marks = ids.map(() => '?').join(',');
+      for (const row of this.d.db.prepare(`SELECT un.remote_user_id, u.id, u.username FROM user_nodes un JOIN users u ON u.id = un.user_id WHERE un.node_id = ? AND un.remote_user_id IN (${marks})`).all(nodeId, ...ids) as Array<{ remote_user_id: number; id: number; username: string }>) {
+        byId.set(row.remote_user_id, { userId: row.id, username: row.username });
+      }
+    }
     if (names.length) {
       const marks = names.map(() => '?').join(',');
-      for (const row of this.d.db.prepare(`SELECT id, username FROM users WHERE username IN (${marks})`).all(...names) as Array<{ id: number; username: string }>) linked.set(row.username, row.id);
+      for (const row of this.d.db.prepare(`SELECT id, username FROM users WHERE username IN (${marks})`).all(...names) as Array<{ id: number; username: string }>) byName.set(row.username.toLowerCase(), { userId: row.id, username: row.username });
     }
     return {
-      node: { id: n.id, name: n.name, instanceName: n.instance_name },
-      items: r.items.map((u) => ({ ...u, localUserId: linked.get(u.username) ?? null, linked: linked.has(u.username) })),
+      node: { id: n.id, name: n.name, instanceName: n.instance_name, country: { code: n.country_code, name: n.country_name, flag: emojiFlag(n.country_code) } },
+      items: r.items.map((u) => {
+        const byRemote = byId.get(u.id);
+        const byUsername = byRemote ? undefined : byName.get(u.username.toLowerCase());
+        const hit = byRemote ?? byUsername ?? null;
+        return { ...u, localUserId: hit?.userId ?? null, localUsername: hit?.username ?? null, linked: !!hit, linkedBy: byRemote ? 'remote-id' : byUsername ? 'username' : null };
+      }),
       total: r.total
     };
   }
@@ -456,7 +673,7 @@ export class NodeService {
     const n = this.get(nodeId);
     if (n && a.remote_user_id) {
       try {
-        await remote.removeUser(await remote.login(this.endpoint(n)), a.remote_user_id);
+        await this.withSession(n, (session) => remote.removeUser(session, a.remote_user_id!));
       } catch (e) {
         this.log('warn', `node #${nodeId}: remote delete failed: ${(e as Error).message}`);
       }
@@ -479,20 +696,21 @@ export class NodeService {
   }
 
   /** Compact per-user node summary for the users table: one query for the whole page. */
-  nodeSummaryForUsers(userIds: number[]): Map<number, Array<{ id: number; name: string; location: string | null; status: string; enabled: boolean }>> {
-    const out = new Map<number, Array<{ id: number; name: string; location: string | null; status: string; enabled: boolean }>>();
+  nodeSummaryForUsers(userIds: number[]): Map<number, Array<{ id: number; name: string; location: string | null; country: string | null; status: string; enabled: boolean }>> {
+    const out = new Map<number, Array<{ id: number; name: string; location: string | null; country: string | null; status: string; enabled: boolean }>>();
     if (!userIds.length) return out;
     const marks = userIds.map(() => '?').join(',');
     const rows = this.d.db
-      .prepare(`SELECT un.user_id, n.id, n.name, n.enabled, un.status, nl.code
+      .prepare(`SELECT un.user_id, n.id, n.name, n.enabled, n.country_code, un.status, nl.code
                 FROM user_nodes un
                 JOIN nodes n ON n.id = un.node_id
                 LEFT JOIN node_locations nl ON nl.id = un.location_id
                 WHERE un.user_id IN (${marks}) ORDER BY un.id`)
-      .all(...userIds) as Array<{ user_id: number; id: number; name: string; enabled: number; status: string; code: string | null }>;
+      .all(...userIds) as Array<{ user_id: number; id: number; name: string; enabled: number; country_code: string | null; status: string; code: string | null }>;
     for (const r of rows) {
       const arr = out.get(r.user_id) ?? [];
-      arr.push({ id: r.id, name: r.name, location: r.code ?? null, status: r.status, enabled: !!r.enabled });
+      const country = r.country_code ? r.country_code.toUpperCase() : null;
+      arr.push({ id: r.id, name: r.name, location: country ?? r.code ?? null, country, status: r.status, enabled: !!r.enabled });
       out.set(r.user_id, arr);
     }
     return out;

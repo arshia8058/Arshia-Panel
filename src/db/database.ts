@@ -635,6 +635,30 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     };
     add('instance_name', 'TEXT');
     add('last_error_kind', 'TEXT');
+  },
+  // 19 (v1.19.2): a node's country is the *destination's* real country, not a label typed by the operator.
+  // The columns keep what discovery found: the resolved address, the country code/name, the lookup state
+  // ('ok' | 'unknown' | 'pending') and the origin the remote reports about itself. A user also gains
+  // `config_source`, so a user can be served by nodes only, by this panel only, or by both — before this the
+  // local selection was always included, so a node-only user could never exist. Additive; defaults keep
+  // every existing row behaving exactly as before ('both' + no assignments == local configs).
+  (db) => {
+    const nodeCols = (db.prepare('PRAGMA table_info(nodes)').all() as any[]).map((c) => c.name);
+    const addNode = (name: string, ddl: string) => {
+      if (nodeCols.includes(name)) return;
+      try { db.exec(`ALTER TABLE nodes ADD COLUMN ${name} ${ddl}`); nodeCols.push(name); } catch { /* ignore */ }
+    };
+    addNode('ip', 'TEXT');
+    addNode('country_code', 'TEXT');
+    addNode('country_name', 'TEXT');
+    addNode('geo_state', "TEXT NOT NULL DEFAULT 'pending'");
+    addNode('geo_at', 'INTEGER');
+    addNode('public_url', 'TEXT');
+    addNode('location_source', "TEXT NOT NULL DEFAULT 'auto'");
+    const userCols = (db.prepare('PRAGMA table_info(users)').all() as any[]).map((c) => c.name);
+    if (!userCols.includes('config_source')) {
+      try { db.exec("ALTER TABLE users ADD COLUMN config_source TEXT NOT NULL DEFAULT 'both'"); } catch { /* ignore */ }
+    }
   }
 ];
 
@@ -668,7 +692,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.18.2 usage archive and owner repair',
   'v1.18.3 archive dedupe for repeated restore',
   'v1.19.0 multi-node registry',
-  'v1.19.1 node identity from the remote'
+  'v1.19.1 node identity from the remote',
+  'v1.19.2 node geolocation and per-user config source'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {

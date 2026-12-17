@@ -293,6 +293,8 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
     uploadMbps: user.uploadMbps ?? 0,
     note: user.note ?? '',
     resetPeriod: user.resetPeriod ?? 'none',
+    // where the configs come from; `nodes` = only the assigned nodes (the local selection is stored but unused)
+    configSource: (user.configSource as 'local' | 'nodes' | 'both') ?? 'both',
     quotaMsgTitle: user.quotaMsgTitle ?? '',
     quotaMsgBody: user.quotaMsgBody ?? '',
     // the Telegram proxy switch mirrors the 'mtproto' membership, so the chips and this toggle never disagree
@@ -302,7 +304,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   const setProtocols = (v: string[]) => setF((x) => ({ ...x, allowedProtocols: v, telegramProxy: v.includes('mtproto') }));
   const [busy, setBusy] = useState(false);
   // Multi-node selection (create only): every enabled node can be ticked, with an optional location on it.
-  const nodesList = useApi<any>(isNew && can('servers.manage') ? '/api/admin/nodes' : null);
+  const nodesList = useApi<any>(can('servers.manage') ? '/api/admin/nodes' : null);
   const [nodeSel, setNodeSel] = useState<Record<number, number | null>>({});
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<any>(null);
@@ -334,6 +336,8 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   }, [schemeMode, cat.data]);
 
   const selectionKey = JSON.stringify([f.allowedProtocols, f.allowedSchemes, f.allowedSecurities, f.allowedTransports]);
+  const nodeOnly = f.configSource === 'nodes';
+  const selectedNodeIds = Object.keys(nodeSel).map(Number);
   useEffect(() => {
     let alive = true;
     const t = setTimeout(async () => {
@@ -345,7 +349,10 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
           protocols: f.allowedProtocols,
           schemes: f.allowedSchemes,
           securities: f.allowedSecurities,
-          transports: f.allowedTransports
+          transports: f.allowedTransports,
+          // the preview must know the source: a node-only form's local count is not what the user receives
+          configSource: f.configSource,
+          nodes: selectedNodeIds
         });
         if (alive) setPreview(r);
       } catch (e) {
@@ -359,7 +366,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionKey, f.username]);
+  }, [selectionKey, f.username, f.configSource, selectedNodeIds.join(',')]);
 
   const sectionsEmpty = [f.allowedProtocols, f.allowedSchemes, f.allowedSecurities, f.allowedTransports].some((a) => !a.length);
   const quotaBad = preview?.quota && preview.quota.limit >= 0 && !preview.quota.fits;
@@ -368,7 +375,11 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   // an expired user's reservation was already released, so an edit does not charge the credit again
   const creditBad = !owner && !user.quotaReleased && !!credit.data && free >= 0 && needBytes > free;
   const hasSudokuSel = f.allowedProtocols.includes('sudoku');
-  const blocked = sectionsEmpty || !preview || pvBusy || (preview.count === 0 && !hasSudokuSel) || preview.duplicates > 0 || quotaBad || creditBad;
+  // Node-only: the local selection is irrelevant, but at least one node is mandatory (the server refuses otherwise).
+  const noNodeChosen = nodeOnly && isNew && selectedNodeIds.length === 0;
+  const blocked = (nodeOnly
+    ? noNodeChosen
+    : sectionsEmpty || !preview || pvBusy || (preview.count === 0 && !hasSudokuSel)) || preview?.duplicates > 0 || quotaBad || creditBad;
 
   const save = async () => {
     if (blocked) return;
@@ -388,6 +399,8 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         uploadMbps: f.uploadMbps || 0,
         note: f.note,
         resetPeriod: f.resetPeriod,
+        // where the configs come from: local panel, the assigned nodes, or both
+        configSource: f.configSource,
         quotaMsgTitle: f.quotaMsgTitle,
         quotaMsgBody: f.quotaMsgBody,
         // one message for both reasons: the old per-reason expiry text is cleared
@@ -421,58 +434,87 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
   return (
     <Modal open wide onClose={onClose} title={isNew ? L('ساخت کاربر', 'New user') : `${L('ویرایش', 'Edit')} ${user.username}`} footer={<><Button variant="primary" loading={busy} disabled={blocked} onClick={save}>{isNew ? L('ساخت کاربر', 'Create user') : L('ذخیره تغییرات', 'Save changes')}</Button><Button variant="ghost" onClick={onClose}>{L('انصراف', 'Cancel')}</Button></>}>
       <div className="space-y-4">
-        {isNew && (nodesList.data?.items ?? []).filter((n: any) => n.enabled).length ? (
+        {(nodesList.data?.items ?? []).length ? (
           <Card
-            title={L('نود و لوکیشن', 'Node & location')}
+            title={L('منبع کانفیگ و نودها', 'Config source & nodes')}
             action={
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted">{L('اختیاری', 'optional')}</span>
-                <Button
-                  variant="ghost"
-                  onClick={() => setNodeSel(Object.fromEntries((nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => [n.id, n.locations?.length === 1 ? n.locations[0].id : null])))}
-                >
-                  {L('همهٔ نودهای فعال', 'All active nodes')}
-                </Button>
-                <Button variant="ghost" onClick={() => setNodeSel({})} disabled={!Object.keys(nodeSel).length}>
-                  {L('پاک‌کردن', 'Clear')}
-                </Button>
-              </div>
+              isNew ? (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="ghost"
+                    onClick={() => setNodeSel(Object.fromEntries((nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => [n.id, n.locations?.length === 1 ? n.locations[0].id : null])))}
+                  >
+                    {L('همهٔ نودهای فعال', 'All active nodes')}
+                  </Button>
+                  <Button variant="ghost" onClick={() => setNodeSel({})} disabled={!Object.keys(nodeSel).length}>
+                    {L('پاک‌کردن', 'Clear')}
+                  </Button>
+                </div>
+              ) : undefined
             }
           >
-            <div className="space-y-2">
-              {(nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => {
-                const on = n.id in nodeSel;
-                return (
-                  <div key={n.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
-                    <label className="flex flex-1 items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() =>
-                          setNodeSel((s) => {
-                            const c = { ...s };
-                            if (on) delete c[n.id];
-                            else c[n.id] = n.locations?.length === 1 ? n.locations[0].id : null;
-                            return c;
-                          })
-                        }
-                      />
-                      <span className="truncate">{n.name}</span>
-                    </label>
-                    {on && n.locations.length ? (
-                      <Select
-                        value={String(nodeSel[n.id] ?? '')}
-                        onChange={(e) => setNodeSel((s) => ({ ...s, [n.id]: e.target.value ? Number(e.target.value) : null }))}
-                        className="w-40"
-                      >
-                        <option value="">{L('لوکیشن (اختیاری)', 'location (optional)')}</option>
-                        {n.locations.map((l: any) => <option key={l.id} value={l.id}>{l.code}</option>)}
-                      </Select>
-                    ) : null}
-                  </div>
-                );
-              })}
+            {/* The source decides which side may serve this user. `nodes` is the node-only mode: this panel's
+                own servers generate nothing for the user, so a node alone is enough. */}
+            <div className="mb-3 grid gap-2 sm:grid-cols-3">
+              {([
+                ['both', L('هر دو (سرور اصلی + نودها)', 'Both (this panel + nodes)')],
+                ['local', L('فقط سرور اصلی', 'This panel only')],
+                ['nodes', L('فقط نودها', 'Nodes only')]
+              ] as const).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => set('configSource', v)}
+                  className={`rounded-lg border px-3 py-2 text-sm ${f.configSource === v ? 'border-accent bg-accent/10 text-accent' : 'border-line text-muted hover:text-fg'}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
+            {nodeOnly ? (
+              <p className="mb-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent">
+                {L('در این حالت کانفیگ‌های کاربر فقط از نودهای انتخاب‌شده ساخته می‌شوند؛ سرور اصلی هیچ کانفیگی برای او تولید نمی‌کند.', 'The user’s configs come only from the selected nodes; this panel generates none for them.')}
+              </p>
+            ) : null}
+            {isNew ? (
+              <div className="space-y-2">
+                {(nodesList.data.items as any[]).filter((n: any) => n.enabled).map((n: any) => {
+                  const on = n.id in nodeSel;
+                  return (
+                    <div key={n.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
+                      <label className="flex flex-1 items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={() =>
+                            setNodeSel((s) => {
+                              const c = { ...s };
+                              if (on) delete c[n.id];
+                              else c[n.id] = n.locations?.length === 1 ? n.locations[0].id : null;
+                              return c;
+                            })
+                          }
+                        />
+                        <span className="truncate">{n.name}</span>
+                        {n.country?.code ? <Flag c={{ code: n.country.code, name: n.country.name || undefined }} withName /> : <span className="text-xs text-muted">{L('کشور نامشخص', 'country unknown')}</span>}
+                      </label>
+                      {on && n.locations.length ? (
+                        <Select
+                          value={String(nodeSel[n.id] ?? '')}
+                          onChange={(e) => setNodeSel((s) => ({ ...s, [n.id]: e.target.value ? Number(e.target.value) : null }))}
+                          className="w-40"
+                        >
+                          <option value="">{L('لوکیشن (اختیاری)', 'location (optional)')}</option>
+                          {n.locations.map((l: any) => <option key={l.id} value={l.id}>{l.code}</option>)}
+                        </Select>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-muted">{L('نودهای این کاربر را در برگهٔ «نودها»ی همین کاربر مدیریت کنید.', 'Manage this user’s nodes in the “Nodes” tab of the user page.')}</p>
+            )}
             <p className="mt-2 text-xs text-muted">
               {L('کاربر روی هر نود انتخاب‌شده ساخته می‌شود؛ خطای یک نود بقیه را متوقف نمی‌کند.', 'The user is created on every selected node; one failing node does not stop the rest.')}
             </p>
@@ -567,6 +609,7 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         </div>
 
         {/* 2–5. independent selection sections */}
+        {nodeOnly && <p className="rounded-lg border border-line bg-panel2/40 px-3 py-2 text-xs text-muted">{L('انتخاب‌های زیر فقط برای حالت «سرور اصلی» یا «هر دو» استفاده می‌شوند؛ در حالت «فقط نودها» کانفیگی از این پنل ساخته نمی‌شود.', 'The selections below only apply to “this panel” or “both”; in “nodes only” mode this panel generates no config.')}</p>}
         {!cat.data ? <Loading /> : (
           <div className="grid gap-3 lg:grid-cols-2">
             <SelectSection title={L('۱. پروتکل', '1. Protocol')} hint={L('هر ترکیبی از پروتکل‌ها؛ All همهٔ پروتکل‌های واقعاً قابل سرو را انتخاب می‌کند.', 'Any combination; All selects every protocol the server really serves.')} options={cat.data.protocols} selected={f.allowedProtocols} onChange={setProtocols} allLabel={L('همه', 'All')} />
@@ -582,11 +625,17 @@ function UserForm({ user, can, onClose, onSaved }: { user: any; can: Can; onClos
         <div className="rounded-xl border border-line bg-panel2/40 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-medium">{schemeMode === 'both' ? L('۶. پیش‌نمایش کانفیگ‌ها', '6. Configuration preview') : L('۵. پیش‌نمایش کانفیگ‌ها', '5. Configuration preview')}{schemeMode !== 'both' && <span className="ms-2 rounded bg-panel2 px-1.5 py-0.5 text-[10px] font-normal text-muted ltr">{schemeMode === 'direct-only' ? 'Direct (HTTP) · auto' : 'HTTPS · auto'}</span>}</div>
-            <div className={`rounded-lg px-3 py-1 text-sm font-bold ${preview?.count ? 'bg-accent/15 text-accent' : 'bg-bad/10 text-bad'}`}>
-              {pvBusy && !preview ? '…' : `${fa(preview?.count ?? 0)} ${L('کانفیگ', 'configs')}`}
+            <div className={`rounded-lg px-3 py-1 text-sm font-bold ${nodeOnly || preview?.count ? 'bg-accent/15 text-accent' : 'bg-bad/10 text-bad'}`}>
+              {nodeOnly
+                ? L(`${fa(selectedNodeIds.length)} نود انتخاب‌شده`, `${selectedNodeIds.length} node(s) selected`)
+                : pvBusy && !preview ? '…' : `${fa(preview?.count ?? 0)} ${L('کانفیگ', 'configs')}`}
             </div>
           </div>
-          {!preview ? <div className="mt-2 text-xs text-muted">{L('در حال محاسبه…', 'Calculating…')}</div> : (
+          {nodeOnly ? (
+            <p className="mt-2 text-xs text-muted">
+              {L('تعداد و آدرس کانفیگ‌ها را خودِ نودها تعیین می‌کنند؛ بعد از ساخت کاربر، لیست واقعی در برگهٔ کانفیگ‌های همان کاربر دیده می‌شود.', 'The nodes decide the count and addresses; the real list appears on the user’s configs after creation.')}
+            </p>
+          ) : !preview ? <div className="mt-2 text-xs text-muted">{L('در حال محاسبه…', 'Calculating…')}</div> : (
             <div className="mt-2 space-y-2 text-xs">
               {preview.error && <div className="text-bad">{preview.error}</div>}
               <div className="flex flex-wrap gap-1.5">
@@ -792,7 +841,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
         {tab === 'activity' && (!act.data ? <Loading /> : !act.data.items.length ? <EmptyState title="—" /> : act.data.items.map((a: any) => (
           <div key={a.id} className="ltr flex justify-between gap-2 border-b border-line py-2 text-xs"><span>{a.actor} · {a.action}</span><span className="text-muted">{dateTime(a.ts)}</span></div>
         )))}
-        {tab === 'nodes' && <NodeAssignments id={id} can={can} onChanged={() => { reload(); onChanged(); }} />}
+        {tab === 'nodes' && <NodeAssignments id={id} source={u.configSource ?? 'both'} can={can} onChanged={() => { reload(); onChanged(); }} />}
       </div>
     </Modal>
   );
@@ -802,7 +851,7 @@ function UserDetail({ id, can, onClose, onEdit, onChanged }: { id: number; can: 
  * Node assignments of one user: what is attached, where it lives, whether the remote still knows it, and
  * add/remove/re-locate. Every write goes through the API — a failure is shown per node, never swallowed.
  */
-function NodeAssignments({ id, can, onChanged }: { id: number; can: Can; onChanged: () => void }) {
+function NodeAssignments({ id, source, can, onChanged }: { id: number; source: 'local' | 'nodes' | 'both'; can: Can; onChanged: () => void }) {
   const list = useApi<any>(`/api/admin/users/${id}/nodes`);
   const nodes = useApi<any>('/api/admin/nodes');
   const toast = useToast();
@@ -810,6 +859,8 @@ function NodeAssignments({ id, can, onChanged }: { id: number; can: Can; onChang
   const [addNode, setAddNode] = useState('');
   const [addLoc, setAddLoc] = useState('');
   const [busy, setBusy] = useState(false);
+  const [src, setSrc] = useState(source);
+  useEffect(() => setSrc(source), [source]);
   const items: any[] = list.data?.items ?? [];
   const all: any[] = nodes.data?.items ?? [];
   const available = all.filter((n) => n.enabled && !items.some((a) => a.nodeId === n.id));
@@ -863,6 +914,37 @@ function NodeAssignments({ id, can, onChanged }: { id: number; can: Can; onChang
 
   return (
     <div className="space-y-3">
+      {/* Which side serves this user. Changing it here is the same field the edit form writes; the server refuses
+          "nodes" with no assignment, so the picker can never save an empty account. */}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-panel2/60 px-3 py-2 text-sm">
+        <span className="text-muted">{L('منبع کانفیگ این کاربر', 'Config source of this user')}</span>
+        {write ? (
+          <Select
+            value={src}
+            disabled={busy}
+            className="w-56"
+            onChange={async (e) => {
+              const next = e.target.value as 'local' | 'nodes' | 'both';
+              setBusy(true);
+              try {
+                await put(`/api/admin/users/${id}`, { configSource: next });
+                setSrc(next);
+                toast(L('منبع کانفیگ ذخیره شد', 'Config source saved'));
+                onChanged();
+              } catch (err) {
+                toast((err as Error).message, 'bad');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <option value="both">{L('هر دو (سرور اصلی + نودها)', 'Both (this panel + nodes)')}</option>
+            <option value="local">{L('فقط سرور اصلی', 'This panel only')}</option>
+            <option value="nodes">{L('فقط نودها', 'Nodes only')}</option>
+          </Select>
+        ) : <Badge>{src}</Badge>}
+        {src === 'nodes' ? <span className="text-xs text-muted">{L('سرور اصلی هیچ کانفیگی برای این کاربر نمی‌سازد.', 'This panel generates no config for this user.')}</span> : null}
+      </div>
       {!items.length ? <p className="text-sm text-muted">{L('این کاربر به هیچ نودی وصل نیست.', 'This user is not assigned to any node.')}</p> : null}
       {items.map((a) => {
         const node = all.find((n) => n.id === a.nodeId);
@@ -871,7 +953,8 @@ function NodeAssignments({ id, can, onChanged }: { id: number; can: Can; onChang
             <div className="flex flex-wrap items-center gap-2">
               <StatusDot tone={a.nodeEnabled ? (a.status === 'ok' ? 'ok' : a.status === 'error' ? 'bad' : 'muted') : 'muted'} />
               <span className="font-medium">{a.nodeName ?? `#${a.nodeId}`}</span>
-              {a.location ? <Flag c={{ code: a.location.code, name: a.location.name || a.location.code }} withName /> : <span className="text-xs text-muted">{L('بدون لوکیشن', 'no location')}</span>}
+              {node?.country?.code ? <Flag c={{ code: node.country.code, name: node.country.name || undefined }} withName /> : null}
+              {a.location ? <Flag c={{ code: a.location.code, name: a.location.name || a.location.code }} withName /> : null}
               <Badge tone={a.status === 'ok' ? 'ok' : a.status === 'error' ? 'bad' : 'default'}>{a.status}</Badge>
               {a.remoteUserId ? <span className="ltr text-[11px] text-muted">remote #{a.remoteUserId}</span> : null}
               <span className="flex-1" />

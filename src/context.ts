@@ -101,7 +101,7 @@ export async function createContext(config: AppConfig): Promise<AppContext> {
   const ctx: AppContext = {
     config, db, box, settings, logs, auth, activity, notifications, core, bot, operatorBots, snapshots, backupSchedule, operators, announcements, sysinfo, ports,
     cdn: new CdnService({ db, box }),
-    nodes: new NodeService({ db, box, logs }),
+    nodes: new NodeService({ db, box, logs, geo: core.geo }),
     ipIntel: new IpIntelService({ store: { getState: (k) => settings.getState(k), setState: (k, v) => settings.setState(k, v) }, box }),
     ipLimiter: new SlidingWindowLimiter(60_000),
     subLimiter: new SlidingWindowLimiter(60_000),
