@@ -993,6 +993,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       return next;
     });
 
+    // Real sponsored-channel check: tag → ME config → pick → nonce + handshake. Reports each stage; the panel
+    // never claims "working" from a stored setting alone.
+    s.post('/api/admin/mtproto/sponsored-check', { preHandler: perm('protocols.manage') }, async (req) => {
+      const r = await core.mtproto.sponsoredDiagnose();
+      activity.log('admin', actor(req), 'mtproto.sponsored_check', null, { ok: r.ok, failed: r.stages.filter((x) => !x.ok).map((x) => x.name) }, req.ip);
+      return r;
+    });
+
     // ------------------------------------------------------------ Sudoku
     s.get('/api/admin/sudoku', { preHandler: perm('dashboard.read') }, async () => core.sudoku.status());
     // Backend self-test for the Sudoku page: proves install/process/listener/config/users/API/link/YAML from

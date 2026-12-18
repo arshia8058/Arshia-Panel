@@ -26,6 +26,8 @@ export function MtprotoPage({ can }: { can: Can }) {
   const [adTag, setAdTag] = useState('');
   const [channel, setChannel] = useState('');
   const [savingTag, setSavingTag] = useState(false);
+  const [check, setCheck] = useState<{ ok: boolean; stages: Array<{ name: string; ok: boolean; detail: string }>; egressIp: string | null } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [switching, setSwitching] = useState(false);
   const toast = useToast();
   const confirm = useConfirm();
@@ -196,6 +198,44 @@ export function MtprotoPage({ can }: { can: Can }) {
               </div>
             </div>
           )}
+          {manage && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" icon="refresh" loading={checking} onClick={async () => {
+                setChecking(true);
+                try {
+                  setCheck(await post('/api/admin/mtproto/sponsored-check', {}));
+                  reload();
+                } catch (e) {
+                  toast((e as Error).message, 'bad');
+                } finally {
+                  setChecking(false);
+                }
+              }}>{L('بررسی کانال اسپانسری', 'Check sponsored channel')}</Button>
+              <span className="text-xs text-muted">{L('تگ ← پیکربندی میدل‌پروکسی ← انتخاب سرور ← دست‌دادن (handshake) واقعی', 'tag → ME config → pick → real handshake')}</span>
+            </div>
+          )}
+          {check && (
+            <div className="space-y-1 rounded-xl border border-line/70 bg-panel2/40 p-3 text-xs">
+              <div className={check.ok ? 'text-ok' : 'text-bad'}>{check.ok ? L('کانال اسپانسری از سمت پنل سالم است: میدل‌پروکسی تلگرام نشست را پذیرفت.', 'The sponsored path works: Telegram’s middle proxy accepted the session.') : L('یک مرحله شکست خورد؛ جزئیات پایین.', 'A stage failed; details below.')}</div>
+              {check.stages.map((st) => (
+                <div key={st.name} className="flex gap-2">
+                  <Badge tone={st.ok ? 'ok' : 'bad'} className="shrink-0">{st.name}</Badge>
+                  <span className="ltr min-w-0 flex-1 break-words text-muted">{st.detail}</span>
+                </div>
+              ))}
+              {check.egressIp ? <div className="text-muted">{L('IP خروجی استفاده‌شده', 'Egress IP used')}: <span className="ltr">{check.egressIp}</span></div> : null}
+            </div>
+          )}
+          <details className="rounded-xl border border-line/70 bg-panel2/40 p-3 text-xs">
+            <summary className="cursor-pointer font-medium">{L('راهنمای راه‌اندازی (۴ مرحله)', 'Setup guide (4 steps)')}</summary>
+            <ol className="mt-2 list-decimal space-y-1 ps-5 text-muted">
+              <li>{L('در ‎@MTProxybot دستور ‎/newproxy را بزنید و IP و پورت همین سرور را ثبت کنید؛ ربات یک secret می‌دهد (آن را در این کارت وارد نکنید).', 'In @MTProxybot run /newproxy and register this server’s IP and port; the bot returns a secret (do NOT paste it here).')}</li>
+              <li>{L('همان پروکسی را در ربات برای کانال تبلیغاتی ثبت کنید؛ ربات یک «tag» ۳۲ کاراکتری هگز می‌دهد. برای هر تغییر کانال، تگ عوض می‌شود.', 'Register that proxy for your channel in the bot; it returns a 32-hex “tag”. The tag changes whenever the channel changes.')}</li>
+              <li>{L('تگ را اینجا ذخیره کنید و «بررسی کانال اسپانسری» را بزنید؛ باید همهٔ مراحل سبز و وضعیت «متصل» شود.', 'Save the tag and press “Check sponsored channel”; every stage must be green and the state “connected”.')}</li>
+              <li>{L('با تلگرام یک کاربر تازه (که عضو کانال نیست) تست کنید؛ کانال فقط به کسانی که عضو نیستند نشان داده می‌شود و ممکن است تا چند ساعت کش شود.', 'Test with a Telegram account that is not a member; the channel is only shown to non-members and can be cached for hours.')}</li>
+            </ol>
+            <div className="mt-2 text-muted">{L('اگر مرحلهٔ fetch شکست خورد یعنی سرور به core.telegram.org دسترسی ندارد؛ اگر handshake شکست خورد یعنی IP خروجی با IP ثبت‌شده در ربات یکی نیست (NAT) یا secret کهنه است.', 'A failed “fetch” means the server cannot reach core.telegram.org; a failed “handshake” means the egress IP differs from the one registered with the bot (NAT) or the cached secret is stale.')}</div>
+          </details>
           {me && <div className="text-xs space-y-1">
             <div><Badge tone={me.state === 'connected' ? 'ok' : me.state === 'off' || me.state === 'idle' ? 'default' : 'warn'}>{meState[me.state] ?? me.state}</Badge></div>
             {me.enabled && <div className="ltr text-muted">ME: {fa(me.active)} active / {fa(me.total)} total / {fa(me.fallbacks)} fallbacks · {L('میدل‌پروکسی‌ها', 'proxies')}: {fa(me.proxies)}</div>}

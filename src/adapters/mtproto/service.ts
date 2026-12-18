@@ -130,6 +130,49 @@ export class MtprotoAdapter implements ProtocolAdapter {
   }
   private meErrAt = 0;
 
+  /**
+   * Real diagnostic of the sponsored-channel path, run from the panel (no client app needed): tag format → cached
+   * config → fetch → middle-proxy pick → full nonce + handshake to Telegram's ME. Each stage reports what it saw,
+   * so "the channel does not appear" stops being a guess. It performs a handshake only and closes the socket.
+   */
+  async sponsoredDiagnose(): Promise<{ ok: boolean; stages: Array<{ name: string; ok: boolean; detail: string }>; egressIp: string | null }> {
+    const stages: Array<{ name: string; ok: boolean; detail: string }> = [];
+    const tag = this.adTag();
+    stages.push({ name: 'tag', ok: !!tag, detail: tag ? `${tag.length} bytes (${tag.length * 2} hex)` : 'no valid ad tag: needs exactly 32 hex characters' });
+    const egressIp = this.d.publicIp?.() ?? null;
+    if (!tag) return { ok: false, stages, egressIp };
+    const me = this.me;
+    if (!me) {
+      stages.push({ name: 'config', ok: false, detail: 'middle-proxy support is disabled in this build' });
+      return { ok: false, stages, egressIp };
+    }
+    stages.push({ name: 'cache', ok: !!me.ready, detail: me.ready ? `secret ${me.secret!.length} bytes, ${[...me.proxies.values()].reduce((a, l) => a + l.length, 0)} middle proxies` : me.lastError ?? 'no cached proxy-secret / proxy-multi.conf yet' });
+    if (!me.ready) {
+      // first run (or a broken cache): fetch now, so the result reflects the network, not a cold start
+      await me.refresh();
+      stages.push({ name: 'fetch', ok: !!me.ready, detail: me.ready ? `secret ${me.secret!.length} bytes, ${[...me.proxies.values()].reduce((a, l) => a + l.length, 0)} middle proxies` : me.lastError ?? 'fetch failed' });
+    }
+    if (!me.ready) return { ok: false, stages, egressIp };
+    const addr = me.pick(2);
+    stages.push({ name: 'pick', ok: !!addr, detail: addr ? `${addr.host}:${addr.port} (DC 2)` : 'no middle proxy for DC 2 (and no default in proxy-multi.conf)' });
+    if (!addr) return { ok: false, stages, egressIp };
+    const t0 = Date.now();
+    try {
+      const s = await meConnect(addr, me.secret!, Math.max(5000, this.d.connectTimeoutMs()), egressIp);
+      const ms = Date.now() - t0;
+      s.sock.destroy();
+      stages.push({ name: 'handshake', ok: true, detail: `${ms} ms — the middle proxy accepted the secret and the egress address` });
+      this.meLastOkAt = Date.now();
+      this.meLastError = null;
+      return { ok: true, stages, egressIp };
+    } catch (e) {
+      const msg = (e as Error).message;
+      this.meFail(msg);
+      stages.push({ name: 'handshake', ok: false, detail: msg });
+      return { ok: false, stages, egressIp };
+    }
+  }
+
   private meFail(msg: string) {
     this.meLastError = msg;
     this.meErrAt = Date.now();
@@ -629,9 +672,14 @@ export class MtprotoAdapter implements ProtocolAdapter {
       (e: Error) => {
         if (done || !this.conns.has(conn)) return;
         this.meFail(`${addr.host}:${addr.port}: ${e.message}`);
+        // Hand the socket to the direct relay cleanly: remove the handlers *this* path installed (the previous
+        // code removed `end` for error/close, which was never registered, so the middle-proxy idle timer and the
+        // old close handler stayed alive on a socket the direct relay now owns).
         sock.removeListener('data', onClient);
-        sock.removeListener('error', end);
-        sock.removeListener('close', end);
+        sock.removeListener('error', onClientError);
+        sock.removeListener('close', onClientClose);
+        sock.removeListener('timeout', onClientTimeout);
+        sock.setTimeout(0);
         conn.route = 'direct';
         this.d.log('warn', `[mtproto] middle proxy unavailable, falling back to direct DC: ${addr.host}:${addr.port}: ${e.message}`);
         this.direct(conn, hs, Buffer.alloc(0), dcId, dcAddr, plainBuf.splice(0));
