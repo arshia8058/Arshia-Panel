@@ -434,8 +434,27 @@ export function parseShareLink(link: string): XrayParams {
 }
 
 /** Xray outbound object for the given parameters. */
+/**
+ * WS 0-RTT travels as `?ed=N` inside the share-link path (the v2rayN convention). Xray's own client does not read
+ * a query out of `wsSettings.path`: it needs the clean path plus `maxEarlyData` and `earlyDataHeaderName`, so the
+ * query has to be lifted out here — leaving it in the path meant the JSON subscription and the panel's own
+ * connectivity test connected without early data (and sent `?ed=2048` as a literal request query).
+ */
+export function splitEarlyData(path: string): { path: string; ed: number } {
+  const i = path.indexOf('?');
+  if (i < 0) return { path, ed: 0 };
+  const q = new URLSearchParams(path.slice(i + 1));
+  const ed = Number(q.get('ed') || 0);
+  return { path: path.slice(0, i), ed: Number.isFinite(ed) && ed > 0 ? ed : 0 };
+}
+
 export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragment?: boolean } = {}): Record<string, unknown> {
-  const stream: Record<string, unknown> = { ...streamSettings(p.transport, p.path, p.host, p.mode), security: p.security === 'reality' ? 'reality' : p.tls ? 'tls' : 'none' };
+  const early = p.transport === 'ws' ? splitEarlyData(p.path) : null;
+  const stream: Record<string, unknown> = { ...streamSettings(p.transport, early ? early.path : p.path, p.host, p.mode), security: p.security === 'reality' ? 'reality' : p.tls ? 'tls' : 'none' };
+  if (early?.ed) {
+    (stream.wsSettings as Record<string, unknown>).maxEarlyData = early.ed;
+    (stream.wsSettings as Record<string, unknown>).earlyDataHeaderName = 'Sec-WebSocket-Protocol';
+  }
   if (p.security === 'reality') stream.realitySettings = { serverName: p.sni, fingerprint: p.fingerprint || 'chrome', password: p.pbk, shortId: p.sid, spiderX: '/' };
   else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.alpn ? p.alpn.split(',') : p.transport === 'grpc' ? ['h2', 'http/1.1'] : [tlsAlpn(p)] };
   if (opts.fragment) stream.sockopt = { dialerProxy: 'fragment' };
