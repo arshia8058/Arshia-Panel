@@ -62,7 +62,7 @@ function TransportRouting({ can }: { can: Can }) {
   const [busy, setBusy] = useState<string | null>(null);
   if (!data) return <Loading />;
   const ro = !can('settings.write');
-  const names: Record<string, string> = { both: L('هر دو (پیش‌فرض)', 'both (default)'), edge: L('فقط دامنهٔ HTTPS', 'HTTPS name only'), direct: L('فقط IP مستقیم', 'direct IP only') };
+  const names: Record<string, string> = { both: L('هر دو (دامنه + IP)', 'both (domain + IP)'), edge: L('فقط دامنهٔ HTTPS روی ۴۴۳', 'HTTPS name only on 443'), direct: L('فقط IP مستقیم', 'direct IP only') };
   const save = async (t: string, v: string) => {
     setBusy(t);
     try {
@@ -79,8 +79,8 @@ function TransportRouting({ can }: { can: Can }) {
     >
       <p className="mb-2 text-xs text-muted">{L(`دامنهٔ HTTPS: ${data.httpsName ?? 'تنظیم نشده'} · آدرس مستقیم: ${data.directAddress ?? 'نامشخص'}`, `HTTPS name: ${data.httpsName ?? 'not set'} · direct address: ${data.directAddress ?? 'unknown'}`)}</p>
       <p className="mb-3 text-xs text-muted">
-        {L('اگر یک آدرس مسدود شد، هر ترنسپورت را به آدرسی که کار می‌کند بفرستید: WS / HTTPUpgrade / XHTTP می‌توانند روی دامنهٔ HTTPS بروند و TCP خام، gRPC و REALITY روی IP مستقیم بمانند. «هر دو» مثل قبل است و چیزی را از کسی نمی‌گیرد؛ کانفیگ‌های کاربران هنگام درخواست ساخته می‌شوند، پس تغییر اینجا لینک‌های جدید را عوض می‌کند و نیازی به مهاجرت نیست.',
-           'If one address is blocked, send each transport to one that works: WS / HTTPUpgrade / XHTTP can move to the HTTPS name while raw TCP, gRPC and REALITY stay on the direct IP. “both” is the old behaviour and takes nothing away; user configs are generated per request, so changing this changes new links without a migration.')}
+        {L('پیش‌فرض وقتی نام HTTPS تنظیم شده باشد: WS / HTTPUpgrade / XHTTP فقط از دامنهٔ HTTPS روی پورت ۴۴۳ می‌آیند (لینک مردهٔ http ساخته نمی‌شود) و TCP خام، gRPC و REALITY روی IP مستقیم می‌مانند چون لبهٔ HTTPS آن‌ها را عبور نمی‌دهد. کانفیگ‌های کاربران هنگام درخواست ساخته می‌شوند، پس تغییر اینجا لینک‌های جدید را عوض می‌کند و نیازی به مهاجرت نیست.',
+           'Default with an HTTPS name: WS / HTTPUpgrade / XHTTP come only from the HTTPS name on port 443 (no dead http duplicate); raw TCP, gRPC and REALITY stay on the direct IP because the HTTPS edge cannot carry them. User configs are generated per request, so changing this changes new links without a migration.')}
       </p>
       <div className="space-y-2">
         {data.transports.map((t: any) => (

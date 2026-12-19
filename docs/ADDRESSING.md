@@ -37,13 +37,17 @@ address.
    `HTTPS` server scoped to `ws,httpupgrade,xhttp`. Configs are then generated against the address that can
    actually carry them.
 2. **Network transport policy** — Settings → Network → *Address per transport* (`settings.network.transportRoutes`):
-   `both` (default) · `edge` (only the HTTPS name) · `direct` (only the direct server). It steers the two
-   built-in servers by transport; custom servers always keep their own explicit scope.
+   `both` · `edge` (only the HTTPS name) · `direct` (only the direct server). It steers the two built-in servers
+   by transport; custom servers always keep their own explicit scope.
 
-Defaults are exactly the previous behaviour: every enabled server produces every inbound it can carry, so an
-existing installation keeps its links after the upgrade. Changing either knob changes the links generated
-from then on — configs are built per request, nothing is stored per user, so **no migration is needed** and no
-user record is touched. A `configurations` row that pins `overrides.address` keeps its own address.
+With an HTTPS name configured, the default is **edge** for the transports the edge can carry (`ws`,
+`httpupgrade`, `xhttp` when `xhttpOnEdge`): those configs come as `https://<name>:443` only, no dead plain
+duplicate. Without an HTTPS name — and for the transports the edge cannot carry (`raw`, `gRPC`, `REALITY`) — the
+default stays `both`, as before. REALITY inbounds are never steered by the policy (REALITY+raw and REALITY+XHTTP
+keep their direct address). Choose `both` explicitly to get direct + HTTPS duplicates again. Changing either knob
+changes the links generated from then on — configs are built per request, nothing is stored per user, so **no
+migration is needed** and no user record is touched. A `configurations` row that pins `overrides.address` keeps
+its own address.
 
 ## What the panel refuses to do
 

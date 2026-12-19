@@ -861,16 +861,33 @@ export class PanelCore {
    * built-in kinds are steered: a custom server is an explicit address the admin configured and always keeps its
    * own transports scope. Invalid/unknown values read as 'both' so a corrupt settings cell never removes configs.
    */
-  transportPolicy(t: string): 'both' | 'edge' | 'direct' {
-    const raw = this.settings.network.transportRoutes?.[t];
-    return raw === 'edge' || raw === 'direct' ? raw : 'both';
+  /** A transport the HTTPS edge can actually carry (non-REALITY WS/HTTPUpgrade, and XHTTP when xhttpOnEdge). */
+  isEdgeTransport(t: string): boolean {
+    return t === 'ws' || t === 'httpupgrade' || (t === 'xhttp' && !!this.settings.network.xhttpOnEdge);
   }
 
-  /** Can this server carry configs of this transport? (its own scope first, then the transport policy) */
-  serverServesTransport(s: ServerRow, transport: string): boolean {
+  /**
+   * Address policy for one transport. An explicit choice wins ('both' | 'edge' | 'direct'). When nothing is set the
+   * default follows the deployment: with an HTTPS name configured, the transports the edge can carry are served on
+   * the HTTPS name only (https://name:443) — the plain direct duplicates were what kept dead links in the
+   * subscription when the HTTP address got filtered. Without an HTTPS name (or for transports the edge cannot
+   * carry: raw, gRPC, REALITY) it stays 'both', exactly as before.
+   */
+  transportPolicy(t: string): 'both' | 'edge' | 'direct' {
+    const raw = this.settings.network.transportRoutes?.[t];
+    if (raw === 'edge' || raw === 'direct' || raw === 'both') return raw;
+    return this.httpsName() && this.isEdgeTransport(t) ? 'edge' : 'both';
+  }
+
+  /**
+   * Can this server carry configs of this transport? (its own scope first, then the transport policy). A REALITY
+   * inbound terminates TLS itself and the edge never carries it, so the transport policy is not applied to it —
+   * a REALITY+XHTTP inbound must keep its direct address even when plain XHTTP is routed to the edge.
+   */
+  serverServesTransport(s: ServerRow, transport: string, security?: string): boolean {
     if (s.transports.length && !s.transports.includes(transport)) return false;
     if (s.kind === 'auto' || s.kind === 'https') {
-      const p = this.transportPolicy(transport);
+      const p = security === 'reality' ? 'both' : this.transportPolicy(transport);
       if (p === 'edge' && s.kind !== 'https') return false;
       if (p === 'direct' && s.kind !== 'auto') return false;
     }
@@ -1001,7 +1018,7 @@ export class PanelCore {
         const ibs = this.listInbounds();
         for (const ib of ibs) {
           if (!ib.enabled || !scoped.allowedProtocols.includes(ib.protocol)) continue;
-          if (!this.serverServesTransport(s, ib.transport)) continue;
+          if (!this.serverServesTransport(s, ib.transport, ib.settings.security)) continue;
           batch.push(...this.xray.buildConfigs(scoped, [ep], new Set([ib.id])));
         }
       }
@@ -1021,7 +1038,7 @@ export class PanelCore {
       // A pinned configuration must not smuggle a transport past the server it points at. When it carries its own
       // explicit address override it is a standalone endpoint (the admin pinned the address, not the server), so
       // the server's transport scope/policy does not apply — that keeps existing valid overrides working.
-      if (srv && !ov.address && !this.serverServesTransport(srv, ib.transport)) continue;
+      if (srv && !ov.address && !this.serverServesTransport(srv, ib.transport, ib.settings.security)) continue;
       const ep: Endpoint = {
         ...(baseEp ?? { serverId: null, name: 'custom', address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: this.o.basePath }),
         ...(ov.address ? { address: ov.address } : {}),
@@ -1179,7 +1196,7 @@ export class PanelCore {
       const canEdge = ibs.some((ib) => edgeCapable(ib, this.settings.network.xhttpOnEdge));
       const mine = entries.filter((e) => e.transport === t);
       const servers = enabled
-        .filter((sv) => this.serverServesTransport(sv, t) && (!sv.protocols.length || ibs.some((ib) => sv.protocols.includes(ib.protocol))))
+        .filter((sv) => ibs.some((ib) => this.serverServesTransport(sv, t, ib.settings.security)) && (!sv.protocols.length || ibs.some((ib) => sv.protocols.includes(ib.protocol))))
         .map((sv) => {
           const ep = this.endpointFor(sv);
           return { id: sv.id, name: sv.name, kind: sv.kind, address: ep?.address ?? null, port: ep?.port ?? null, tls: !!ep?.tls };

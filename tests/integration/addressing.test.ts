@@ -31,17 +31,30 @@ afterAll(async () => {
 });
 
 describe('address routing by transport', () => {
-  it('default (no routes) keeps both addresses for the edge-capable transports', async () => {
+  it('default with an HTTPS name: edge-capable transports come only on the HTTPS name (port 443)', async () => {
     const c = (await call('GET', '/api/admin/config-catalog')).json;
     expect(c.transportRoutes).toEqual({});
     const ws = await preview(['ws']);
-    expect(ws.byScheme.http).toBeGreaterThan(0);
+    expect(ws.count).toBeGreaterThan(0);
+    expect(ws.byScheme.http ?? 0).toBe(0);
     expect(ws.byScheme.https).toBeGreaterThan(0);
+    for (const it of ws.items) {
+      expect(it.scheme).toBe('https');
+      expect(it.endpoint).toMatch(/:443$/);
+      expect(it.endpoint).toContain('panel.test');
+    }
     // the HTTPS edge never carries raw TCP, gRPC or REALITY: those configs exist only on the direct address
     for (const tr of ['raw', 'grpc']) {
       const p = await preview([tr]);
       expect(p.byScheme.https ?? 0).toBe(0);
+      expect(p.byScheme.http).toBeGreaterThan(0);
     }
+    // an explicit 'both' keeps the old duplicate behaviour
+    await setRoutes({ ws: 'both' });
+    const both = await preview(['ws']);
+    expect(both.byScheme.http).toBeGreaterThan(0);
+    expect(both.byScheme.https).toBeGreaterThan(0);
+    await setRoutes({});
   });
 
   it('routing WS to edge moves every WS config to the HTTPS name, and nothing else', async () => {
@@ -67,7 +80,9 @@ describe('address routing by transport', () => {
   it('routing an edge-incapable transport to edge produces nothing and warns', async () => {
     await setRoutes({ raw: 'edge' });
     const raw = await preview(['raw']);
-    expect(raw.count).toBe(0);
+    // REALITY+raw terminates TLS itself and never rides the edge, so it keeps its direct address
+    expect(raw.items.filter((it: any) => it.security !== 'reality')).toEqual([]);
+    expect(raw.items.every((it: any) => it.scheme === 'http')).toBe(true);
     const rep = (await call('GET', '/api/admin/addressing')).json;
     expect(rep.transports.find((x: any) => x.transport === 'raw').httpsConfigs).toBe(0);
     expect(rep.warnings.join(' ')).toMatch(/raw/);
@@ -113,14 +128,14 @@ describe('address routing by transport', () => {
     expect(r.status).toBe(400);
   });
 
-  it('restoring the routes puts the original configs back', async () => {
+  it('restoring the routes puts the default configs back', async () => {
     if (customId) await call('DELETE', `/api/admin/servers/${customId}`);
     await setRoutes({});
     const ws = await preview(['ws']);
     expect(ws.byScheme.https).toBeGreaterThan(0);
-    expect(ws.byScheme.http).toBeGreaterThan(0);
+    expect(ws.byScheme.http ?? 0).toBe(0);
     const rep = (await call('GET', '/api/admin/addressing')).json;
-    expect(rep.routes.ws).toBe('both');
+    expect(rep.routes.ws).toBe('edge'); // default with an HTTPS name
   });
 });
 
@@ -152,7 +167,7 @@ describe('audit fixes', () => {
   });
 
   it('addressing counts follow the routing side, not the TLS flag (linkTls)', async () => {
-    await setRoutes({});
+    await setRoutes({ ws: 'both' });
     await call('PUT', '/api/admin/settings/network', { linkHost: 'direct.test', linkPort: 2053, linkTls: true });
     try {
       const rep = (await call('GET', '/api/admin/addressing')).json;
