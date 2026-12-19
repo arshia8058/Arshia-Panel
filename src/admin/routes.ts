@@ -1136,8 +1136,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       fingerprint: z.string().trim().max(20).default('chrome'),
       enabled: z.boolean().default(true),
       protocols: z.array(z.enum(ALL_PROTOCOLS)).default([]),
+      /** transports this address carries; empty = all */
+      transports: z.array(z.enum(TRANSPORT_VALUES)).default([]),
       note: z.string().max(500).default('')
     });
+    // Address report: per transport, which address really carries it and what each policy yields (measured
+    // from generated configs). Read-only; the UI shows it next to the transport-routing selects.
+    s.get('/api/admin/addressing', { preHandler: perm('dashboard.read') }, async () => core.addressingReport());
     s.get('/api/admin/servers', { preHandler: perm('dashboard.read') }, async () => ({
       items: core.listServers().map((sv) => ({ ...sv, endpoint: core.endpointFor(sv), country: core.serverCountry(sv) })),
       publicPort: core.publicPort,
@@ -1147,7 +1152,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     s.post('/api/admin/servers', { preHandler: perm('servers.manage') }, async (req) => {
       const b = parseBody(serverBody, req.body);
       if (!b.address || !b.port) throw new HttpError(400, 'address and port are required');
-      const info = db.prepare('INSERT INTO servers(name, kind, address, port, tls, sni, host_header, fingerprint, enabled, protocols, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.name, 'custom', b.address, b.port, b.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), b.note, Date.now());
+      const info = db.prepare('INSERT INTO servers(name, kind, address, port, tls, sni, host_header, fingerprint, enabled, protocols, transports, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(b.name, 'custom', b.address, b.port, b.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), JSON.stringify(b.transports), b.note, Date.now());
       activity.log('admin', actor(req), 'servers.create', b.name, null, req.ip);
       const sv = core.getServer(Number(info.lastInsertRowid))!;
       core.invalidatePreview();
@@ -1158,7 +1163,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const sv = core.getServer(idParam(req));
       if (!sv) throw new HttpError(404, 'not found');
       const b = parseBody(serverBody, { ...sv, ...(req.body as object) });
-      db.prepare('UPDATE servers SET name = ?, address = ?, port = ?, tls = ?, sni = ?, host_header = ?, fingerprint = ?, enabled = ?, protocols = ?, note = ? WHERE id = ?').run(b.name, sv.kind === 'custom' ? b.address : sv.address, sv.kind === 'custom' ? b.port : sv.port, sv.kind === 'custom' ? (b.tls ? 1 : 0) : sv.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), b.note, sv.id);
+      db.prepare('UPDATE servers SET name = ?, address = ?, port = ?, tls = ?, sni = ?, host_header = ?, fingerprint = ?, enabled = ?, protocols = ?, transports = ?, note = ? WHERE id = ?').run(b.name, sv.kind === 'custom' ? b.address : sv.address, sv.kind === 'custom' ? b.port : sv.port, sv.kind === 'custom' ? (b.tls ? 1 : 0) : sv.tls ? 1 : 0, b.sni, b.hostHeader, b.fingerprint, b.enabled ? 1 : 0, JSON.stringify(b.protocols), JSON.stringify(b.transports), b.note, sv.id);
       activity.log('admin', actor(req), 'servers.update', b.name, null, req.ip);
       core.invalidatePreview();
       return core.getServer(sv.id);

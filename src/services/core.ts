@@ -64,6 +64,9 @@ export interface ServerRow {
   fingerprint: string;
   enabled: boolean;
   protocols: string[];
+  /** Transports this server carries (empty = all). Set per server so the direct IP can take raw/gRPC/REALITY while
+   *  the HTTPS name takes WS/HTTPUpgrade/XHTTP. */
+  transports: string[];
   status: string;
   lastCheckAt: number | null;
   lastError: string | null;
@@ -774,7 +777,7 @@ export class PanelCore {
   private mapServer(r: any): ServerRow {
     return {
       id: r.id, name: r.name, kind: r.kind, address: r.address, port: r.port, tls: !!r.tls, sni: r.sni, hostHeader: r.host_header, fingerprint: r.fingerprint,
-      enabled: !!r.enabled, protocols: jsonArray<string>(r.protocols), status: r.status, lastCheckAt: r.last_check_at, lastError: r.last_error, latencyMs: r.latency_ms, note: r.note, createdAt: r.created_at
+      enabled: !!r.enabled, protocols: jsonArray<string>(r.protocols), transports: jsonArray<string>(r.transports ?? '[]'), status: r.status, lastCheckAt: r.last_check_at, lastError: r.last_error, latencyMs: r.latency_ms, note: r.note, createdAt: r.created_at
     };
   }
 
@@ -850,6 +853,28 @@ export class PanelCore {
     }
     if (!s.address || !s.port) return null;
     return { serverId: s.id, name: s.name, address: s.address, port: s.port, tls: s.tls, sni: s.sni, hostHeader: s.hostHeader, fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
+  }
+
+  /**
+   * Address policy for one transport: 'both' (default — every enabled server, the behaviour before this setting),
+   * 'edge' (only the HTTPS name in front of the panel) or 'direct' (only the direct IP:port server). Only the two
+   * built-in kinds are steered: a custom server is an explicit address the admin configured and always keeps its
+   * own transports scope. Invalid/unknown values read as 'both' so a corrupt settings cell never removes configs.
+   */
+  transportPolicy(t: string): 'both' | 'edge' | 'direct' {
+    const raw = this.settings.network.transportRoutes?.[t];
+    return raw === 'edge' || raw === 'direct' ? raw : 'both';
+  }
+
+  /** Can this server carry configs of this transport? (its own scope first, then the transport policy) */
+  serverServesTransport(s: ServerRow, transport: string): boolean {
+    if (s.transports.length && !s.transports.includes(transport)) return false;
+    if (s.kind === 'auto' || s.kind === 'https') {
+      const p = this.transportPolicy(transport);
+      if (p === 'edge' && s.kind !== 'https') return false;
+      if (p === 'direct' && s.kind !== 'auto') return false;
+    }
+    return true;
   }
 
   endpoints(protocol?: string): Array<{ server: ServerRow; endpoint: Endpoint }> {
@@ -932,7 +957,8 @@ export class PanelCore {
     const n = this.settings.network;
     return JSON.stringify([
       this.listInbounds().map((i) => [i.id, i.tag, i.protocol, i.transport, i.path, i.enabled ? 1 : 0, i.settings]),
-      this.listServers().map((s) => [s.id, s.name, s.kind, s.address, s.port, s.tls ? 1 : 0, s.sni, s.hostHeader, s.fingerprint, s.enabled ? 1 : 0, s.protocols]),
+      this.listServers().map((s) => [s.id, s.name, s.kind, s.address, s.port, s.tls ? 1 : 0, s.sni, s.hostHeader, s.fingerprint, s.enabled ? 1 : 0, s.protocols, s.transports]),
+      n.transportRoutes ?? {},
       this.httpsName()?.name ?? '',
       this.directName(),
       this.publicUrl.value?.origin ?? '',
@@ -968,7 +994,16 @@ export class PanelCore {
       if (!ep) continue;
       const allowed = (p: string) => !s.protocols.length || s.protocols.includes(p);
       const scoped: AdapterUser = { ...u, allowedProtocols: u.allowedProtocols.filter(allowed) };
-      if (xrayOn) out.push(...this.xray.buildConfigs(scoped, [ep]));
+      if (xrayOn) {
+        // one entry per inbound the server may carry: the server's transport scope and the per-transport address
+        // policy are applied here, where the inbound (and so its transport) is known.
+        const ibs = this.listInbounds();
+        for (const ib of ibs) {
+          if (!ib.enabled || !scoped.allowedProtocols.includes(ib.protocol)) continue;
+          if (!this.serverServesTransport(s, ib.transport)) continue;
+          out.push(...this.xray.buildConfigs(scoped, [ep], new Set([ib.id])));
+        }
+      }
       if (mtprotoOn) out.push(...this.mtproto.buildConfigs(scoped, [ep]));
     }
     // custom configurations (Configurations page)
@@ -1050,6 +1085,7 @@ export class PanelCore {
     transports: Array<{ value: Transport; label: string; configs: number; available: boolean }>;
     total: number;
     httpsName: string | null;
+    transportRoutes: Record<string, 'both' | 'edge' | 'direct'>;
     /** 'direct-only' => hide the scheme picker entirely (no HTTPS name); 'both' => show it. */
     schemeMode: 'direct-only' | 'https-only' | 'both';
     combos: Array<{ protocol: string; scheme: Scheme; security: Security; transport: Transport; configs: number }>;
@@ -1074,6 +1110,14 @@ export class PanelCore {
     if (!h) warnings.push('No HTTPS name is configured (Settings → Network): https configs cannot be produced yet.');
     if (!this.protocolEnabled('xray')) warnings.push('Xray is not running: no Xray config can be produced right now.');
     if (!this.mtproto.health().running) warnings.push('MTProto is not running: no tg:// config can be produced right now.');
+    // a transport routed to an address that cannot carry it yields nothing — say so instead of letting the
+    // selection silently come back empty
+    for (const t of TRANSPORT_VALUES) {
+      const pol = this.transportPolicy(t);
+      if (pol === 'edge' && !h) warnings.push(`Transport ${t} is routed to the HTTPS name but no HTTPS name is configured.`);
+      if (pol === 'edge' && t !== 'ws' && t !== 'httpupgrade' && !(t === 'xhttp' && this.settings.network.xhttpOnEdge)) warnings.push(`Transport ${t} is routed to the HTTPS name, but the edge does not carry it (see the addressing report).`);
+      if (pol === 'direct' && !this.listServers().some((sv) => sv.enabled && sv.kind === 'auto')) warnings.push(`Transport ${t} is routed to the direct address but the Direct server is disabled.`);
+    }
     const schemes = by(SCHEME_VALUES, (e) => (e.endpoint.tls ? 'https' : 'http'));
     const httpOn = schemes.find((s) => s.value === 'http')!.available;
     const httpsOn = schemes.find((s) => s.value === 'https')!.available;
@@ -1085,9 +1129,68 @@ export class PanelCore {
       transports: by(TRANSPORT_VALUES, (e) => entryProfile(e).transport) as any,
       total: entries.length,
       httpsName: h?.name ?? null,
+      transportRoutes: { ...(this.settings.network.transportRoutes ?? {}) },
       combos: [...combos.values()].sort((a, b) => b.configs - a.configs || a.protocol.localeCompare(b.protocol)),
       warnings
     };
+  }
+
+  /**
+   * Address report: for each transport, which address actually carries it right now and what an admin can expect
+   * from routing it. Everything is measured from the entries the panel really generates (not from assumptions):
+   * `https`/`direct` counts come from the generated configs, `edgeCapable` from the same edge rule the gateway uses.
+   */
+  addressingReport(): {
+    httpsName: string | null;
+    directAddress: string | null;
+    xhttpOnEdge: boolean;
+    routes: Record<string, 'both' | 'edge' | 'direct'>;
+    transports: Array<{
+      transport: string;
+      policy: 'both' | 'edge' | 'direct';
+      inbounds: number;
+      edgeCapable: boolean;
+      httpsConfigs: number;
+      directConfigs: number;
+      servers: Array<{ id: number; name: string; kind: string; address: string | null; port: number | null; tls: boolean }>;
+    }>;
+    warnings: string[];
+  } {
+    const entries = this.previewEntries();
+    const h = this.httpsName();
+    const auto = this.listServers().find((s) => s.kind === 'auto');
+    const autoEp = auto ? this.endpointFor(auto) : null;
+    const enabled = this.listServers().filter((s) => s.enabled);
+    const inbounds = this.listInbounds().filter((i) => i.enabled);
+    const routes: Record<string, 'both' | 'edge' | 'direct'> = {};
+    const warnings: string[] = [];
+    const transports = TRANSPORT_VALUES.map((t) => {
+      const pol = this.transportPolicy(t);
+      routes[t] = pol;
+      const ibs = inbounds.filter((i) => i.transport === t);
+      const canEdge = ibs.some((ib) => edgeCapable(ib, this.settings.network.xhttpOnEdge));
+      const mine = entries.filter((e) => e.transport === t);
+      const servers = enabled
+        .filter((sv) => this.serverServesTransport(sv, t) && (!sv.protocols.length || ibs.some((ib) => sv.protocols.includes(ib.protocol))))
+        .map((sv) => {
+          const ep = this.endpointFor(sv);
+          return { id: sv.id, name: sv.name, kind: sv.kind, address: ep?.address ?? null, port: ep?.port ?? null, tls: !!ep?.tls };
+        });
+      const row = {
+        transport: t,
+        policy: pol,
+        inbounds: ibs.length,
+        edgeCapable: canEdge,
+        httpsConfigs: mine.filter((e) => e.endpoint.tls).length,
+        directConfigs: mine.filter((e) => !e.endpoint.tls).length,
+        servers
+      };
+      if (ibs.length && row.httpsConfigs + row.directConfigs === 0) warnings.push(`Transport ${t} has inbounds but produces no config right now (check the server scope / address policy).`);
+      if (pol === 'edge' && ibs.length && !canEdge) warnings.push(`Transport ${t} is routed to the HTTPS name but the edge does not carry it.`);
+      if (pol === 'direct' && ibs.length && !autoEp) warnings.push(`Transport ${t} is routed to the direct address but the Direct server has no usable address.`);
+      return row;
+    });
+    return { httpsName: h?.name ?? null, directAddress: autoEp ? `${autoEp.address}:${autoEp.port}` : null, xhttpOnEdge: this.settings.network.xhttpOnEdge, routes, transports, warnings };
   }
 
   /**
