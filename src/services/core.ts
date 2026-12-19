@@ -994,6 +994,7 @@ export class PanelCore {
       if (!ep) continue;
       const allowed = (p: string) => !s.protocols.length || s.protocols.includes(p);
       const scoped: AdapterUser = { ...u, allowedProtocols: u.allowedProtocols.filter(allowed) };
+      const batch: ConfigEntry[] = [];
       if (xrayOn) {
         // one entry per inbound the server may carry: the server's transport scope and the per-transport address
         // policy are applied here, where the inbound (and so its transport) is known.
@@ -1001,10 +1002,12 @@ export class PanelCore {
         for (const ib of ibs) {
           if (!ib.enabled || !scoped.allowedProtocols.includes(ib.protocol)) continue;
           if (!this.serverServesTransport(s, ib.transport)) continue;
-          out.push(...this.xray.buildConfigs(scoped, [ep], new Set([ib.id])));
+          batch.push(...this.xray.buildConfigs(scoped, [ep], new Set([ib.id])));
         }
       }
-      if (mtprotoOn) out.push(...this.mtproto.buildConfigs(scoped, [ep]));
+      if (mtprotoOn) batch.push(...this.mtproto.buildConfigs(scoped, [ep]));
+      for (const e of batch) e.serverKind = s.kind;
+      out.push(...batch);
     }
     // custom configurations (Configurations page)
     const inbounds = new Map(this.listInbounds().map((i) => [i.id, i]));
@@ -1015,6 +1018,10 @@ export class PanelCore {
       const baseEp = srv ? this.endpointFor(srv) : null;
       const ov = jsonObject<Record<string, any>>(c.overrides, {});
       if (!baseEp && !ov.address) continue;
+      // A pinned configuration must not smuggle a transport past the server it points at. When it carries its own
+      // explicit address override it is a standalone endpoint (the admin pinned the address, not the server), so
+      // the server's transport scope/policy does not apply — that keeps existing valid overrides working.
+      if (srv && !ov.address && !this.serverServesTransport(srv, ib.transport)) continue;
       const ep: Endpoint = {
         ...(baseEp ?? { serverId: null, name: 'custom', address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: this.o.basePath }),
         ...(ov.address ? { address: ov.address } : {}),
@@ -1117,6 +1124,7 @@ export class PanelCore {
       if (pol === 'edge' && !h) warnings.push(`Transport ${t} is routed to the HTTPS name but no HTTPS name is configured.`);
       if (pol === 'edge' && t !== 'ws' && t !== 'httpupgrade' && !(t === 'xhttp' && this.settings.network.xhttpOnEdge)) warnings.push(`Transport ${t} is routed to the HTTPS name, but the edge does not carry it (see the addressing report).`);
       if (pol === 'direct' && !this.listServers().some((sv) => sv.enabled && sv.kind === 'auto')) warnings.push(`Transport ${t} is routed to the direct address but the Direct server is disabled.`);
+      if (pol === 'edge' && h && !this.listServers().some((sv) => sv.enabled && sv.kind === 'https')) warnings.push(`Transport ${t} is routed to the HTTPS name, but the HTTPS server is disabled (enable it on the Servers page).`);
     }
     const schemes = by(SCHEME_VALUES, (e) => (e.endpoint.tls ? 'https' : 'http'));
     const httpOn = schemes.find((s) => s.value === 'http')!.available;
@@ -1181,12 +1189,15 @@ export class PanelCore {
         policy: pol,
         inbounds: ibs.length,
         edgeCapable: canEdge,
-        httpsConfigs: mine.filter((e) => e.endpoint.tls).length,
-        directConfigs: mine.filter((e) => !e.endpoint.tls).length,
+        // counted by the side of the routing that produced them (HTTPS server vs direct/custom), not by the
+        // endpoint's TLS flag: a direct server with linkTls answers on TLS but is still the direct side
+        httpsConfigs: mine.filter((e) => e.serverKind === 'https').length,
+        directConfigs: mine.filter((e) => e.serverKind !== 'https').length,
         servers
       };
       if (ibs.length && row.httpsConfigs + row.directConfigs === 0) warnings.push(`Transport ${t} has inbounds but produces no config right now (check the server scope / address policy).`);
       if (pol === 'edge' && ibs.length && !canEdge) warnings.push(`Transport ${t} is routed to the HTTPS name but the edge does not carry it.`);
+      if (pol === 'edge' && ibs.length && !enabled.some((sv) => sv.kind === 'https')) warnings.push(`Transport ${t} is routed to the HTTPS name, but the HTTPS server is disabled.`);
       if (pol === 'direct' && ibs.length && !autoEp) warnings.push(`Transport ${t} is routed to the direct address but the Direct server has no usable address.`);
       return row;
     });

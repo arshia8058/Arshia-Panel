@@ -52,6 +52,12 @@ user record is touched. A `configurations` row that pins `overrides.address` kee
   `/api/admin/config-preview` and the addressing report — no "looks valid, cannot connect" link.
 - `edge` means edge: it never silently falls back to the direct address (use `both` for that).
 - An HTTPS name that is unset (`httpsName() === null`) yields no https configs, as before.
+- A pinned configuration (Configurations page) that points at a server follows that server's transport scope and
+  the transport policy, like any generated config. The one exception is an explicit `address` override: that
+  configuration is its own endpoint (the admin pinned the address, not the server), so the server's scope does
+  not gate it — existing overrides keep working.
+- When an HTTPS name exists but the HTTPS server is disabled while a transport is routed to `edge`, the catalog
+  and the addressing report say so instead of only showing zero configs.
 
 ## Inspecting it
 
@@ -73,8 +79,10 @@ user record is touched. A `configurations` row that pins `overrides.address` kee
 ```
 
 `httpsConfigs` / `directConfigs` are counted from the configs the panel really generates, not from the
-settings — the same source the catalog and the subscription use. The Settings → Network page renders the same
-report next to the per-transport selects.
+settings — the same source the catalog and the subscription use — and they are grouped by the side of the
+routing that produced them (the HTTPS server vs the direct/custom servers), not by the endpoint's TLS flag: a
+direct server with `linkTls` answers on TLS but is still the direct side. The Settings → Network page renders
+the same report next to the per-transport selects.
 
 ## Typical recovery when one address is blocked
 

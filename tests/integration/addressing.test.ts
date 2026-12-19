@@ -123,3 +123,71 @@ describe('address routing by transport', () => {
     expect(rep.routes.ws).toBe('both');
   });
 });
+
+describe('audit fixes', () => {
+  it('a pinned configuration cannot produce a transport outside its server scope', async () => {
+    await setRoutes({});
+    const u = await call('POST', '/api/admin/users', { username: 'pinned1', quotaGb: 5, days: 10, allowedProtocols: ['vless'] });
+    expect(u.status).toBe(200);
+    const uid = u.json.id;
+    const ibs = (await call('GET', '/api/admin/protocols')).json.inbounds;
+    const wsIb = ibs.find((i: any) => i.tag === 'vless-ws');
+    const grpcIb = ibs.find((i: any) => i.tag === 'vless-grpc');
+    const srv = await call('POST', '/api/admin/servers', { name: 'ScopedRaw', address: '198.51.100.9', port: 8443, tls: false, enabled: true, transports: ['raw', 'grpc'] });
+    expect(srv.status).toBe(200);
+    const sid = srv.json.id;
+    const blocked = await call('POST', '/api/admin/configurations', { userId: uid, name: 'pin-ws', inboundId: wsIb.id, serverId: sid });
+    const allowed = await call('POST', '/api/admin/configurations', { userId: uid, name: 'pin-grpc', inboundId: grpcIb.id, serverId: sid });
+    const withAddr = await call('POST', '/api/admin/configurations', { userId: uid, name: 'pin-ws-override', inboundId: wsIb.id, serverId: sid, overrides: { address: 'cdn2.example.com', port: 443, tls: true, sni: 'cdn2.example.com' } });
+    expect([blocked.status, allowed.status, withAddr.status]).toEqual([200, 200, 200]);
+    const items = (await call('GET', `/api/admin/users/${uid}/configs`)).json.items;
+    const remarks = items.map((x: any) => x.remark);
+    expect(remarks).not.toContain('pin-ws');
+    expect(remarks).toContain('pin-grpc');
+    expect(remarks).toContain('pin-ws-override');
+    // cleanup
+    for (const c of [blocked, allowed, withAddr]) await call('DELETE', `/api/admin/configurations/${c.json.id}`);
+    await call('DELETE', `/api/admin/servers/${sid}`);
+    await call('DELETE', `/api/admin/users/${uid}`);
+  });
+
+  it('addressing counts follow the routing side, not the TLS flag (linkTls)', async () => {
+    await setRoutes({});
+    await call('PUT', '/api/admin/settings/network', { linkHost: 'direct.test', linkPort: 2053, linkTls: true });
+    try {
+      const rep = (await call('GET', '/api/admin/addressing')).json;
+      const ws = rep.transports.find((x: any) => x.transport === 'ws');
+      expect(ws.directConfigs).toBeGreaterThan(0);
+      expect(ws.httpsConfigs).toBeGreaterThan(0);
+      await setRoutes({ ws: 'direct' });
+      const ws2 = (await call('GET', '/api/admin/addressing')).json.transports.find((x: any) => x.transport === 'ws');
+      expect(ws2.httpsConfigs).toBe(0);
+      expect(ws2.directConfigs).toBeGreaterThan(0);
+      // the direct endpoint itself now uses TLS, and that must not relabel the side
+      const wsConf = await preview(['ws']);
+      expect(wsConf.byScheme.https).toBeGreaterThan(0);
+    } finally {
+      await setRoutes({});
+      await call('PUT', '/api/admin/settings/network', { linkHost: '', linkPort: 0, linkTls: false });
+    }
+  });
+
+  it('warns when a transport is routed to the HTTPS name but the HTTPS server is disabled', async () => {
+    await setRoutes({ ws: 'edge' });
+    const servers = (await call('GET', '/api/admin/servers')).json.items;
+    const https = servers.find((s: any) => s.kind === 'https');
+    try {
+      const r = await call('PUT', `/api/admin/servers/${https.id}`, { ...https, enabled: false });
+      expect(r.status).toBe(200);
+      const rep = (await call('GET', '/api/admin/addressing')).json;
+      const ws = rep.transports.find((x: any) => x.transport === 'ws');
+      expect(ws.httpsConfigs).toBe(0);
+      expect(rep.warnings.join(' ')).toMatch(/HTTPS server is disabled/);
+      const cat = (await call('GET', '/api/admin/config-catalog')).json;
+      expect(cat.warnings.join(' ')).toMatch(/HTTPS server is disabled/);
+    } finally {
+      await call('PUT', `/api/admin/servers/${https.id}`, { ...https, enabled: true });
+      await setRoutes({});
+    }
+  });
+});
