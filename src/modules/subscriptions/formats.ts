@@ -145,10 +145,14 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
     if (p.flow) L.push(`    flow: ${p.flow}`);
     return L.join('\n');
   }
-  L.push(`    network: ${p.transport === 'grpc' ? 'grpc' : 'ws'}`, `    tls: ${p.tls}`);
+  // raw TCP is `network: tcp` in mihomo; only ws / httpupgrade use the ws family. Emitting `network: ws` for a
+  // raw inbound (VLESS + TLS on the panel's own certificate) produced a Clash profile that could never connect.
+  L.push(`    network: ${p.transport === 'raw' ? 'tcp' : p.transport === 'grpc' ? 'grpc' : 'ws'}`, `    tls: ${p.tls}`);
   if (p.tls) L.push(`    servername: ${yq(p.sni)}`, `    sni: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`);
   if (p.tls && p.transport !== 'grpc') L.push('    alpn:', '      - http/1.1');
   if (p.protocol === 'trojan' && !p.tls) L.push('    skip-cert-verify: false');
+  if (p.flow) L.push(`    flow: ${p.flow}`);
+  if (p.transport === 'raw') return L.join('\n');
   if (p.transport === 'grpc') {
     L.push('    grpc-opts:', `      grpc-service-name: ${yq(p.path.replace(/^\//, ''))}`);
     return L.join('\n');

@@ -52,7 +52,7 @@ export function ServersPage({ can }: { can: Can }) {
             </div>
             <Flag c={s.country} withName />
             <div className="ltr text-sm">{s.endpoint ? `${s.endpoint.tls ? 'https' : 'http'}://${s.endpoint.address}:${s.endpoint.port}` : '—'}</div>
-            <div className="text-xs text-muted">{s.lastCheckAt ? `${L('بررسی', 'checked')} ${ago(s.lastCheckAt)}${s.latencyMs != null ? ` · ${ms(s.latencyMs)}` : ''}` : L('بررسی نشده', 'not checked')}{s.protocols.length ? ` · ${s.protocols.join(', ')}` : ''}</div>
+            <div className="text-xs text-muted">{s.lastCheckAt ? `${L('بررسی', 'checked')} ${ago(s.lastCheckAt)}${s.latencyMs != null ? ` · ${ms(s.latencyMs)}` : ''}` : L('بررسی نشده', 'not checked')}{s.protocols.length ? ` · ${s.protocols.join(', ')}` : ''}{s.transports?.length ? ` · ${s.transports.join(', ')}` : ''}</div>
             {s.lastError && <div className="text-xs text-bad">{s.lastError}</div>}
             {s.note && <div className="text-xs text-muted">{BUILTIN_NOTE[s.note]?.() ?? s.note}</div>}
             <div className="flex flex-wrap gap-1">
@@ -80,7 +80,7 @@ export function ServersPage({ can }: { can: Can }) {
 }
 
 function ServerForm({ s, onClose, onSaved }: { s: any; onClose: () => void; onSaved: () => void }) {
-  const [f, setF] = useState<any>({ name: s.name ?? '', address: s.address ?? '', port: s.port ?? 443, tls: !!s.tls, sni: s.sni ?? '', hostHeader: s.hostHeader ?? '', enabled: s.enabled ?? true, protocols: s.protocols ?? [], note: s.note ?? '', fingerprint: s.fingerprint ?? 'chrome' });
+  const [f, setF] = useState<any>({ name: s.name ?? '', address: s.address ?? '', port: s.port ?? 443, tls: !!s.tls, sni: s.sni ?? '', hostHeader: s.hostHeader ?? '', enabled: s.enabled ?? true, protocols: s.protocols ?? [], transports: s.transports ?? [], note: s.note ?? '', fingerprint: s.fingerprint ?? 'chrome' });
   const [err, setErr] = useState<string | null>(null);
   const custom = !s.kind || s.kind === 'custom';
   return (
@@ -92,6 +92,7 @@ function ServerForm({ s, onClose, onSaved }: { s: any; onClose: () => void; onSa
         <Field label="SNI"><Input className="ltr" value={f.sni} onChange={(e) => setF({ ...f, sni: e.target.value })} /></Field>
         <Field label="Host header"><Input className="ltr" value={f.hostHeader} onChange={(e) => setF({ ...f, hostHeader: e.target.value })} /></Field>
         <Field label={L('پروتکل‌ها (خالی = همه)', 'Protocols (empty = all)')}><Input className="ltr" value={f.protocols.join(',')} onChange={(e) => setF({ ...f, protocols: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="vless,vmess" /></Field>
+        <Field label={L('ترنسپورت‌ها (خالی = همه)', 'Transports (empty = all)')}><Input className="ltr" value={f.transports.join(',')} onChange={(e) => setF({ ...f, transports: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="raw,ws,grpc,xhttp,httpupgrade" /></Field>
         <div className="flex items-end gap-4 pb-2">{custom && <Toggle checked={f.tls} onChange={(v) => setF({ ...f, tls: v })} label="TLS" />}<Toggle checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label={L('فعال', 'Enabled')} /></div>
         <Field label={L('یادداشت', 'Note')} className="sm:col-span-2"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
       </div>

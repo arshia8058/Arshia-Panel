@@ -126,11 +126,12 @@ export class XrayAdapter implements ProtocolAdapter {
   }
   private routeCache: { at: number; map: Map<string, GatewayRoute> } | null = null;
 
-  buildConfigs(user: AdapterUser, endpoints: Endpoint[]): ConfigEntry[] {
+  buildConfigs(user: AdapterUser, endpoints: Endpoint[], onlyInbounds?: Set<number>): ConfigEntry[] {
     const out: ConfigEntry[] = [];
     const inbounds = this.d.listInbounds();
     for (const ep of endpoints) {
       for (const ib of inbounds) {
+        if (onlyInbounds && !onlyInbounds.has(ib.id)) continue;
         if (!ib.enabled || !user.allowedProtocols.includes(ib.protocol)) continue;
         if (ib.settings.security === 'reality' && !ib.settings.realityPublicKey) continue;
         if (ep.httpOnly && !edgeCapable(ib, ep.edgeXhttp)) continue;

@@ -659,6 +659,16 @@ const MIGRATIONS: Array<string | ((db: DB) => void)> = [
     if (!userCols.includes('config_source')) {
       try { db.exec("ALTER TABLE users ADD COLUMN config_source TEXT NOT NULL DEFAULT 'both'"); } catch { /* ignore */ }
     }
+  },
+  // 20 (v1.21.0): which transports a server may carry. Empty = every transport (the behaviour before this column).
+  // An admin can pin the direct IP server to raw/grpc/reality and the HTTPS name to ws/httpupgrade/xhttp, so one
+  // blocked address cannot take the whole panel down; per-transport routing in Settings → Network sits on top.
+  // Additive: the column default keeps every existing server producing exactly the same configs as before.
+  (db) => {
+    const cols = (db.prepare('PRAGMA table_info(servers)').all() as any[]).map((c) => c.name);
+    if (!cols.includes('transports')) {
+      try { db.exec("ALTER TABLE servers ADD COLUMN transports TEXT NOT NULL DEFAULT '[]'"); } catch { /* ignore */ }
+    }
   }
 ];
 
@@ -693,7 +703,8 @@ export const MIGRATION_NAMES: string[] = [
   'v1.18.3 archive dedupe for repeated restore',
   'v1.19.0 multi-node registry',
   'v1.19.1 node identity from the remote',
-  'v1.19.2 node geolocation and per-user config source'
+  'v1.19.2 node geolocation and per-user config source',
+  'v1.21.0 per-server transport scope for address routing'
 ];
 
 function acquireMigrationLock(dbFile: string): () => void {

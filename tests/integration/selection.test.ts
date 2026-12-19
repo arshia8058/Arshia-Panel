@@ -14,6 +14,10 @@ beforeAll(async () => {
   process.env.PUBLIC_DOMAIN = 'panel.test';
   t.ctx.core.learnHttpsName('panel.test');
   call = api(t.app, await login(t.app));
+  // this suite describes the explicit 'both' behaviour (direct + HTTPS for WS); the default with an HTTPS name
+  // now routes WS/HTTPUpgrade/XHTTP to the HTTPS name only — opt back in so the existing assertions still hold
+  const r = await call('PUT', '/api/admin/settings/network', { transportRoutes: { ws: 'both' } });
+  expect(r.status).toBe(200);
 });
 afterAll(async () => {
   delete process.env.PUBLIC_DOMAIN;

@@ -23,7 +23,10 @@ export function SettingsPage({ can, onChanged }: { can: Can; onChanged: () => vo
       <PageHeader eyebrow={L('سیستم', 'System')} title={L('تنظیمات', 'Settings')} />
       <div className="overflow-x-auto"><Tabs value={tab} onChange={setTab} items={items} /></div>
       {tab === 'general' && <SectionForm section="general" can={can} onSaved={onChanged} fields={[['instanceName', L('نام پنل', 'Panel name'), 'text'], ['defaultLanguage', L('زبان پیش‌فرض', 'Default language'), ['fa', 'en']], ['sessionTtlHours', L('مدت نشست (ساعت)', 'Session lifetime (hours)'), 'number'], ['adminRateLimitPerMin', L('سقف درخواست API در دقیقه', 'Admin API requests/min per IP'), 'number'], ['eventRetentionDays', L('نگهداری رخدادها (روز)', 'Event retention (days)'), 'number'], ['trafficRetentionDays', L('نگهداری آمار ترافیک (روز)', 'Traffic retention (days)'), 'number'], ['connectionLimitDefaultEnabled', L('محدودیت اتصال برای کاربران جدید پیش‌فرض روشن باشد', 'Connection limit on by default for new users'), 'bool'], ['connectionLimitDefault', L('سقف اتصال هم‌زمان پیش‌فرض کاربران جدید (۰ = نامحدود)', 'Default simultaneous-connection limit for new users (0 = unlimited)'), 'number'], ['geoLookupEnabled', L('تشخیص ISP / ASN / کشور IP کاربران (کش محلی)', 'Detect ISP / ASN / country of user IPs (local cache)'), 'bool'], ['connectionHistoryDays', L('نگهداری تاریخچهٔ اتصال (روز)', 'Connection history retention (days)'), 'number']]} />}
-      {tab === 'network' && <SectionForm section="network" can={can} fields={[['publicDomain', L('دامنهٔ HTTPS (Altare: Network → Domains → HTTPS، مثل panel.example.com) — پنل، لینک اشتراک و کانفیگ‌های WS/HU روی https و پورت ۴۴۳', 'HTTPS name (Altare: Network → Domains → HTTPS, e.g. panel.example.com) — panel, subscription and WS/HU configs on https :443'), 'text'], ['xhttpOnEdge', L('XHTTP روی دامنهٔ HTTPS (HTTP/2 + packet-up، پیش‌فرض روشن؛ XHTTP همیشه روی IP:پورت مستقیم هم هست)', 'XHTTP on HTTPS domain (HTTP/2 + packet-up, default on; XHTTP is always on direct IP:port too)'), 'bool'], ['directDomain', L('نام مستقیم (رکورد A، مثل direct.example.com؛ در Altare: <name>.go.tryaltare.ai) — به جای IP برای کانفیگ‌های مستقیم و پروکسی تلگرام', 'Direct name (A record, e.g. direct.example.com; on Altare: <name>.go.tryaltare.ai) — used instead of the IP for direct configs and the Telegram proxy'), 'text'], ['supportUrl', L('لینک پشتیبانی برای اپ‌ها (اختیاری)', 'Support link for client apps (optional)'), 'text'], ['linkHost', L('آدرس عمومی در لینک‌ها (خالی = تشخیص خودکار)', 'Public host in links (empty = auto)'), 'text'], ['linkPort', L('پورت عمومی (۰ = خودکار)', 'Public port (0 = auto)'), 'number'], ['linkTls', L('آدرس عمومی TLS دارد (پشت HTTPS)', 'Public address uses TLS (behind HTTPS)'), 'bool'], ['remarkPrefix', L('پیشوند نام کانفیگ', 'Config name prefix'), 'text'], ['remarkFlag', L('پرچم کشور سرور در ابتدای نام کانفیگ (از روی IP سرور)', 'Server country flag at the start of config names (from the server IP)'), 'bool'], ['smartOrder', L('اتصال هوشمند: مرتب‌سازی کانفیگ‌های اشتراک بر اساس امتیاز بنچمارک (پیش‌فرض خاموش)', 'Smart Connection: order subscription configs by benchmark score (default off)'), 'bool'], ['benchTarget', L('هدف بنچمارک (خالی = https://speed.cloudflare.com)', 'Benchmark target (empty = https://speed.cloudflare.com)'), 'text'], ['subUpdateHours', L('بازهٔ به‌روزرسانی اشتراک در اپ (ساعت)', 'Client refresh interval (hours)'), 'number'], ['fragmentPackets', L('Fragment: بسته‌ها (packets)', 'Fragment packets'), 'text'], ['fragmentLength', L('Fragment: طول (length)', 'Fragment length'), 'text'], ['fragmentInterval', L('Fragment: فاصله (interval)', 'Fragment interval'), 'text']]} />}
+      {tab === 'network' && <>
+      <SectionForm section="network" can={can} fields={[['publicDomain', L('دامنهٔ HTTPS (Altare: Network → Domains → HTTPS، مثل panel.example.com) — پنل، لینک اشتراک و کانفیگ‌های WS/HU روی https و پورت ۴۴۳', 'HTTPS name (Altare: Network → Domains → HTTPS, e.g. panel.example.com) — panel, subscription and WS/HU configs on https :443'), 'text'], ['xhttpOnEdge', L('XHTTP روی دامنهٔ HTTPS (HTTP/2 + packet-up، پیش‌فرض روشن؛ XHTTP همیشه روی IP:پورت مستقیم هم هست)', 'XHTTP on HTTPS domain (HTTP/2 + packet-up, default on; XHTTP is always on direct IP:port too)'), 'bool'], ['directDomain', L('نام مستقیم (رکورد A، مثل direct.example.com؛ در Altare: <name>.go.tryaltare.ai) — به جای IP برای کانفیگ‌های مستقیم و پروکسی تلگرام', 'Direct name (A record, e.g. direct.example.com; on Altare: <name>.go.tryaltare.ai) — used instead of the IP for direct configs and the Telegram proxy'), 'text'], ['supportUrl', L('لینک پشتیبانی برای اپ‌ها (اختیاری)', 'Support link for client apps (optional)'), 'text'], ['linkHost', L('آدرس عمومی در لینک‌ها (خالی = تشخیص خودکار)', 'Public host in links (empty = auto)'), 'text'], ['linkPort', L('پورت عمومی (۰ = خودکار)', 'Public port (0 = auto)'), 'number'], ['linkTls', L('آدرس عمومی TLS دارد (پشت HTTPS)', 'Public address uses TLS (behind HTTPS)'), 'bool'], ['remarkPrefix', L('پیشوند نام کانفیگ', 'Config name prefix'), 'text'], ['remarkFlag', L('پرچم کشور سرور در ابتدای نام کانفیگ (از روی IP سرور)', 'Server country flag at the start of config names (from the server IP)'), 'bool'], ['smartOrder', L('اتصال هوشمند: مرتب‌سازی کانفیگ‌های اشتراک بر اساس امتیاز بنچمارک (پیش‌فرض خاموش)', 'Smart Connection: order subscription configs by benchmark score (default off)'), 'bool'], ['benchTarget', L('هدف بنچمارک (خالی = https://speed.cloudflare.com)', 'Benchmark target (empty = https://speed.cloudflare.com)'), 'text'], ['subUpdateHours', L('بازهٔ به‌روزرسانی اشتراک در اپ (ساعت)', 'Client refresh interval (hours)'), 'number'], ['fragmentPackets', L('Fragment: بسته‌ها (packets)', 'Fragment packets'), 'text'], ['fragmentLength', L('Fragment: طول (length)', 'Fragment length'), 'text'], ['fragmentInterval', L('Fragment: فاصله (interval)', 'Fragment interval'), 'text']]} />
+      <TransportRouting can={can} />
+      </>}
       {tab === 'security' && <Security />}
       {tab === 'admins' && <Admins />}
       {tab === 'maintenance' && <Maintenance />}
@@ -45,6 +48,60 @@ export function SettingsPage({ can, onChanged }: { can: Can; onChanged: () => vo
         ['cooldownMinutes', L('Cooldown (دقیقه)', 'Cooldown (minutes)'), 'number']
       ]} />}
     </div>
+  );
+}
+
+/**
+ * Per-transport address routing: which address each transport uses. The numbers on the right are measured from
+ * the configs the panel really generates (GET /api/admin/addressing), so a route that yields nothing is visible
+ * instead of silently emptying a subscription.
+ */
+function TransportRouting({ can }: { can: Can }) {
+  const { data, reload } = useApi<any>('/api/admin/addressing');
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  if (!data) return <Loading />;
+  const ro = !can('settings.write');
+  const names: Record<string, string> = { both: L('هر دو (دامنه + IP)', 'both (domain + IP)'), edge: L('فقط دامنهٔ HTTPS روی ۴۴۳', 'HTTPS name only on 443'), direct: L('فقط IP مستقیم', 'direct IP only') };
+  const save = async (t: string, v: string) => {
+    setBusy(t);
+    try {
+      const routes: Record<string, string> = { ...data.routes, [t]: v };
+      const cleaned = Object.fromEntries(Object.entries(routes).filter(([, x]) => x !== 'both'));
+      await put('/api/admin/settings/network', { transportRoutes: cleaned });
+      reload();
+      toast(L('ذخیره شد', 'Saved'));
+    } catch (e) { toast((e as Error).message, 'bad'); } finally { setBusy(null); }
+  };
+  return (
+    <Card
+      title={L('آدرس هر ترنسپورت (جداسازی دامنهٔ HTTPS از IP مستقیم)', 'Address per transport (HTTPS name vs direct IP)')}
+    >
+      <p className="mb-2 text-xs text-muted">{L(`دامنهٔ HTTPS: ${data.httpsName ?? 'تنظیم نشده'} · آدرس مستقیم: ${data.directAddress ?? 'نامشخص'}`, `HTTPS name: ${data.httpsName ?? 'not set'} · direct address: ${data.directAddress ?? 'unknown'}`)}</p>
+      <p className="mb-3 text-xs text-muted">
+        {L('پیش‌فرض وقتی نام HTTPS تنظیم شده باشد: WS / HTTPUpgrade / XHTTP فقط از دامنهٔ HTTPS روی پورت ۴۴۳ می‌آیند (لینک مردهٔ http ساخته نمی‌شود) و TCP خام، gRPC و REALITY روی IP مستقیم می‌مانند چون لبهٔ HTTPS آن‌ها را عبور نمی‌دهد. کانفیگ‌های کاربران هنگام درخواست ساخته می‌شوند، پس تغییر اینجا لینک‌های جدید را عوض می‌کند و نیازی به مهاجرت نیست.',
+           'Default with an HTTPS name: WS / HTTPUpgrade / XHTTP come only from the HTTPS name on port 443 (no dead http duplicate); raw TCP, gRPC and REALITY stay on the direct IP because the HTTPS edge cannot carry them. User configs are generated per request, so changing this changes new links without a migration.')}
+      </p>
+      <div className="space-y-2">
+        {data.transports.map((t: any) => (
+          <div key={t.transport} className="flex flex-wrap items-center gap-2 rounded-lg border border-line/60 p-2 text-sm">
+            <code className="w-24 text-xs">{t.transport}</code>
+            <Select disabled={ro || busy === t.transport} value={t.policy} onChange={(e) => save(t.transport, e.target.value)} className="w-48">
+              {['both', 'edge', 'direct'].map((v) => <option key={v} value={v}>{names[v]}</option>)}
+            </Select>
+            <Badge tone={t.httpsConfigs ? 'ok' : 'default'}>https {t.httpsConfigs}</Badge>
+            <Badge tone={t.directConfigs ? 'ok' : 'default'}>direct {t.directConfigs}</Badge>
+            <span className="text-xs text-muted">{t.inbounds === 0 ? L('اینباندی ندارد', 'no inbound') : L(`${t.inbounds} اینباند`, `${t.inbounds} inbound`)}</span>
+            <span className="ltr text-xs text-muted">{t.servers.map((s: any) => `${s.name}${s.address ? ` (${s.address}:${s.port})` : ' (—)'}`).join(' · ')}</span>
+          </div>
+        ))}
+      </div>
+      {data.warnings.length > 0 && (
+        <div className="mt-3 space-y-1 rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
+          {data.warnings.map((w: string) => <div key={w}>{w}</div>)}
+        </div>
+      )}
+    </Card>
   );
 }
 

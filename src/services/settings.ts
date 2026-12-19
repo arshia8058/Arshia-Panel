@@ -37,6 +37,11 @@ export const networkSettingsSchema = z.object({
   /** Offer XHTTP on the HTTPS name too (TLS + ALPN h2 to the edge, packet-up: the mode every CDN passes). On by default;
    *  turn it off to serve only WS, WS-0RTT, HTTPUpgrade (and SS-WS) there. Direct IP:port XHTTP is unaffected. */
   xhttpOnEdge: z.boolean().default(true),
+  /** Per-transport address policy: which server the panel uses for a transport — 'both' (default, today's behaviour),
+   *  'edge' (only the HTTPS name in front of the panel) or 'direct' (only the direct IP:port / DIRECT_DOMAIN).
+   *  Lets WS/XHTTP/HTTPUpgrade move to the HTTPS name while raw TCP, gRPC or REALITY stay on the direct IP, without
+   *  touching each server's own address. Unknown keys/values fall back to 'both' when read. */
+  transportRoutes: z.record(z.string(), z.enum(['both', 'edge', 'direct'])).default({}),
   /** Optional support link sent to client apps (support-url header). */
   supportUrl: z.string().trim().max(300).regex(/^$|^(https?:\/\/|tg:\/\/)\S+$/, 'http(s):// or tg:// link').default(''),
   /** Put the server's country flag (emoji, from a runtime GeoIP lookup) in front of the server name in config names. */

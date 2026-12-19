@@ -78,6 +78,10 @@ export interface ConfigEntry {
   params: Record<string, any>;
   /** Set when the entry came from a remote node instead of this panel: the node it belongs to. */
   source?: { nodeId: number; nodeName: string; location: string | null };
+  /** Which kind of local server produced this entry (unset for node entries and hand-built ones). Reported by
+   *  the addressing report so https/direct counts say which side of the routing an entry came from, even when
+   *  the direct server itself terminates TLS (linkTls). */
+  serverKind?: 'auto' | 'https' | 'custom';
 }
 
 export interface ProtocolAdapter {
