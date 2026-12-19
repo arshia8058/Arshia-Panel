@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.21.0] - 2026-12-19
+Address routing by transport: when the plain HTTP address is filtered, the panel no longer hands out dead links.
+
+- **Problem:** every enabled server produced a config for every inbound it could carry, so the subscription held both the `https://name:443` variant and the plain `Direct` (HTTP, panel port) variant of WS / HTTPUpgrade / XHTTP. Once the HTTP address is blocked half the list is dead, and there was no way to say "WS over HTTPS, TCP over the direct IP".
+- **`servers.transports`** (migration 20, additive, default `[]` = all): a server can be scoped to the transports it really carries; enforced per inbound and editable on the Servers page.
+- **`settings.network.transportRoutes`** — per transport `both` | `edge` | `direct` (Settings → Network → *Address per transport*). With an HTTPS name configured the default is `edge` for the transports the edge can carry (`ws`, `httpupgrade`, `xhttp` when `xhttpOnEdge`), so those configs come only as `https://name:443`; without an HTTPS name, and for `raw` / `gRPC` / `REALITY`, it stays `both`. REALITY inbounds are never steered by the policy. An explicit `both` restores the duplicates.
+- **`GET /api/admin/addressing`** (`dashboard.read`): per transport the policy, edge capability, the addresses that serve it, https/direct config counts **measured from the generated configs**, and warnings (edge routed for a transport the edge cannot carry, HTTPS name missing, HTTPS/Direct server disabled). The catalog carries the same warnings. No new migration, no protocol or transport removed.
+- **Pinned configurations** (Configurations page) follow their server's transport scope and the policy; an explicit `overrides.address` stays standalone so existing overrides keep working.
+- **Sponsored channel (MTProto ad tag):** `POST /api/admin/mtproto/sponsored-check` runs the real path (tag → ME config → middle-proxy pick → nonce + handshake) and the MTProto page shows each stage with its own result, plus a 4-step setup guide; the direct-relay handoff after a failed middle-proxy attempt now removes the handlers it installed and clears the idle timer. `docs/SPONSORED-CHANNEL.md` is the text guide. Protocol side, the WS 0-RTT early-data link and Clash raw-TCP output changed on the protocol branch.
+- **Tests:** new `tests/integration/addressing.test.ts` (11: default https-only with port 443, explicit `both`, edge/direct per transport, edge-incapable `raw` + warning, measured report, custom server scope, invalid transport rejected, pinned configuration out of scope, `linkTls` counting, disabled-HTTPS warning). Full non-proxy suite **76 files / 643 passed, 23 skipped**; typecheck + build green.
+- **Not verified here:** no real client connected over a real domain/edge; the middle proxy handshake was only exercised against the fake ME in the unit suite; the UI was typechecked/built, not clicked in a browser; the CDN behaviour of XHTTP over the edge is untested.
+
 ## [1.20.0] - 2026-12-17
 Multi-node, actually: a node now has its own real country, its own users, and can serve a user **without** the main server.
 
