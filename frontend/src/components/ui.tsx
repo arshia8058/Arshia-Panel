@@ -492,7 +492,10 @@ export function SearchInput({ value, onChange, placeholder }: { value: string; o
 /** Country of a server from the panel's runtime GeoIP lookup: a bundled SVG flag (emoji flags do not render on
  *  Windows), or an honest "unknown" / "looking up" marker. */
 export function Flag({ c, withName = false }: { c?: { code: string | null; name?: string | null; state?: string } | null; withName?: boolean }) {
-  const code = c?.code && /^[a-z]{2}$/.test(c.code) ? c.code : null;
+  // Codes arrive in either case (declared locations are stored uppercase, GeoIP lowercase);
+  // the bundled flag files are lowercase, so normalise before validating / building the src.
+  const lower = c?.code?.toLowerCase();
+  const code = lower && /^[a-z]{2}$/.test(lower) ? lower : null;
   const label = code ? c?.name || code.toUpperCase() : c?.state === 'pending' ? L('در حال تشخیص کشور', 'locating…') : L('کشور نامشخص', 'country unknown');
   return (
     <span className="inline-flex items-center gap-1.5 align-middle" title={label}>

@@ -88,7 +88,7 @@ export function UpdatePanel() {
   const check = async () => {
     setChecking(true);
     try {
-      const r = await post('/api/admin/update/check');
+      const r = await post('/api/admin/update/check', {}, { timeoutMs: 60_000 });
       toast(r.newer ? `نسخهٔ جدید ${r.latest.version} موجود است` : 'شما آخرین نسخه را دارید');
     } catch (e) {
       toast((e as Error).message, 'bad');
@@ -108,7 +108,7 @@ export function UpdatePanel() {
     if (!ok) return;
     setBusy(true);
     try {
-      await post('/api/admin/update/install', { version: v, force: force || undefined });
+      await post('/api/admin/update/install', { version: v, force: force || undefined }, { timeoutMs: 300_000 });
       setFast(true);
     } catch (e) {
       toast((e as Error).message, 'bad');
@@ -146,7 +146,7 @@ export function UpdatePanel() {
     if (!ok) return;
     setBusy(true);
     try {
-      await post('/api/admin/update/rollback', { backupId: b.id });
+      await post('/api/admin/update/rollback', { backupId: b.id }, { timeoutMs: 300_000 });
       setFast(true);
     } catch (e) {
       toast((e as Error).message, 'bad');

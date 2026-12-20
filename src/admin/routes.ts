@@ -1707,9 +1707,23 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       };
     });
 
-    // Draft test: proves the credentials and the URL *before* anything is stored.
+    // Draft test: proves the credentials and the URL *before* anything is stored. With `nodeId` (editing an
+    // existing node) empty fields fall back to the stored node, so the password may be omitted — the form
+    // never receives it back and cannot resend it.
     s.post('/api/admin/nodes/test', { preHandler: perm('servers.manage') }, async (req) => {
-      const b = parseBody(z.object({ url: z.string().trim().min(8).max(500), username: z.string().trim().min(1).max(64), password: z.string().min(1).max(256) }), req.body);
+      const b = parseBody(
+        z
+          .object({
+            url: z.string().trim().min(8).max(500).optional(),
+            username: z.string().trim().min(1).max(64).optional(),
+            password: z.string().min(1).max(256).optional(),
+            nodeId: z.number().int().positive().optional()
+          })
+          .refine((v) => v.nodeId !== undefined || (!!v.url && !!v.username && !!v.password), {
+            message: 'آدرس، نام کاربری و رمز برای تست لازم است / url, username and password are required to test'
+          }),
+        req.body
+      );
       try {
         return await ctx.nodes.testDraft(b);
       } catch (e) {

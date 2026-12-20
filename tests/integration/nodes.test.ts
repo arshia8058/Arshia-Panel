@@ -66,9 +66,9 @@ describe('multi-node registry', () => {
     expect(String(r.json.error)).toMatch(/رمز|credential/i);
   });
 
-  it('refuses a non-https public target (SSRF guard)', async () => {
+  it('refuses an http public target without an explicit port', async () => {
     const a = api(main.app, cookie);
-    // http to a non-private literal: rejected even though private targets are allowed in this test
+    // http to a public literal is allowed only with an explicit port (v1.20.1); without one it is refused
     const r = await a('POST', '/api/admin/nodes/test', { url: 'http://93.184.216.34', username: 'x', password: 'y' });
     expect(r.status).toBe(400);
     expect(String(r.json.error)).toMatch(/HTTPS|http/i);

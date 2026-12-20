@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { compact, fa, fa1 } from '../lib/format';
 
 const smartFormat = (n: number) => (Math.abs(n) < 10 ? fa1(n) : compact(n));
@@ -9,8 +9,9 @@ export interface Series {
   color: string; // css color, e.g. rgb(var(--accent))
 }
 
-/** Lightweight SVG area/line chart (no external chart library). */
-export function AreaChart({ data, series, height = 180, xLabel, yFormat = smartFormat }: { data: Array<Record<string, number>>; series: Series[]; height?: number; xLabel: (t: number) => string; yFormat?: (n: number) => string }) {
+/** Lightweight SVG area/line chart (no external chart library). Memoised: dashboards poll every
+ *  few seconds and re-render whole trees; the chart only needs to redraw when its data changes. */
+export const AreaChart = memo(function AreaChart({ data, series, height = 180, xLabel, yFormat = smartFormat }: { data: Array<Record<string, number>>; series: Series[]; height?: number; xLabel: (t: number) => string; yFormat?: (n: number) => string }) {
   const [hover, setHover] = useState<number | null>(null);
   const W = 600;
   const H = height;
@@ -87,10 +88,10 @@ export function AreaChart({ data, series, height = 180, xLabel, yFormat = smartF
       </div>
     </div>
   );
-}
+});
 
 /** Horizontal bars for ranked lists. */
-export function BarList({
+export const BarList = memo(function BarList({
   items,
   format = compact,
   color
@@ -120,7 +121,7 @@ export function BarList({
       ))}
     </ul>
   );
-}
+});
 
 export function Ring({ value, label, tone = 'rgb(var(--accent))' }: { value: number; label: string; tone?: string }) {
   const r = 34;

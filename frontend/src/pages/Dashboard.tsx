@@ -1,25 +1,78 @@
+import { Suspense, lazy, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useApi } from '../lib/hooks';
 import { Badge, ErrorBanner, Loading, PageHeader, cx } from '../components/ui';
+import { Icon } from '../components/icons';
 import { AreaChart, BarList } from '../components/charts';
 import { L } from '../lib/i18n';
 import { bytes, ago, duration, fa, timeOnly } from '../lib/format';
 import { StatusLabel } from '../lib/common';
-import { PortsPanel, ResourcesPanel } from './Resources';
+
+// Resources/ports are heavy and poll on their own; they load (and start polling) only when
+// their collapsible section is first opened, not on every dashboard visit.
+const ResourcesPanel = lazy(() => import('./Resources').then((m) => ({ default: m.ResourcesPanel })));
+const PortsPanel = lazy(() => import('./Resources').then((m) => ({ default: m.PortsPanel })));
+
+const formatFa = (n: number) => fa(n);
+
+/**
+ * A collapsed-by-default details section. The summary line keeps the key numbers visible so
+ * decluttering never hides information; children mount only while open (so lazy panels inside
+ * neither download nor poll until asked). Nothing is remembered between visits.
+ */
+function Collapsible({ title, summary, children }: { title: string; summary?: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="card overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-s2/50"
+      >
+        <span className="min-w-0 truncate text-[13px] font-semibold text-fg">{title}</span>
+        {summary ? <span className="ms-auto shrink-0 truncate text-[11.5px] text-fg3 num">{summary}</span> : null}
+        <Icon name="down" className={cx('h-4 w-4 shrink-0 text-fg4 transition-transform duration-200', open && 'rotate-180')} />
+      </button>
+      {open && <div className="space-y-4 border-t border-line-soft p-4">{children}</div>}
+    </section>
+  );
+}
 
 export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
   const { data: d, error, reload } = useApi<any>('/api/admin/dashboard', { interval: 15_000 });
+  // Hooks stay above the early returns below (hook order must not change when data arrives).
+  const health = useMemo(() => (d?.health ?? []).map((h: any) => ({ t: h.ts, cpu: h.cpu_pct, conns: h.conns })), [d?.health]);
+  const mix = useMemo(() => (d?.protocolDistribution ?? []).map((p: any) => ({ label: p.protocol, value: p.users })), [d?.protocolDistribution]);
+  const chartSeries = useMemo(
+    () => [
+      { key: 'cpu', label: 'CPU %', color: 'rgb(var(--accent))' },
+      { key: 'conns', label: L('اتصال', 'conns'), color: 'rgb(var(--accent2))' }
+    ],
+    []
+  );
+  // Each protocol keeps one recognisable colour. The neon green stays the product identity, so these are
+  // category markers only — the reading order of the chart is still "green first, then everything else".
+  const protocolColor = useMemo(
+    () => (label: string) =>
+      (({ vless: 'rgb(var(--accent))', vmess: 'rgb(var(--accent2))', trojan: 'rgb(var(--accent3))', shadowsocks: 'rgb(var(--accent4))', mtproto: 'rgb(var(--warn))', sudoku: 'rgb(var(--accent3))' } as Record<string, string>)[
+        String(label).toLowerCase()
+      ] ?? 'rgb(var(--line-strong))'),
+    []
+  );
   if (error && !d) return <ErrorBanner error={error} onRetry={reload} />;
   if (!d) return <Loading />;
   const u = d.users;
   const traffic = bytes(d.traffic30d.up + d.traffic30d.down);
-  const health = (d.health ?? []).map((h: any) => ({ t: h.ts, cpu: h.cpu_pct, conns: h.conns }));
-  const mix = (d.protocolDistribution ?? []).map((p: any) => ({ label: p.protocol, value: p.users }));
-  // Each protocol keeps one recognisable colour. The neon green stays the product identity, so these are
-  // category markers only — the reading order of the chart is still "green first, then everything else".
-  const protocolColor = (label: string) =>
-    (({ vless: 'rgb(var(--accent))', vmess: 'rgb(var(--accent2))', trojan: 'rgb(var(--accent3))', shadowsocks: 'rgb(var(--accent4))', mtproto: 'rgb(var(--warn))', sudoku: 'rgb(var(--accent3))' } as Record<string, string>)[
-      String(label).toLowerCase()
-    ] ?? 'rgb(var(--line-strong))');
+  const xrayState = d.services?.xray?.state;
+  // Services count from the real states (was a hardcoded 3/4): xray running, mtproto running,
+  // bot enabled, public address actually detected (not the fallback).
+  const servicesUp = [
+    xrayState === 'running',
+    !!d.services?.mtproto?.running,
+    !!d.services?.bot?.enabled,
+    !!(d.services?.publicAddress?.url && d.services.publicAddress.source !== 'fallback')
+  ].filter(Boolean).length;
   const total = Math.max(1, u.total);
   const seg = (n: number) => `${(n / total) * 100}%`;
 
@@ -36,8 +89,8 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
         {[
           {
             k: L('هستهٔ Xray', 'Xray core'),
-            v: d.services?.xray === 'running' ? L('در حال اجرا', 'Running') : d.services?.xray === 'stopped' ? L('متوقف', 'Stopped') : L('نامشخص', 'Unknown'),
-            tone: d.services?.xray === 'running' ? 'ok' : d.services?.xray === 'stopped' ? 'bad' : 'warn',
+            v: xrayState === 'running' ? L('در حال اجرا', 'Running') : xrayState === 'stopped' ? L('متوقف', 'Stopped') : L('نامشخص', 'Unknown'),
+            tone: xrayState === 'running' ? 'ok' : xrayState === 'stopped' ? 'bad' : 'warn',
             hint: d.version ? `v${d.version}` : ''
           },
           { k: L('اتصال‌های فعال', 'Active connections'), v: fa(d.activeTunnels ?? 0), tone: 'accent', hint: L(`${fa(d.online?.count ?? 0)} کاربر آنلاین`, `${fa(d.online?.count ?? 0)} users online`) },
@@ -83,15 +136,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             </div>
 
             <div className="mt-3">
-              <AreaChart
-                data={health}
-                series={[
-                  { key: 'cpu', label: 'CPU %', color: 'rgb(var(--accent))' },
-                  { key: 'conns', label: L('اتصال', 'conns'), color: 'rgb(var(--accent2))' }
-                ]}
-                height={172}
-                xLabel={timeOnly}
-              />
+              <AreaChart data={health} series={chartSeries} height={172} xLabel={timeOnly} />
             </div>
           </section>
 
@@ -161,7 +206,13 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             </div>
           </section>
         </div>
+      </div>
 
+      <Collapsible
+        title={L('جزئیات بیشتر · نشست‌ها، سرویس‌ها و پروتکل‌ها', 'More details · sessions, services & protocols')}
+        summary={L(`سرویس‌ها ${fa(servicesUp)}/۴ · ${fa(d.configs)} کانفیگ`, `services ${fa(servicesUp)}/4 · ${fa(d.configs)} configs`)}
+      >
+        <div className="board">
         {/* ---------- band 1b: live sessions ---------- */}
         <div className="band">
           <section className="cell">
@@ -222,7 +273,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
                 <span className="mk">Vitals</span>
                 <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('سرویس‌ها', 'Services')}</h2>
               </div>
-              <span className="font-mono text-[11px] text-fg3/70">3/4</span>
+              <span className="font-mono text-[11px] text-fg3/70">{servicesUp}/4</span>
             </div>
             <div className="ledger mt-2">
               <div>
@@ -266,13 +317,13 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             <span className="mk">Protocol mix · users</span>
             <h2 className="mt-1 text-[13.5px] font-semibold text-fg">{L('توزیع پروتکل', 'Distribution')}</h2>
             <div className="mt-3">
-              <BarList items={mix} format={(n) => fa(n)} color={protocolColor} />
+              <BarList items={mix} format={formatFa} color={protocolColor} />
             </div>
           </section>
         </div>
 
-        {/* ---------- band 3: protocols · activity · notifications ---------- */}
-        <div className="band lg:grid-cols-2 xl:grid-cols-[1.25fr_1fr_1fr]">
+        {/* ---------- protocols ---------- */}
+        <div className="band">
           <section className="cell">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -295,7 +346,17 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
               ))}
             </div>
           </section>
+        </div>
+        </div>
+      </Collapsible>
 
+      <Collapsible
+        title={L('جزئیات بیشتر · رویدادها و اعلان‌ها', 'More details · activity & notifications')}
+        summary={d.notifications.unread ? L(`${fa(d.notifications.unread)} اعلان خوانده‌نشده`, `${fa(d.notifications.unread)} unread`) : L('اعلان خوانده‌نشده‌ای نیست', 'no unread notifications')}
+      >
+        <div className="board">
+        {/* ---------- activity · notifications ---------- */}
+        <div className="band lg:grid-cols-2">
           <section className="cell">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -322,8 +383,7 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
               )}
             </div>
           </section>
-
-          <section className="cell lg:col-span-2 xl:col-span-1">
+          <section className="cell">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <span className="mk">Alerts</span>
@@ -347,11 +407,19 @@ export function DashboardPage({ navigate }: { navigate: (r: string) => void }) {
             </div>
           </section>
         </div>
-      </div>
+        </div>
+      </Collapsible>
 
-      {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} location={d.location} />}
-      <ResourcesPanel />
-      <PortsPanel />
+      <Collapsible
+        title={L('جزئیات بیشتر · مشخصات، منابع و پورت‌های سرور', 'More details · server specs, resources & ports')}
+        summary={d.specs ? L(`${fa(d.specs.cores)} هسته · رم ${fa(Math.round(((d.specs.memUsed ?? d.specs.memTotal - d.specs.memFree) / Math.max(1, d.specs.memTotal)) * 100))}٪`, `${fa(d.specs.cores)} cores · RAM ${fa(Math.round(((d.specs.memUsed ?? d.specs.memTotal - d.specs.memFree) / Math.max(1, d.specs.memTotal)) * 100))}%`) : undefined}
+      >
+        {d.specs && <SpecsCard s={d.specs} rss={d.system.rss} location={d.location} />}
+        <Suspense fallback={<Loading />}>
+          <ResourcesPanel />
+          <PortsPanel />
+        </Suspense>
+      </Collapsible>
     </div>
   );
 }
@@ -413,7 +481,8 @@ export function SpecsCard({ s, rss, location }: { s: any; rss: number; location?
 
 /** country flag row used inside the specs grid */
 function FlagRow({ c }: { c: any }) {
-  const code = c?.code && /^[a-z]{2}$/.test(c.code) ? c.code : null;
+  const lower = c?.code?.toLowerCase();
+  const code = lower && /^[a-z]{2}$/.test(lower) ? lower : null;
   return (
     <span className="inline-flex items-center gap-1.5">
       {code ? (

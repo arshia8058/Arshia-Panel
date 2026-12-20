@@ -227,32 +227,70 @@ export class NodeService {
    * configs silently disappeared. One session per node is also simply faster.
    */
   private readonly sessions = new Map<number, { base: string; cookie: string; at: number }>();
+  /** Logins already in flight, so concurrent callers share one login instead of stampeding the remote. */
+  private readonly loginsInFlight = new Map<number, Promise<remote.RemoteSession>>();
   private static readonly SESSION_TTL = 5 * 60_000;
 
-  private async session(n: NodeRow, password?: string): Promise<remote.RemoteSession> {
+  private async sessionWithMeta(n: NodeRow, password?: string): Promise<{ session: remote.RemoteSession; fromCache: boolean }> {
     if (!password) {
       const c = this.sessions.get(n.id);
-      if (c && Date.now() - c.at < NodeService.SESSION_TTL) return { base: c.base, cookie: c.cookie };
+      if (c && Date.now() - c.at < NodeService.SESSION_TTL) return { session: { base: c.base, cookie: c.cookie }, fromCache: true };
+      const pending = this.loginsInFlight.get(n.id);
+      if (pending) return { session: await pending, fromCache: false };
+      const login = (async () => {
+        const s = await remote.login(this.endpoint(n));
+        this.sessions.set(n.id, { base: s.base, cookie: s.cookie, at: Date.now() });
+        return s;
+      })();
+      this.loginsInFlight.set(n.id, login);
+      try {
+        return { session: await login, fromCache: false };
+      } finally {
+        // Only clear our own entry; a newer login may already have replaced it.
+        if (this.loginsInFlight.get(n.id) === login) this.loginsInFlight.delete(n.id);
+      }
     }
+    // An explicit password (create/update discovery) bypasses the cache and the dedupe, but its session is
+    // still stored: it is the freshest proof those credentials work.
     const s = await remote.login(this.endpoint(n, password));
     this.sessions.set(n.id, { base: s.base, cookie: s.cookie, at: Date.now() });
-    return s;
+    return { session: s, fromCache: false };
+  }
+
+  private async session(n: NodeRow, password?: string): Promise<remote.RemoteSession> {
+    return (await this.sessionWithMeta(n, password)).session;
   }
 
   private forgetSession(id: number): void {
     this.sessions.delete(id);
   }
 
-  /** Run one remote call; a rejected session is re-established once (the remote restarted, or the cookie expired). */
+  /** Forget only if the cache still holds the cookie that just failed (a concurrent caller may have renewed it). */
+  private forgetSessionIf(id: number, cookie: string): void {
+    if (this.sessions.get(id)?.cookie === cookie) this.sessions.delete(id);
+  }
+
+  /**
+   * Run one remote call. A *cached* session the remote rejects is re-established and retried exactly once
+   * (the remote restarted, or the cookie expired). A session logged in fresh for this call that is rejected
+   * is not retried: the credentials or permission are the problem, and a second login only feeds the remote's
+   * rate limit. Either way the bad cookie leaves the cache so the next call logs in again.
+   */
   private async withSession<T>(n: NodeRow, fn: (s: remote.RemoteSession) => Promise<T>): Promise<T> {
+    const first = await this.sessionWithMeta(n);
     try {
-      return await fn(await this.session(n));
+      return await fn(first.session);
     } catch (e) {
-      if (e instanceof NodeError && e.kind === 'auth' && this.sessions.has(n.id)) {
-        this.forgetSession(n.id);
-        return fn(await this.session(n));
+      if (!(e instanceof NodeError) || e.kind !== 'auth') throw e;
+      this.forgetSessionIf(n.id, first.session.cookie);
+      if (!first.fromCache) throw e;
+      const fresh = await this.sessionWithMeta(n);
+      try {
+        return await fn(fresh.session);
+      } catch (e2) {
+        if (e2 instanceof NodeError && e2.kind === 'auth') this.forgetSessionIf(n.id, fresh.session.cookie);
+        throw e2;
       }
-      throw e;
     }
   }
 
@@ -260,16 +298,22 @@ export class NodeService {
 
   async create(input: NodeInput, actor: string, ip?: string | null): Promise<NodePublic> {
     const now = Date.now();
-    const url = String(input.url || '').trim();
+    // Normalise first, and store/check the normalised form: https://host/ and https://host are one node,
+    // and a raw spelling stored as-is would dodge the duplicate check (and the unique index).
+    const url = await remote.normaliseNodeUrl(String(input.url || ''), this.allowPrivate);
     if (this.d.db.prepare('SELECT id FROM nodes WHERE url = ?').get(url)) throw new NodeError('این آدرس قبلاً ثبت شده است / this panel URL is already registered', 'url');
-    // Validate the address (and its DNS answers) before a row exists: the same rules every later call enforces.
-    await remote.normaliseNodeUrl(url, this.allowPrivate);
+    for (const l of input.locations ?? []) {
+      if (!/^[A-Za-z]{2}$/.test(String(l.code || '').trim())) throw new NodeError('کد کشور باید دو حرف باشد (مثلاً NL) / the location code must be two letters', 'url');
+    }
     const enc = this.d.box.encrypt(input.password ?? '');
-    const info = this.d.db
-      .prepare('INSERT INTO nodes(name, url, username, password_enc, kind, enabled, note, status, created_at, updated_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .run(String(input.name || '').trim(), url, input.username, enc, kindOf(input.kind), input.enabled === false ? 0 : 1, input.note ?? '', 'unknown', now, now, null);
-    const id = Number(info.lastInsertRowid);
-    for (const l of input.locations ?? []) this.addLocation(id, l.code, l.name, l.enabled);
+    let id = 0;
+    this.d.db.transaction(() => {
+      const info = this.d.db
+        .prepare('INSERT INTO nodes(name, url, username, password_enc, kind, enabled, note, status, created_at, updated_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(String(input.name || '').trim(), url, input.username, enc, kindOf(input.kind), input.enabled === false ? 0 : 1, input.note ?? '', 'unknown', now, now, null);
+      id = Number(info.lastInsertRowid);
+      for (const l of input.locations ?? []) this.addLocation(id, l.code, l.name, l.enabled);
+    })();
     this.op(id, null, 'create', true, input.name ?? '', actor, ip);
     // Discovery runs now, not on the operator's first click: a node that was just added must already report its
     // real country, its remote identity and whether it answers. A failure is stored, never thrown at the caller.
@@ -280,35 +324,81 @@ export class NodeService {
   async update(id: number, patch: Partial<NodeInput>, actor: string, ip?: string | null): Promise<NodePublic> {
     const n = this.get(id);
     if (!n) throw new NodeError('نود پیدا نشد / node not found');
-    const credsChanged = (patch.url !== undefined && patch.url !== n.url) || patch.username !== undefined || !!patch.password;
+    // Compare normalised-to-stored and value-to-value: the edit form resends url/username on every save, and
+    // treating an unchanged resend as a credential change wiped status/version and re-ran discovery (a login)
+    // for a note edit.
+    const normalisedUrl = patch.url !== undefined ? await remote.normaliseNodeUrl(patch.url, this.allowPrivate) : undefined;
+    const urlChanged = normalisedUrl !== undefined && normalisedUrl !== n.url;
+    const usernameChanged = patch.username !== undefined && patch.username !== n.username;
+    const credsChanged = urlChanged || usernameChanged || !!patch.password;
+    if (urlChanged && this.d.db.prepare('SELECT id FROM nodes WHERE url = ? AND id <> ?').get(normalisedUrl, id)) {
+      throw new NodeError('این آدرس قبلاً ثبت شده است / this panel URL is already registered', 'url');
+    }
+    // Validate locations before anything is written.
+    const wantedLocations = patch.locations === undefined ? undefined : new Map<string, { code: string; name?: string; enabled?: boolean }>();
+    if (wantedLocations) {
+      for (const l of patch.locations!) {
+        const code = String(l.code || '').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(code)) throw new NodeError('کد کشور باید دو حرف باشد (مثلاً NL) / the location code must be two letters', 'url');
+        wantedLocations.set(code, { code, name: l.name, enabled: l.enabled });
+      }
+    }
     const sets: string[] = ['updated_at = ?'];
     const args: unknown[] = [Date.now()];
     if (patch.name !== undefined) { sets.push('name = ?'); args.push(patch.name); }
-    if (patch.url !== undefined && patch.url !== n.url) {
-      if (this.d.db.prepare('SELECT id FROM nodes WHERE url = ? AND id <> ?').get(patch.url, id)) throw new NodeError('این آدرس قبلاً ثبت شده است / this panel URL is already registered', 'url');
-      sets.push('url = ?'); args.push(patch.url);
-    }
+    if (urlChanged) { sets.push('url = ?'); args.push(normalisedUrl); }
     if (patch.username !== undefined) { sets.push('username = ?'); args.push(patch.username); }
     if (patch.password) { sets.push('password_enc = ?'); args.push(this.d.box.encrypt(patch.password)); }
     if (patch.kind !== undefined) { sets.push('kind = ?'); args.push(kindOf(patch.kind)); }
     if (patch.note !== undefined) { sets.push('note = ?'); args.push(patch.note); }
     if (patch.enabled !== undefined) { sets.push('enabled = ?'); args.push(patch.enabled ? 1 : 0); }
-    if (patch.url !== undefined || patch.username !== undefined || patch.password) {
-      // Credentials or address changed: the old verdict no longer applies. So does the old country — it belongs
-      // to the address, not to the row — so it is cleared and re-discovered instead of being shown for a new host.
-      sets.push("status = 'unknown'", 'version = NULL', 'last_error = NULL');
-      if (patch.url !== undefined) sets.push('ip = NULL', 'country_code = NULL', 'country_name = NULL', "geo_state = 'pending'", 'geo_at = NULL', 'public_url = NULL');
+    if (credsChanged) {
+      // Credentials or address really changed: the old verdict no longer applies. So does the old country — it
+      // belongs to the address, not to the row — so it is cleared and re-discovered instead of being shown for
+      // a new host. Geo is only cleared when the address itself changed.
+      sets.push("status = 'unknown'", 'version = NULL', 'last_error = NULL', 'last_error_kind = NULL');
+      if (urlChanged) sets.push('ip = NULL', 'country_code = NULL', 'country_name = NULL', "geo_state = 'pending'", 'geo_at = NULL', 'public_url = NULL');
     }
     args.push(id);
-    this.d.db.prepare(`UPDATE nodes SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+    this.d.db.transaction(() => {
+      this.d.db.prepare(`UPDATE nodes SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+      if (wantedLocations) this.replaceLocations(id, wantedLocations);
+    })();
     this.op(id, null, 'update', true, '', actor, ip);
     // A new address or new credentials are only useful once they were really tried; otherwise the row would keep
     // saying "unknown" until someone remembers to press Test.
-    if (credsChanged && (patch.password || patch.username !== undefined || patch.url !== undefined)) {
+    if (credsChanged) {
       this.forgetSession(id);
       await this.discover(id, actor, ip, patch.password);
     }
     return this.publicView(this.get(id)!);
+  }
+
+  /**
+   * Replace a node's location set by diffing on code, inside the caller's transaction. Kept codes keep their
+   * row id, so `user_nodes.location_id` assignments survive an edit (that column has no FK, so deleting and
+   * re-inserting every row would silently orphan assignments); removed codes are deleted and their assignments
+   * unlinked explicitly.
+   */
+  private replaceLocations(nodeId: number, wanted: Map<string, { code: string; name?: string; enabled?: boolean }>): void {
+    const existing = this.locations(nodeId);
+    const byCode = new Map(existing.map((l) => [l.code.toUpperCase(), l]));
+    for (const l of existing) {
+      if (!wanted.has(l.code.toUpperCase())) {
+        this.d.db.prepare('UPDATE user_nodes SET location_id = NULL, updated_at = ? WHERE location_id = ?').run(Date.now(), l.id);
+        this.d.db.prepare('DELETE FROM node_locations WHERE id = ?').run(l.id);
+      }
+    }
+    for (const w of wanted.values()) {
+      const cur = byCode.get(w.code);
+      if (cur) {
+        this.d.db.prepare('UPDATE node_locations SET name = ?, enabled = ? WHERE id = ?')
+          .run(w.name ?? cur.name, w.enabled === undefined ? cur.enabled : w.enabled ? 1 : 0, cur.id);
+      } else {
+        this.d.db.prepare('INSERT INTO node_locations(node_id, code, name, enabled, created_at) VALUES (?,?,?,?,?)')
+          .run(nodeId, w.code, w.name ?? '', w.enabled === false ? 0 : 1, Date.now());
+      }
+    }
   }
 
   /** Removing a node never touches the local users or their traffic: only the link rows go away. */
@@ -334,8 +424,21 @@ export class NodeService {
 
   // ---------- connectivity & discovery ----------
 
-  async testDraft(input: { url: string; username: string; password: string }): Promise<{ ok: true; url: string; version: string | null; instanceName: string | null; role: string | null; permissions: string[]; country: NodePublic['country']; ip: string | null; geoState: NodePublic['geoState'] }> {
-    const ep: remote.NodeEndpoint = { url: input.url, username: input.username, password: input.password, allowPrivate: this.allowPrivate };
+  /**
+   * Test unsaved credentials. With `nodeId` (the edit form) any field left empty falls back to the stored
+   * node — above all the password, which the form never receives back and so cannot resend.
+   */
+  async testDraft(input: { url?: string; username?: string; password?: string; nodeId?: number }): Promise<{ ok: true; url: string; version: string | null; instanceName: string | null; role: string | null; permissions: string[]; country: NodePublic['country']; ip: string | null; geoState: NodePublic['geoState'] }> {
+    let { url, username, password } = input;
+    if (input.nodeId !== undefined) {
+      const n = this.get(input.nodeId);
+      if (!n) throw new NodeError('نود پیدا نشد / node not found');
+      url = url?.trim() ? url : n.url;
+      username = username?.trim() ? username : n.username;
+      password = password ? password : this.d.box.decrypt(n.password_enc);
+    }
+    if (!url?.trim() || !username?.trim() || !password) throw new NodeError('آدرس، نام کاربری و رمز برای تست لازم است / url, username and password are required to test', 'url');
+    const ep: remote.NodeEndpoint = { url, username, password, allowPrivate: this.allowPrivate };
     const r = await remote.testConnection(ep);
     // A draft has no row yet: look the destination up directly so the form can show the country before saving.
     const loc = await this.locate(r.url, null, r.info);
@@ -372,6 +475,8 @@ export class NodeService {
     } catch (e) {
       const msg = (e as Error).message;
       const kind = e instanceof NodeError ? e.kind : 'api';
+      // A rejected session must not stay cached, or every later test reuses the same dead cookie.
+      if (kind === 'auth') this.forgetSession(id);
       this.d.db.prepare("UPDATE nodes SET status = 'error', last_error = ?, last_error_kind = ?, last_checked_at = ?, updated_at = ? WHERE id = ?").run(msg.slice(0, 400), kind, now, now, id);
       this.op(id, null, 'test', false, `[${kind}] ${msg}`, actor, ip);
       this.log('warn', `node #${id} unreachable (${kind}): ${msg}`);
@@ -468,14 +573,26 @@ export class NodeService {
   private async syncOne(user: { id: number; username: string; allowedProtocols: string[]; quotaBytes: number; expireAt: number | null }, a: AssignmentRow & { node: NodeRow | null; location: LocationRow | null }, actor: string, ip?: string | null): Promise<NodeSyncResult> {
     if (!a.node) return { nodeId: a.node_id, nodeName: '', location: null, ok: false, detail: 'نود حذف شده است / the node no longer exists' };
     if (!a.node.enabled) {
-      return this.result(a.node, a.location, false, 'نود غیرفعال است / the node is disabled');
+      // Record the verdict on the assignment too: returning early left a stale 'ok' in the UI forever.
+      const detail = 'نود غیرفعال است / the node is disabled';
+      this.d.db.prepare("UPDATE user_nodes SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").run(detail, Date.now(), a.id);
+      this.op(a.node_id, user.id, 'sync', false, detail, actor, ip);
+      return this.result(a.node, a.location, false, detail);
     }
     try {
       const secret = a.secret_enc ? this.d.box.decrypt(a.secret_enc) : randomToken(18);
+      if (!a.secret_enc) {
+        // Persist a freshly generated secret *before* the first upsert: if the remote creates the account and
+        // the answer is lost, the retry must reuse this password, not invent a new one for an account whose
+        // password nobody knows.
+        this.d.db.prepare('UPDATE user_nodes SET secret_enc = ?, updated_at = ? WHERE id = ?').run(this.d.box.encrypt(secret), Date.now(), a.id);
+      }
       const input = { username: user.username, password: secret, allowedProtocols: user.allowedProtocols, quotaBytes: user.quotaBytes, expireAt: user.expireAt };
+      // Survives a withSession retry: an id learned in the first attempt is the id the retry updates.
+      let knownRemoteId: number | null = a.remote_user_id;
       // One remote session for the whole operation, re-established once if the remote rejected the cached one.
       const { remoteId, configs } = await this.withSession(a.node, async (session) => {
-        let id = a.remote_user_id;
+        let id = knownRemoteId;
         let up = await remote.upsertUser(session, input, id);
         if (up.conflictUsername) {
           // The account already exists on that node under an id this panel never recorded (the node was linked
@@ -492,6 +609,13 @@ export class NodeService {
           up = again.conflictUsername ? await this.adoptByName(session, user.username, input) : again;
         }
         id = up.id;
+        if (id) {
+          // Persist the remote identity the moment it is known, before fetchConfigs: a failure there used to
+          // throw away the id, and the next sync created (or conflicted with) a second account.
+          knownRemoteId = id;
+          this.d.db.prepare('UPDATE user_nodes SET remote_user_id = ?, remote_username = ?, secret_enc = ?, updated_at = ? WHERE id = ?')
+            .run(id, user.username, this.d.box.encrypt(secret), Date.now(), a.id);
+        }
         const list = id ? await remote.fetchConfigs(session, id) : [];
         return { remoteId: id, configs: list };
       });

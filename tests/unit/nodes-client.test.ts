@@ -1,7 +1,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
-import { login, normaliseNodeUrl, NodeError } from '../../src/services/nodes/client.js';
+import { fetchUsers, identity, login, nodeInfo, normaliseNodeUrl, NodeError } from '../../src/services/nodes/client.js';
 
 /**
  * URL policy, redirects and timeouts, without any panel: a plain HTTP stub stands in for a hostile or
@@ -36,8 +36,34 @@ describe('node URL policy', () => {
     await expect(normaliseNodeUrl('https://127.0.0.1:8388', true)).resolves.toBe('https://127.0.0.1:8388');
   });
 
-  it('refuses http to a public address even when private targets are allowed', async () => {
-    await expect(normaliseNodeUrl('http://93.184.216.34', true)).rejects.toThrow(/HTTPS|http/);
+  it('accepts public http with an explicit port, https as before', async () => {
+    await expect(normaliseNodeUrl('http://93.184.216.34:2053', false)).resolves.toBe('http://93.184.216.34:2053');
+    await expect(normaliseNodeUrl('http://93.184.216.34:2053/base/', false)).resolves.toBe('http://93.184.216.34:2053/base');
+    await expect(normaliseNodeUrl('https://93.184.216.34', false)).resolves.toBe('https://93.184.216.34');
+    // An explicitly typed default port counts as a port (the URL parser would otherwise drop it), and it
+    // survives normalisation so the stored address passes the same rule on the next call.
+    await expect(normaliseNodeUrl('http://93.184.216.34:80', false)).resolves.toBe('http://93.184.216.34:80');
+  });
+
+  it('refuses http without a port, with the port message', async () => {
+    await expect(normaliseNodeUrl('http://93.184.216.34', true)).rejects.toThrow(/حتماً پورت/);
+    await expect(normaliseNodeUrl('http://93.184.216.34', false)).rejects.toThrow(/حتماً پورت/);
+    await expect(normaliseNodeUrl('http://127.0.0.1', true)).rejects.toThrow(/حتماً پورت/);
+  });
+
+  it('still blocks private http unless allowed, port or not', async () => {
+    await expect(normaliseNodeUrl('http://127.0.0.1:8388', false)).rejects.toThrow(/خصوصی|private/);
+    await expect(normaliseNodeUrl('http://192.168.1.10:2053', false)).rejects.toThrow(/خصوصی|private/);
+    await expect(normaliseNodeUrl('http://192.168.1.10:2053', true)).resolves.toBe('http://192.168.1.10:2053');
+  });
+
+  it('blocks the full IPv6 private ranges, including mapped IPv4', async () => {
+    for (const host of ['[::1]', '[::]', '[fe80::1]', '[fe90::1]', '[febf::1]', '[fc00::1]', '[fd12::1]', '[::ffff:127.0.0.1]', '[::ffff:7f00:1]', '[::ffff:10.0.0.5]']) {
+      await expect(normaliseNodeUrl(`https://${host}`, false), host).rejects.toThrow(/خصوصی|private/);
+    }
+    // fec0:: is outside fe80::/10 and a mapped public IPv4 is public: neither is private.
+    await expect(normaliseNodeUrl('https://[fec0::1]', false)).resolves.toBe('https://[fec0::1]');
+    await expect(normaliseNodeUrl('https://[::ffff:5db8:d822]', false)).resolves.toContain('::ffff');
   });
 
   it('refuses credentials in the URL, other schemes and empty input', async () => {
@@ -73,6 +99,81 @@ describe('node client failure modes', () => {
       res.end(JSON.stringify({ ok: true }));
     });
     await expect(login({ url, username: 'a', password: 'b', allowPrivate: true })).rejects.toThrow(/cookie|کوکی/i);
+  });
+
+  it('reports TOTP before the missing cookie (that answer has no cookie by design)', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ totpRequired: true }));
+    });
+    let err: NodeError | null = null;
+    try {
+      await login({ url, username: 'a', password: 'b', allowPrivate: true });
+    } catch (e) {
+      err = e as NodeError;
+    }
+    expect(err).toBeInstanceOf(NodeError);
+    expect(err!.kind).toBe('auth');
+    expect(err!.message).toMatch(/TOTP|دومرحله/);
+  });
+
+  it('classifies a 429 login answer as api, not auth (no re-login retry into a rate limit)', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'slow down' }));
+    });
+    let err: NodeError | null = null;
+    try {
+      await login({ url, username: 'a', password: 'b', allowPrivate: true });
+    } catch (e) {
+      err = e as NodeError;
+    }
+    expect(err!.kind).toBe('api');
+    expect(err!.status).toBe(429);
+  });
+
+  it('classifies 401/403 on API calls as auth with the status attached', async () => {
+    const url = await serve((req, res) => {
+      res.writeHead(req.url?.includes('users') ? 403 : 401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'no' }));
+    });
+    const session = { base: url, cookie: 'sid=stale' };
+    let err: NodeError | null = null;
+    try {
+      await identity(session);
+    } catch (e) {
+      err = e as NodeError;
+    }
+    expect(err!.kind).toBe('auth');
+    expect(err!.status).toBe(401);
+    err = null;
+    try {
+      await fetchUsers(session);
+    } catch (e) {
+      err = e as NodeError;
+    }
+    expect(err!.kind).toBe('auth');
+    expect(err!.status).toBe(403);
+  });
+
+  it('nodeInfo treats 403 as "operator without permission" (null) but 401 as auth', async () => {
+    const forbidden = await serve((_req, res) => {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'no' }));
+    });
+    await expect(nodeInfo({ base: forbidden, cookie: 'sid=x' })).resolves.toBeNull();
+    const unauthorised = await serve((_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'no' }));
+    });
+    let err: NodeError | null = null;
+    try {
+      await nodeInfo({ base: unauthorised, cookie: 'sid=x' });
+    } catch (e) {
+      err = e as NodeError;
+    }
+    expect(err!.kind).toBe('auth');
+    expect(err!.status).toBe(401);
   });
 
   it('reports 404 as "not an Arshia-Panel", not as a crash', async () => {

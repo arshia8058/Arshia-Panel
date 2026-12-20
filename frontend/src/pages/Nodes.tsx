@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { useApi } from '../lib/hooks';
+import { useEffect, useMemo, useState } from 'react';
+import { useApi, useDebounced } from '../lib/hooks';
 import { del, post, put } from '../lib/api';
 import { Badge, Button, Card, EmptyState, Field, Flag, Input, Loading, Modal, PageHeader, StatusDot, Textarea, Toggle, useConfirm, useToast } from '../components/ui';
 import { L } from '../lib/i18n';
@@ -45,6 +45,24 @@ interface NodeItem {
 
 const blank = { name: '', url: '', username: '', password: '', note: '', enabled: true, codes: '' };
 
+/**
+ * An http:// panel address must carry an explicit port (http://1.2.3.4:2053) — without one the
+ * request would go to port 80 and fail confusingly on the server side. Catch it here, before any
+ * request is sent. Returns the Persian error to show, or null when the URL passes this check
+ * (https, or http with a port, or anything else the server should judge).
+ */
+function httpPortError(raw: string): string | null {
+  const url = raw.trim();
+  if (!/^http:\/\//i.test(url)) return null;
+  const authority = url.slice(url.indexOf('://') + 3).split(/[/?#]/)[0];
+  // strip userinfo, then a port is a trailing :<digits> (after the ] for IPv6 literals)
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  const hasPort = hostPort.startsWith('[')
+    ? /^\[[^\]]*\]:\d+$/.test(hostPort)
+    : /:\d+$/.test(hostPort);
+  return hasPort ? null : 'آدرس http باید پورت داشته باشد؛ مثل http://1.2.3.4:2053';
+}
+
 export function NodesPage({ can }: { can: Can }) {
   const { data, error, reload } = useApi<{ items: NodeItem[]; allowPrivate: boolean }>('/api/admin/nodes', { interval: 30_000 });
   const [open, setOpen] = useState(false);
@@ -55,10 +73,29 @@ export function NodesPage({ can }: { can: Can }) {
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [usersOf, setUsersOf] = useState<NodeItem | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [toggling, setToggling] = useState<Set<number>>(new Set());
+  const [deleting, setDeleting] = useState<Set<number>>(new Set());
+  /** Optimistic enabled overrides while a toggle request is in flight (reverted on error). */
+  const [enabledOverride, setEnabledOverride] = useState<Record<number, boolean>>({});
   const toast = useToast();
   const confirm = useConfirm();
   const writable = can('servers.manage');
   const nodes = data?.items ?? [];
+
+  // once the server data agrees with an optimistic toggle, the override has done its job
+  useEffect(() => {
+    if (!data) return;
+    setEnabledOverride((o) => {
+      const keys = Object.keys(o).filter((k) => {
+        const n = data.items.find((x) => x.id === Number(k));
+        return !n || n.enabled === o[Number(k)];
+      });
+      if (!keys.length) return o;
+      const copy = { ...o };
+      keys.forEach((k) => delete copy[Number(k)]);
+      return copy;
+    });
+  }, [data]);
 
   const startNew = () => {
     setEditing(null);
@@ -78,11 +115,22 @@ export function NodesPage({ can }: { can: Can }) {
   const codes = useMemo(() => f.codes.split(/[,\s]+/).map((c) => c.trim().toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)), [f.codes]);
 
   const testDraft = async () => {
+    const portErr = httpPortError(f.url);
+    if (portErr) {
+      setResult({ ok: false, text: portErr });
+      return;
+    }
     setTesting('draft');
     setErr(null);
     setResult(null);
     try {
-      const r = await post<{ ok: true; version: string | null; role: string | null; permissions: string[]; country?: { code: string | null; name: string | null }; ip?: string | null }>('/api/admin/nodes/test', { url: f.url, username: f.username, password: f.password });
+      // In edit mode the password may stay empty: nodeId tells the backend to use the stored one.
+      const r = await post<{ ok: true; version: string | null; role: string | null; permissions: string[]; country?: { code: string | null; name: string | null }; ip?: string | null }>('/api/admin/nodes/test', {
+        url: f.url,
+        username: f.username,
+        password: f.password,
+        ...(editing ? { nodeId: editing.id } : {})
+      });
       const where = r.country?.code ? ` · ${r.country.name ?? r.country.code.toUpperCase()}` : ' · کشور نامشخص';
       setResult({ ok: true, text: L(`اتصال موفق — نسخهٔ پنل مقصد ${r.version ?? 'نامشخص'}${where}${r.ip ? ` (${r.ip})` : ''}`, `Connected — remote version ${r.version ?? 'unknown'}${r.country?.code ? ` · ${r.country.name ?? r.country.code.toUpperCase()}` : ' · country unknown'}${r.ip ? ` (${r.ip})` : ''}`) });
     } catch (e) {
@@ -106,6 +154,11 @@ export function NodesPage({ can }: { can: Can }) {
   };
 
   const save = async () => {
+    const portErr = httpPortError(f.url);
+    if (portErr) {
+      setErr(portErr);
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
@@ -138,21 +191,43 @@ export function NodesPage({ can }: { can: Can }) {
       confirmText: L('حذف', 'Delete')
     });
     if (!ok) return;
+    setDeleting((x) => new Set(x).add(n.id));
     try {
       await del(`/api/admin/nodes/${n.id}`);
       reload();
       toast(L('نود حذف شد', 'Node deleted'));
     } catch (e) {
       toast((e as Error).message, 'bad');
+    } finally {
+      setDeleting((x) => {
+        const next = new Set(x);
+        next.delete(n.id);
+        return next;
+      });
     }
   };
 
   const toggle = async (n: NodeItem) => {
+    const next = !(enabledOverride[n.id] ?? n.enabled);
+    setToggling((x) => new Set(x).add(n.id));
+    setEnabledOverride((o) => ({ ...o, [n.id]: next }));
     try {
-      await put(`/api/admin/nodes/${n.id}`, { enabled: !n.enabled });
+      await put(`/api/admin/nodes/${n.id}`, { enabled: next });
       reload();
     } catch (e) {
+      // revert the optimistic flip
+      setEnabledOverride((o) => {
+        const copy = { ...o };
+        delete copy[n.id];
+        return copy;
+      });
       toast((e as Error).message, 'bad');
+    } finally {
+      setToggling((x) => {
+        const s2 = new Set(x);
+        s2.delete(n.id);
+        return s2;
+      });
     }
   };
 
@@ -173,7 +248,7 @@ export function NodesPage({ can }: { can: Can }) {
         <EmptyState
           icon="server"
           title={L('هنوز نودی وصل نشده', 'No nodes yet')}
-          desc={L('یک پنل دیگر را با آدرس HTTPS و اطلاعات مدیر آن اضافه کنید؛ اتصال واقعی تست می‌شود.', 'Add another panel with its HTTPS address and admin credentials; the connection is really tested.')}
+          desc={L('یک پنل دیگر را با آدرس https (یا http همراه با پورت، مثل http://1.2.3.4:2053) و اطلاعات مدیر آن اضافه کنید؛ اتصال واقعی تست می‌شود.', 'Add another panel with its https address (or http with a port, e.g. http://1.2.3.4:2053) and admin credentials; the connection is really tested.')}
           action={writable ? <Button icon="plus" onClick={startNew}>{L('افزودن نود', 'Add node')}</Button> : undefined}
         />
       ) : null}
@@ -184,9 +259,9 @@ export function NodesPage({ can }: { can: Can }) {
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <StatusDot tone={n.enabled ? (n.status === 'ok' ? 'ok' : n.status === 'error' ? 'bad' : 'muted') : 'muted'} />
+                  <StatusDot tone={(enabledOverride[n.id] ?? n.enabled) ? (n.status === 'ok' ? 'ok' : n.status === 'error' ? 'bad' : 'muted') : 'muted'} />
                   <h3 className="truncate font-semibold">{n.name}</h3>
-                  {!n.enabled ? <Badge>{L('غیرفعال', 'disabled')}</Badge> : null}
+                  {!(enabledOverride[n.id] ?? n.enabled) ? <Badge>{L('غیرفعال', 'disabled')}</Badge> : null}
                 </div>
                 <div className="ltr mt-1 truncate text-xs text-muted">{n.url}</div>
               </div>
@@ -196,7 +271,7 @@ export function NodesPage({ can }: { can: Can }) {
                     <Button variant="ghost" icon="users" onClick={() => setUsersOf(n)}>{L('کاربران', 'Users')}</Button>
                     <Button variant="ghost" icon="refresh" onClick={() => testStored(n)} disabled={testing === n.id}>{testing === n.id ? L('در حال تست…', 'Testing…') : L('تست', 'Test')}</Button>
                     <Button variant="ghost" icon="pencil" onClick={() => startEdit(n)}>{L('ویرایش', 'Edit')}</Button>
-                    <Button variant="ghost" icon="trash" onClick={() => remove(n)}>{''}</Button>
+                    <Button variant="ghost" icon="trash" onClick={() => remove(n)} disabled={deleting.has(n.id)} loading={deleting.has(n.id)}>{''}</Button>
                   </>
                 ) : null}
               </div>
@@ -247,7 +322,7 @@ export function NodesPage({ can }: { can: Can }) {
 
             {writable ? (
               <div className="mt-3 border-t border-line pt-3">
-                <Toggle checked={n.enabled} onChange={() => toggle(n)} label={L('فعال برای ساخت کاربر', 'available for new users')} />
+                <Toggle checked={enabledOverride[n.id] ?? n.enabled} onChange={() => toggle(n)} disabled={toggling.has(n.id)} label={L('فعال برای ساخت کاربر', 'available for new users')} />
               </div>
             ) : null}
           </Card>
@@ -256,16 +331,18 @@ export function NodesPage({ can }: { can: Can }) {
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          if (!busy && testing !== 'draft') setOpen(false);
+        }}
         title={editing ? L('ویرایش نود', 'Edit node') : L('نود جدید', 'New node')}
         wide
         footer={
           <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>{L('انصراف', 'Cancel')}</Button>
-            <Button variant="ghost" icon="refresh" onClick={testDraft} disabled={testing === 'draft' || !f.url || !f.username || (!editing && !f.password)}>
+            <Button variant="ghost" onClick={() => setOpen(false)} disabled={busy || testing === 'draft'}>{L('انصراف', 'Cancel')}</Button>
+            <Button variant="ghost" icon="refresh" onClick={testDraft} disabled={busy || testing === 'draft' || !f.url || !f.username || (!editing && !f.password)}>
               {testing === 'draft' ? L('در حال تست…', 'Testing…') : L('تست اتصال', 'Test connection')}
             </Button>
-            <Button onClick={save} disabled={busy || !f.name.trim() || !f.url.trim() || !f.username.trim() || (!editing && !f.password)}>
+            <Button onClick={save} disabled={busy || testing === 'draft' || !f.name.trim() || !f.url.trim() || !f.username.trim() || (!editing && !f.password)}>
               {busy ? L('در حال ذخیره…', 'Saving…') : L('ذخیرهٔ نود', 'Save node')}
             </Button>
           </>
@@ -275,8 +352,8 @@ export function NodesPage({ can }: { can: Can }) {
           <Field label={L('نام نود', 'Node name')}>
             <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder={L('مثلاً هلند ۱', 'e.g. Netherlands 1')} />
           </Field>
-          <Field label={L('آدرس پنل', 'Panel URL')} hint={L('باید HTTPS باشد؛ آدرس خصوصی/لوکال فقط با اجازهٔ صریح سرور', 'HTTPS required; private/loopback targets only when the server explicitly allows it')}>
-            <Input dir="ltr" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://panel.example.com" />
+          <Field label={L('آدرس پنل', 'Panel URL')} hint={L('آدرس https یا http؛ برای http حتماً پورت را هم وارد کنید، مثل http://1.2.3.4:2053', 'An https or http address; for http always include the port, e.g. http://1.2.3.4:2053')}>
+            <Input dir="ltr" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder="https://panel.example.com یا http://1.2.3.4:2053" />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={L('نام کاربری مدیر', 'Admin username')}>
@@ -302,7 +379,8 @@ export function NodesPage({ can }: { can: Can }) {
           {err ? <p className="text-sm text-bad">{err}</p> : null}
         </div>
       </Modal>
-      <RemoteUsers node={usersOf} onClose={() => setUsersOf(null)} />
+      {/* keyed by node so search (and its debounce) starts fresh for every node */}
+      <RemoteUsers key={usersOf?.id ?? 'none'} node={usersOf} onClose={() => setUsersOf(null)} />
     </>
   );
 }
@@ -310,7 +388,11 @@ export function NodesPage({ can }: { can: Can }) {
 /** The users that exist on one remote panel, straight from that panel's API. */
 function RemoteUsers({ node, onClose }: { node: NodeItem | null; onClose: () => void }) {
   const [search, setSearch] = useState('');
-  const q = search.trim();
+  // a fresh node starts with a fresh search (the component stays mounted between nodes)
+  useEffect(() => {
+    setSearch('');
+  }, [node?.id]);
+  const q = useDebounced(search.trim(), 350);
   const { data, error } = useApi<any>(node ? `/api/admin/nodes/${node.id}/users?pageSize=100${q ? `&search=${encodeURIComponent(q)}` : ''}` : null);
   return (
     <Modal open={!!node} onClose={onClose} title={L(`کاربران ${node?.instanceName ?? node?.name ?? ''}`, `Users on ${node?.instanceName ?? node?.name ?? ''}`)} wide>
@@ -331,7 +413,12 @@ function RemoteUsers({ node, onClose }: { node: NodeItem | null; onClose: () => 
             ))}
           </div>
         )}
-        {data ? <p className="text-xs text-muted">{L('مجموع', 'total')}: {data.total}</p> : null}
+        {data ? (
+          <p className="text-xs text-muted">
+            {L('مجموع', 'total')}: {data.total}
+            {data.total > data.items.length ? ` · ${L('۱۰۰ مورد اول نمایش داده می‌شود', 'showing the first 100')}` : ''}
+          </p>
+        ) : null}
       </div>
     </Modal>
   );
