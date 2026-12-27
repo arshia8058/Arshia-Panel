@@ -20,6 +20,13 @@ interface Conn {
 }
 
 const KEEPALIVE_IDLE_MS = 60_000;
+
+/** A stored connection-test result older than this is stale evidence (tests re-run every 6 h). */
+export const MTPROTO_TEST_MAX_AGE_MS = 24 * 3600_000;
+/** How often the Telegram DC reachability probe re-runs while the proxy is up. */
+export const DC_PROBE_INTERVAL_MS = 5 * 60_000;
+/** A DC probe older than this no longer proves anything (two missed probe cycles). */
+export const DC_PROBE_MAX_AGE_MS = 2 * DC_PROBE_INTERVAL_MS + 60_000;
 const KEEPALIVE_INTERVAL_MS = 30_000;
 const KEEPALIVE_COUNT = 3;
 
@@ -63,6 +70,16 @@ export interface MtprotoDeps {
   publicIp?(): string | null;
   /** Telegram DC port (default 443; tests only). */
   dcPort?(): number;
+  /**
+   * Is the single-port gateway actually listening and handing raw TCP to this adapter? Without it no
+   * client can ever reach the proxy, whatever the enabled flag says (socket-mode panels have no gateway).
+   * Absent = assume present (direct adapter use in tests).
+   */
+  gatewayPresent?(): boolean;
+  /** Test seam: one DC reachability probe (default: TCP connect to a configured DC). */
+  probeDc?(): Promise<{ ok: boolean; ms?: number; error?: string }>;
+  /** Test seam: DC probe interval (default DC_PROBE_INTERVAL_MS). */
+  dcProbeIntervalMs?: number;
 }
 
 /**
@@ -101,6 +118,8 @@ export class MtprotoAdapter implements ProtocolAdapter {
   meLastOkAt: number | null = null;
   meLastError: string | null = null;
   private meLogAt = 0;
+  private dcProbeTimer: NodeJS.Timeout | null = null;
+  private dcProbeInFlight = false;
 
   constructor(private readonly d: MtprotoDeps) {
     this.me = d.meDir ? new MiddleProxyConfig(d.meDir, d.meUrls) : null;
@@ -185,22 +204,57 @@ export class MtprotoAdapter implements ProtocolAdapter {
 
   async detectCapability(): Promise<Capability> {
     const dc = this.d.dcs()['2'] || Object.values(this.d.dcs())[0];
-    const r = await tcpProbe(dc, 443, 6000);
-    this.dcReachable = r.ok;
-    this.dcCheckedAt = Date.now();
+    const port = this.d.dcPort?.() ?? 443;
+    const r = await this.probeDcOnce();
     return r.ok
-      ? { supported: true, reasons: [`Telegram DC ${dc}:443 reachable from this host (${r.ms} ms). Raw TCP on the panel's public IP:port is required.`] }
-      : { supported: false, reasons: [`Telegram DC ${dc}:443 is not reachable from this host (${r.error}).`] };
+      ? { supported: true, reasons: [`Telegram DC ${dc}:${port} reachable from this host (${r.ms ?? '?'} ms). Raw TCP on the panel's public IP:port is required.`] }
+      : { supported: false, reasons: [`Telegram DC ${dc}:${port} is not reachable from this host (${r.error}).`] };
+  }
+
+  /** One DC reachability probe; records the result + time so health never rests on a boot-time check. */
+  async probeDcOnce(): Promise<{ ok: boolean; ms?: number; error?: string }> {
+    if (this.dcProbeInFlight) return { ok: this.dcReachable === true, error: this.dcReachable === false ? this.lastError ?? 'unreachable' : undefined };
+    this.dcProbeInFlight = true;
+    try {
+      const dc = this.d.dcs()['2'] || Object.values(this.d.dcs())[0];
+      const r = this.d.probeDc ? await this.d.probeDc() : dc ? await tcpProbe(dc, this.d.dcPort?.() ?? 443, 6000) : { ok: false, error: 'no Telegram DC configured' };
+      const was = this.dcReachable;
+      this.dcReachable = r.ok;
+      this.dcCheckedAt = Date.now();
+      if (!r.ok) this.lastError = `Telegram DC unreachable: ${r.error || 'probe failed'}`;
+      else if (was === false) this.lastError = null;
+      return r;
+    } finally {
+      this.dcProbeInFlight = false;
+    }
+  }
+
+  gatewayPresent(): boolean {
+    return this.d.gatewayPresent ? this.d.gatewayPresent() : true;
+  }
+
+  /** DC evidence is fresh enough to judge by (a probe ran recently). */
+  dcProbeFresh(now = Date.now()): boolean {
+    return this.dcCheckedAt > 0 && now - this.dcCheckedAt <= DC_PROBE_MAX_AGE_MS;
   }
 
   health(): Health {
-    if (!this.d.enabled()) return { running: false, detail: 'disabled in settings', checkedAt: Date.now() };
-    const up = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
+    const now = Date.now();
+    if (!this.d.enabled()) return { running: false, detail: 'disabled in settings', checkedAt: now };
+    if (!this.startedAt) return { running: false, detail: 'not started yet', checkedAt: now };
+    if (!this.gatewayPresent()) return { running: false, detail: 'no gateway listening: raw TCP cannot reach the proxy (socket-mode panel?)', checkedAt: now };
+    // With an ad tag the middle-proxy path can carry traffic even when a direct DC connect fails, so a
+    // failed DC probe only takes the proxy offline on the direct path.
+    if (this.dcReachable === false && this.dcProbeFresh(now) && !this.adTag()) {
+      return { running: false, detail: this.lastError || 'Telegram DC unreachable from this host', checkedAt: now };
+    }
+    const up = this.startedAt ? Math.max(0, now - this.startedAt) : 0;
     const mins = Math.floor(up / 60_000);
+    const dc = this.dcReachable === null ? 'DC not probed yet' : this.dcProbeFresh(now) ? (this.dcReachable ? 'DC reachable' : 'direct DC unreachable (middle proxy path)') : 'DC probe stale';
     return {
       running: true,
-      detail: `${this.conns.size} active · peak ${this.peakConns} · up ${mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`}`,
-      checkedAt: Date.now()
+      detail: `${this.conns.size} active · peak ${this.peakConns} · up ${mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`} · ${dc}`,
+      checkedAt: now
     };
   }
 
@@ -209,7 +263,8 @@ export class MtprotoAdapter implements ProtocolAdapter {
     const now = Date.now();
     return {
       enabled: this.d.enabled(),
-      running: this.d.enabled(),
+      running: this.health().running,
+      gatewayPresent: this.gatewayPresent(),
       uptimeMs: this.startedAt ? now - this.startedAt : 0,
       active: this.conns.size,
       peak: this.peakConns,
@@ -230,20 +285,32 @@ export class MtprotoAdapter implements ProtocolAdapter {
   }
 
   status(): StatusLabel {
-    if (!this.d.enabled()) return 'service_offline';
-    if (this.dcReachable === false) return 'service_offline';
+    if (!this.health().running) return 'service_offline';
     const t = this.d.testResult();
-    if (!t) return 'not_tested';
+    // No test, a stale test, or stale DC evidence: the honest label is "not tested", never a
+    // "fully operational" carried forever by one old success.
+    if (!t || Date.now() - t.at > MTPROTO_TEST_MAX_AGE_MS || !this.dcProbeFresh()) return 'not_tested';
     return t.ok ? 'fully_operational' : 'service_offline';
   }
 
   async start() {
     this.startedAt = Date.now();
-    this.detectCapability().catch(() => undefined);
+    void this.probeDcOnce().catch(() => undefined);
+    // DC reachability is re-probed for the life of the process: a route that dies after boot (or comes
+    // back) must show up in health/status, not stay frozen at the first check.
+    if (this.dcProbeTimer) clearInterval(this.dcProbeTimer);
+    this.dcProbeTimer = setInterval(() => {
+      if (this.d.enabled()) void this.probeDcOnce().catch(() => undefined);
+    }, Math.max(10, this.d.dcProbeIntervalMs ?? DC_PROBE_INTERVAL_MS));
+    this.dcProbeTimer.unref();
     if (this.adTag()) this.me?.ensure();
   }
 
   async stop() {
+    if (this.dcProbeTimer) {
+      clearInterval(this.dcProbeTimer);
+      this.dcProbeTimer = null;
+    }
     this.me?.stop();
     for (const c of this.conns) this.close(c);
   }

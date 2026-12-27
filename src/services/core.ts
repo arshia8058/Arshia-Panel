@@ -11,9 +11,9 @@ import { randomToken } from '../security/crypto.js';
 import type { SettingsService } from './settings.js';
 import type { LogService } from './logging.js';
 import type { ActivityService, NotificationService } from './activity.js';
-import { linkEndpoint, isPublicIp, type PublicUrlService } from './publicurl.js';
+import { linkEndpoint, isPublicIp, isReachableLinkHost, parseHttpsNameValue, type PublicUrlService } from './publicurl.js';
 import { UserService, type UserRow } from '../modules/users/service.js';
-import { XrayAdapter } from '../adapters/xray/service.js';
+import { XrayAdapter, testResultFresh } from '../adapters/xray/service.js';
 import { MtprotoAdapter } from '../adapters/mtproto/service.js';
 import { SudokuService } from './sudoku.js';
 import { mtprotoProbe } from '../adapters/mtproto/client.js';
@@ -25,14 +25,14 @@ import { IpInfoService } from './ipinfo.js';
 import { ConnectionService } from './connections.js';
 import { OperatorService } from './operators.js';
 import { availability } from '../profiles/registry.js';
-import { profileFor } from '../adapters/xray/service.js';
+import { endpointCanServe, endpointCapability, profileFor } from '../adapters/xray/service.js';
 import { DEFAULT_REALITY, DEFAULT_SS_METHOD, clientVariants, edgeCapable, newRealityKeys, parseEmail, type InboundSettings, type RealityKeys, type Variant, parseShareLink, paramsFor, entryFromParams, shareLink, xrayClientConfig, type InboundRow } from '../adapters/xray/config.js';
 import { freePort, httpGet, rawHttpGet, socks5Connect, tcpProbe } from '../utils/net.js';
 import { jsonArray, jsonObject, safeJson } from '../utils/json.js';
 import { detectCapabilities, type HostCapabilities } from './capabilities.js';
 import type { Gateway } from './gateway.js';
 import { BENCH_LIMITS, DEFAULT_BENCH_TARGET, benchThroughSocks, qualityScore } from './benchmark.js';
-import { ALL_SELECTION, SECURITY_VALUES, SCHEME_VALUES, SELECTABLE_PROTOCOLS, TRANSPORT_VALUES, entryProfile, incompatibilityReason, matchesSelection, selectionOf, type ConfigSelection, type Scheme, type Security, type Transport } from './catalog.js';
+import { ALL_SELECTION, CLEARTEXT_WARNING, SECURITY_VALUES, SCHEME_VALUES, SELECTABLE_PROTOCOLS, TRANSPORT_VALUES, entryProfile, incompatibilityReason, isCleartextPublicEntry, matchesSelection, selectionOf, type ConfigSelection, type Scheme, type Security, type Transport } from './catalog.js';
 
 /** Host name from a value that may carry a scheme, port or path ('https://a.b:443/x' → 'a.b'). */
 export function hostOnly(v: string | undefined | null): string {
@@ -81,6 +81,11 @@ export interface TestResult {
   ms?: number;
   error?: string | null;
   detail?: string;
+  /**
+   * What the test actually exercised. 'loopback' = panel → gateway → core on this host only; it does
+   * NOT prove the public address, an HTTPS edge, or a phone client can connect. Never label it otherwise.
+   */
+  scope?: 'loopback' | 'external';
 }
 
 /** Arm Ltd. CPU part numbers (MIDR) → core name, for hosts whose /proc/cpuinfo has no model name (most ARM servers). */
@@ -117,9 +122,18 @@ const DEFAULT_INBOUNDS: DefaultInbound[] = [
 /** Bumped when DEFAULT_INBOUNDS gains entries; existing installs get the missing ones once (deleted ones are not re-added later). */
 const INBOUND_SEED_VERSION = 2;
 
-/** Preference order for a Sudoku link host: direct A record → public IP → HTTPS edge name. */
+/**
+ * Host for a Sudoku link: direct A record → public IP, and only when a remote user can really dial it.
+ * Sudoku is a raw TCP listener on its own port, so the HTTPS edge name is NEVER a fallback (the edge only
+ * speaks HTTP/TLS on its port and does not forward the Sudoku port), and loopback/private/reserved hosts
+ * are rejected instead of being advertised. '' means: do not issue a link.
+ */
 export function sudokuAdvertisedHost(h: { directName?: string; publicHost?: string; httpsName?: string }): string {
-  return (h.directName || '').trim() || (h.publicHost || '').trim() || (h.httpsName || '').trim();
+  for (const cand of [h.directName, h.publicHost]) {
+    const v = (cand || '').trim();
+    if (v && isReachableLinkHost(v)) return v;
+  }
+  return '';
 }
 
 export class PanelCore {
@@ -181,7 +195,11 @@ export class PanelCore {
       log,
       beforeRestart: () => this.collectTraffic(),
       testResults: () => this.testResults('xray'),
-      remark: (u, ib, ep, v) => this.remark(u.username, ib.protocol, v.label, this.serverLabel(ep)),
+      // cleartext VLESS/Trojan to a public address is labelled in the remark itself (newer Xray clients
+      // reject it at load); it is still issued for older clients, sorted last — see catalog.ts
+      remark: (u, ib, ep, v) =>
+        this.remark(u.username, ib.protocol, v.label, this.serverLabel(ep)) +
+        ((ib.protocol === 'vless' || ib.protocol === 'trojan') && ib.settings.security !== 'reality' && ib.settings.security !== 'tls' && !ep.tls && isReachableLinkHost(ep.address) ? ' · ⚠ no-TLS' : ''),
       reality: () => this.realityKeys(),
       directTls: () => this.directTlsEnabled(),
       basePath: o.basePath
@@ -199,6 +217,7 @@ export class PanelCore {
       idleTimeoutMs: () => this.settings.mtproto.idleTimeoutMs || 180_000,
       staleGraceMs: () => 45_000,
       log,
+      gatewayPresent: () => !!this.gateway,
       testResult: () => this.testResults('mtproto')['mtproto'] ?? null,
       serverLabel: (ep) => this.serverLabel(ep),
       adTag: () => (settings.mtproto.adTagEnabled ? settings.mtproto.adTag ?? '' : ''),
@@ -761,6 +780,8 @@ export class PanelCore {
     const mtprotoRunning = this.mtproto.health().running;
     if (this.settings.mtproto.enabled && this.lastMtprotoState === 'running' && !mtprotoRunning) this.notes.add('error', 'service.down', 'Telegram proxy (MTProto) is not running', this.mtproto.lastError || '', `mtprotodown:${Math.floor(now / 3600_000)}`);
     this.lastMtprotoState = mtprotoRunning ? 'running' : 'stopped';
+    // a Sudoku core whose controller/listener died must stop reporting "running" (and stop issuing links)
+    if (this.sudoku.state === 'running') void this.sudoku.verifyRunning().catch(() => undefined);
     // resource alerts (owner-only, deduped per hour)
     const memPct = mem.total > 0 ? (mem.used / mem.total) * 100 : 0;
     if (memPct >= 90) this.notes.add('warn', 'resource.memory', `High memory usage: ${memPct.toFixed(1)}%`, '', `memhigh:${Math.floor(now / 3600_000)}`);
@@ -789,29 +810,53 @@ export class PanelCore {
     return this.listServers().find((s) => s.id === id) ?? null;
   }
 
-  /** Resolves a server row to the concrete endpoint clients use right now (null when it has no address). */
-  /** HTTPS name in front of the panel: PUBLIC_DOMAIN → Settings → learned from an https admin visit → ALTARE_URL. */
-  httpsName(): { name: string; source: string } | null {
+  /**
+   * HTTPS name in front of the panel: PUBLIC_DOMAIN → Settings → learned from an https admin visit → ALTARE_URL.
+   * The full value is kept (explicit port and path prefix included — see parseHttpsNameValue); a value that
+   * cannot be an HTTPS edge is skipped and reported by httpsNameError() instead of being silently truncated
+   * to a bare host on :443.
+   */
+  httpsName(): { name: string; source: string; port: number; pathPrefix: string } | null {
     const env = process.env;
-    const pick: Array<[string, string]> = [
-      ['PUBLIC_DOMAIN', hostOnly(env.PUBLIC_DOMAIN)],
+    const pick: Array<[string, string | undefined]> = [
+      ['PUBLIC_DOMAIN', env.PUBLIC_DOMAIN],
       ['settings', this.settings.network.publicDomain],
       ['learned', this.settings.getState('learnedHttpsName') || ''],
-      ['ALTARE_URL', hostOnly(env.ALTARE_URL)]
+      ['ALTARE_URL', env.ALTARE_URL]
     ];
-    for (const [source, name] of pick) if (name && !net.isIP(name) && name.includes('.')) return { name, source };
+    for (const [source, raw] of pick) {
+      const parsed = parseHttpsNameValue(raw);
+      if (parsed && 'value' in parsed) return { ...parsed.value, source };
+    }
+    return null;
+  }
+
+  /** Why a configured HTTPS-name value was rejected (null when every set value parses, or none is set). */
+  httpsNameError(): string | null {
+    const env = process.env;
+    const pick: Array<[string, string | undefined]> = [
+      ['PUBLIC_DOMAIN', env.PUBLIC_DOMAIN],
+      ['Settings → Network → HTTPS name', this.settings.network.publicDomain],
+      ['learned HTTPS name', this.settings.getState('learnedHttpsName') || ''],
+      ['ALTARE_URL', env.ALTARE_URL]
+    ];
+    for (const [source, raw] of pick) {
+      const parsed = parseHttpsNameValue(raw);
+      if (parsed && 'error' in parsed) return `${source}: ${parsed.error} — https configs are not issued from it`;
+      if (parsed) return null; // the first usable value wins; later values are not consulted
+    }
     return null;
   }
 
   /**
    * Host to advertise in a Sudoku link. Sudoku is a raw TCP listener on its own port, not a service
-   * behind the HTTPS edge, so a direct A record (or the public IP) is preferred over the HTTPS name:
-   * the name usually points at an edge that only speaks HTTP/TLS on 443.
+   * behind the HTTPS edge, so only a direct A record or the public IP counts (never the edge name,
+   * never loopback/private): '' means no Sudoku link is issued.
    */
   sudokuLinkHost(): string {
     let publicHost = '';
     try { publicHost = new URL(this.publicUrl.value?.origin ?? '').hostname; } catch { /* none yet */ }
-    return sudokuAdvertisedHost({ directName: this.directName(), publicHost, httpsName: this.httpsName()?.name ?? '' });
+    return sudokuAdvertisedHost({ directName: this.directName(), publicHost });
   }
 
   /** Plain DNS name for direct IP:port links and MTProto: DIRECT_DOMAIN → Settings (else the detected host/IP). */
@@ -820,18 +865,24 @@ export class PanelCore {
     return n && !net.isIP(n) ? n : '';
   }
 
-  /** Remember the HTTPS name an admin opened the panel with (only used when none is configured). */
+  /**
+   * Remember the HTTPS name (and non-443 port) an admin opened the panel with; only used when none is
+   * configured. Learning a name only ADDS https configs — the default transport route is 'both', so a
+   * learned name can never remove the working direct configs.
+   */
   learnHttpsName(host: string): boolean {
-    const h = hostOnly(host);
-    if (!h || net.isIP(h) || this.settings.getState('learnedHttpsName') === h) return false;
-    this.settings.setState('learnedHttpsName', h);
+    const parsed = parseHttpsNameValue(host);
+    if (!parsed || !('value' in parsed)) return false;
+    const stored = parsed.value.port === 443 ? parsed.value.name : `${parsed.value.name}:${parsed.value.port}`;
+    if (this.settings.getState('learnedHttpsName') === stored) return false;
+    this.settings.setState('learnedHttpsName', stored);
     return true;
   }
 
   /** Panel URL shown everywhere (READY block, dashboard): the HTTPS name when there is one. */
   panelUrl(): string | null {
     const h = this.httpsName();
-    if (h) return `https://${h.name}${this.o.basePath}/`;
+    if (h) return `https://${h.name}${h.port === 443 ? '' : `:${h.port}`}${h.pathPrefix}${this.o.basePath}/`;
     return this.publicUrl.value?.panelUrl ?? null;
   }
 
@@ -840,7 +891,19 @@ export class PanelCore {
     if (s.kind === 'https') {
       const h = this.httpsName();
       if (!h) return null;
-      return { serverId: s.id, name: s.name, address: h.name, port: 443, tls: true, sni: h.name, hostHeader: h.name, fingerprint: s.fingerprint || 'chrome', pathPrefix: base, httpOnly: true, edgeXhttp: this.settings.network.xhttpOnEdge };
+      // Port/path come from the HTTPS-name value itself; SNI/Host/address overrides on the server row
+      // (Servers page) win over the name. Nothing is silently dropped to :443 or the bare name.
+      return {
+        serverId: s.id, name: s.name,
+        address: s.address || h.name,
+        port: s.port && s.port !== 443 ? s.port : h.port,
+        tls: true,
+        sni: s.sni || h.name,
+        hostHeader: s.hostHeader || h.name,
+        fingerprint: s.fingerprint || 'chrome',
+        pathPrefix: h.pathPrefix + base,
+        httpOnly: true, edgeXhttp: this.settings.network.xhttpOnEdge
+      };
     }
     if (s.kind === 'auto') {
       const n = this.settings.network;
@@ -852,42 +915,93 @@ export class PanelCore {
       return { serverId: s.id, name: s.name, address: e.host, port: e.port, tls: e.tls, sni: e.tls ? e.host : '', hostHeader: e.tls ? e.host : '', fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
     }
     if (!s.address || !s.port) return null;
-    return { serverId: s.id, name: s.name, address: s.address, port: s.port, tls: s.tls, sni: s.sni, hostHeader: s.hostHeader, fingerprint: s.fingerprint || 'chrome', pathPrefix: base };
+    // A custom address may itself carry a scheme/port/path (cdn.example.com:8443/edge): keep those parts
+    // instead of emitting them verbatim as a host name no client can dial.
+    let address = s.address;
+    let port = s.port;
+    let pathPrefix = base;
+    if (!net.isIPv6(address) && (/^[a-z][a-z0-9+.-]*:\/\//i.test(address) || address.includes('/') || /^[^:]+:\d+$/.test(address))) {
+      try {
+        const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+        if (u.hostname) {
+          address = u.hostname.replace(/^\[|\]$/g, '');
+          if (u.port) port = Number(u.port);
+          const pp = u.pathname.replace(/\/+$/, '');
+          if (pp && pp !== '/') pathPrefix = pp + base;
+        }
+      } catch {
+        return null; // an unparseable custom address issues nothing rather than a dead link
+      }
+    }
+    return { serverId: s.id, name: s.name, address, port, tls: s.tls, sni: s.sni || (s.tls ? address : ''), hostHeader: s.hostHeader || (s.tls ? address : ''), fingerprint: s.fingerprint || 'chrome', pathPrefix };
   }
 
-  /**
-   * Address policy for one transport: 'both' (default — every enabled server, the behaviour before this setting),
-   * 'edge' (only the HTTPS name in front of the panel) or 'direct' (only the direct IP:port server). Only the two
-   * built-in kinds are steered: a custom server is an explicit address the admin configured and always keeps its
-   * own transports scope. Invalid/unknown values read as 'both' so a corrupt settings cell never removes configs.
-   */
   /** A transport the HTTPS edge can actually carry (non-REALITY WS/HTTPUpgrade, and XHTTP when xhttpOnEdge). */
   isEdgeTransport(t: string): boolean {
     return t === 'ws' || t === 'httpupgrade' || (t === 'xhttp' && !!this.settings.network.xhttpOnEdge);
   }
 
   /**
-   * Address policy for one transport. An explicit choice wins ('both' | 'edge' | 'direct'). When nothing is set the
-   * default follows the deployment: with an HTTPS name configured, the transports the edge can carry are served on
-   * the HTTPS name only (https://name:443) — the plain direct duplicates were what kept dead links in the
-   * subscription when the HTTP address got filtered. Without an HTTPS name (or for transports the edge cannot
-   * carry: raw, gRPC, REALITY) it stays 'both', exactly as before.
+   * Address policy for one transport: 'both' (the default — direct IP:port AND the HTTPS name), 'edge'
+   * (only the HTTPS name) or 'direct' (only the direct server). Edge-only is used ONLY when the admin
+   * explicitly chose it: merely having (or learning) an HTTPS name must never remove the direct configs,
+   * because the edge may be filtered or dead from the user's network while the direct address works.
+   * Invalid/unknown values read as 'both' so a corrupt settings cell never removes configs.
    */
   transportPolicy(t: string): 'both' | 'edge' | 'direct' {
     const raw = this.settings.network.transportRoutes?.[t];
-    if (raw === 'edge' || raw === 'direct' || raw === 'both') return raw;
-    return this.httpsName() && this.isEdgeTransport(t) ? 'edge' : 'both';
+    return raw === 'edge' || raw === 'direct' || raw === 'both' ? raw : 'both';
+  }
+
+  /** Can the built-in server of this kind actually serve transport t right now (enabled, addressed, in scope)? */
+  private sideUsable(kind: 'auto' | 'https', t: string): boolean {
+    return this.listServers().some((sv) => sv.kind === kind && sv.enabled && (!sv.transports.length || sv.transports.includes(t)) && this.endpointFor(sv) != null);
+  }
+
+  /**
+   * The policy that really applies: an explicit 'edge' with no usable HTTPS side (HTTPS server disabled,
+   * no/invalid HTTPS name, transport out of the HTTPS server's scope) falls back to 'both' instead of
+   * producing zero ws/hu/xhttp configs; symmetrically for 'direct' with no usable direct side. The
+   * fallback is reported as a warning in the catalog/addressing report, never silent.
+   */
+  effectiveTransportPolicy(t: string): 'both' | 'edge' | 'direct' {
+    const p = this.transportPolicy(t);
+    if (p === 'edge' && !this.sideUsable('https', t)) return 'both';
+    if (p === 'direct' && !this.sideUsable('auto', t)) return 'both';
+    return p;
+  }
+
+  /** Warning when the configured route cannot be honoured and issuance fell back (null when it can). */
+  transportFallbackWarning(t: string): string | null {
+    const p = this.transportPolicy(t);
+    if (p === this.effectiveTransportPolicy(t)) return null;
+    if (p === 'edge') {
+      const https = this.listServers().find((sv) => sv.kind === 'https');
+      const why = !this.httpsName()
+        ? 'no usable HTTPS name is configured'
+        : https && !https.enabled
+          ? 'the HTTPS server is disabled (enable it on the Servers page)'
+          : `the HTTPS server does not carry ${t} (its transport scope)`;
+      return `Transport ${t} is routed to the HTTPS name but ${why} — falling back to the direct address so its configs are not lost.`;
+    }
+    const auto = this.listServers().find((sv) => sv.kind === 'auto');
+    const why = auto && !auto.enabled ? 'the Direct server is disabled' : 'the Direct server has no usable address';
+    return `Transport ${t} is routed to the direct address but ${why} — falling back to the HTTPS name so its configs are not lost.`;
   }
 
   /**
    * Can this server carry configs of this transport? (its own scope first, then the transport policy). A REALITY
    * inbound terminates TLS itself and the edge never carries it, so the transport policy is not applied to it —
    * a REALITY+XHTTP inbound must keep its direct address even when plain XHTTP is routed to the edge.
+   * A per-user scheme selection of exactly one side ('http' only / 'https' only) is an explicit choice for
+   * that user and wins over the global route: otherwise schemes=['http'] would silently lose every
+   * ws/hu/xhttp config whenever the global route is 'edge' (and vice versa).
    */
-  serverServesTransport(s: ServerRow, transport: string, security?: string): boolean {
+  serverServesTransport(s: ServerRow, transport: string, security?: string, schemes?: Scheme[]): boolean {
     if (s.transports.length && !s.transports.includes(transport)) return false;
     if (s.kind === 'auto' || s.kind === 'https') {
-      const p = security === 'reality' ? 'both' : this.transportPolicy(transport);
+      if (schemes?.length === 1 && ((schemes[0] === 'http' && s.kind === 'auto') || (schemes[0] === 'https' && s.kind === 'https'))) return true;
+      const p = security === 'reality' ? 'both' : this.effectiveTransportPolicy(transport);
       if (p === 'edge' && s.kind !== 'https') return false;
       if (p === 'direct' && s.kind !== 'auto') return false;
     }
@@ -916,19 +1030,27 @@ export class PanelCore {
     const localAllowed = source !== 'nodes';
     const nodesAllowed = source !== 'local';
     // A node-scoped request ("Netherlands only") must not fall back to the local panel: start empty.
-    const out = opts.nodeId || !localAllowed ? [] : this.buildEntries(u, userId);
     const sel = row ? selectionOf(row) : ALL_SELECTION;
+    // the user's scheme selection is passed into generation: schemes=['http'] must still produce the
+    // direct ws/hu/xhttp configs even when the global transport route is 'edge' (and vice versa)
+    const built = opts.nodeId || !localAllowed ? [] : this.buildEntries(u, userId, { schemes: sel.schemes });
+    // Issuance gate: Xray configs are handed out only while the core is actually running (or inside the
+    // short restart grace — see XrayAdapter.issuable). A dead/uninstalled core contributes no Xray
+    // entries instead of a full subscription of configs that can never connect; MTProto/Sudoku/node
+    // entries are unaffected. Preview/catalog still show what *would* be issued, with a hard warning.
+    const out = this.xray.issuable() ? built : built.filter((e) => !['vless', 'vmess', 'trojan', 'shadowsocks'].includes(e.protocol));
     let list = out.filter((e) => matchesSelection(e, sel));
     // Sudoku is an independent Go core: append a real per-user link when the user has it and can connect.
     if (!opts.nodeId && localAllowed && row?.allowedProtocols?.includes('sudoku') && u.allowedProtocols.includes('sudoku') && this.protocolEnabled('sudoku') && this.sudoku.state === 'running' && u.canConnect && (opts.protocol === undefined || opts.protocol === 'sudoku')) {
       try {
         const su = await this.sudoku.syncUser({ username: row.username, quotaBytes: row.quotaBytes, expireAt: row.expireAt, allowed: true, canConnect: u.canConnect });
-        if (su && !su.blocked && !(su.expiresAt && su.expiresAt < Date.now())) {
-          const host = this.sudokuLinkHost();
-          const port = this.sudoku.port();
-          const ph = host ? `${host}:${port}` : '';
-          const link = this.sudoku.exportUserLink(su.id, ph);
-          const ep: Endpoint = { serverId: null, name: 'sudoku', address: host || '127.0.0.1', port, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: '' };
+        const host = this.sudokuLinkHost();
+        const port = this.sudoku.port();
+        // No reachable public host (or no port): issue NO Sudoku link instead of one pointing at
+        // 127.0.0.1 / the HTTPS edge name, which no remote user can dial on the Sudoku port.
+        if (su && host && port > 0 && !su.blocked && !(su.expiresAt && su.expiresAt < Date.now())) {
+          const link = this.sudoku.exportUserLink(su.id, `${host}:${port}`);
+          const ep: Endpoint = { serverId: null, name: 'sudoku', address: host, port, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: '' };
           const remainingBytes = row.quotaBytes > 0 ? Math.max(0, row.quotaBytes - row.used) : null;
           const remainingDays = row.expireAt ? Math.max(0, Math.ceil((row.expireAt - Date.now()) / 86_400_000)) : null;
           const parts: string[] = [];
@@ -953,6 +1075,9 @@ export class PanelCore {
       }
     }
     if (opts.protocol) list = list.filter((e) => e.protocol === opts.protocol);
+    // cleartext VLESS/Trojan (⚠ no-TLS) always last: newer clients reject it, so it must not be the
+    // first config a client tries or auto-selects (smart order, when the admin enabled it, still wins)
+    list = [...list.filter((e) => !isCleartextPublicEntry(e)), ...list.filter((e) => isCleartextPublicEntry(e))];
     if (this.settings.network.smartOrder) list = this.smartSort(list);
     if (opts.limit && opts.limit > 0) list = list.slice(0, opts.limit);
     return list;
@@ -976,7 +1101,7 @@ export class PanelCore {
       this.listInbounds().map((i) => [i.id, i.tag, i.protocol, i.transport, i.path, i.enabled ? 1 : 0, i.settings]),
       this.listServers().map((s) => [s.id, s.name, s.kind, s.address, s.port, s.tls ? 1 : 0, s.sni, s.hostHeader, s.fingerprint, s.enabled ? 1 : 0, s.protocols, s.transports]),
       n.transportRoutes ?? {},
-      this.httpsName()?.name ?? '',
+      this.httpsName() ? `${this.httpsName()!.name}:${this.httpsName()!.port}${this.httpsName()!.pathPrefix}` : '',
       this.directName(),
       this.publicUrl.value?.origin ?? '',
       process.env.LINK_PORT ?? '',
@@ -987,7 +1112,16 @@ export class PanelCore {
       n.smartOrder,
       this.o.basePath,
       this.protocolEnabled('xray'),
-      this.mtproto.health().running
+      // core states are part of the key: a core stopping/starting (or a binary swap) must never be
+      // served stale preview entries built under the previous state
+      this.xray.state,
+      this.xray.binary?.version ?? '',
+      this.xray.issuable(),
+      this.sudoku.state,
+      this.sudoku.port(),
+      !!this.gateway,
+      this.mtproto.health().running,
+      this.mtproto.dcReachable
     ]);
   }
   private previewEntries(): ConfigEntry[] {
@@ -998,8 +1132,12 @@ export class PanelCore {
     return entries;
   }
 
-  /** Unfiltered configs of an adapter user (servers × inbounds × client variants + custom configurations of `userId`). */
-  buildEntries(u: AdapterUser, userId?: number): ConfigEntry[] {
+  /**
+   * Unfiltered configs of an adapter user (servers × inbounds × client variants + custom configurations of
+   * `userId`). `opts.schemes` is the user's scheme selection: a single-side selection overrides the global
+   * transport route for that side (see serverServesTransport).
+   */
+  buildEntries(u: AdapterUser, userId?: number, opts: { schemes?: Scheme[] } = {}): ConfigEntry[] {
     const out: ConfigEntry[] = [];
     // hoist the two capability flags and the server list: they do not change within one build
     const xrayOn = this.protocolEnabled('xray');
@@ -1018,11 +1156,14 @@ export class PanelCore {
         const ibs = this.listInbounds();
         for (const ib of ibs) {
           if (!ib.enabled || !scoped.allowedProtocols.includes(ib.protocol)) continue;
-          if (!this.serverServesTransport(s, ib.transport, ib.settings.security)) continue;
+          if (!this.serverServesTransport(s, ib.transport, ib.settings.security, opts.schemes)) continue;
           batch.push(...this.xray.buildConfigs(scoped, [ep], new Set([ib.id])));
         }
       }
-      if (mtprotoOn) batch.push(...this.mtproto.buildConfigs(scoped, [ep]));
+      // MTProto is a raw-TCP proxy on the panel port: issue it only for a server that is in scope for it
+      // (protocol + raw transport) at an address a remote user can dial — never for the HTTPS edge, a TLS
+      // front, or a loopback/private/unscoped custom address.
+      if (mtprotoOn && this.mtprotoServes(s, ep)) batch.push(...this.mtproto.buildConfigs(scoped, [ep]));
       for (const e of batch) e.serverKind = s.kind;
       out.push(...batch);
     }
@@ -1038,7 +1179,7 @@ export class PanelCore {
       // A pinned configuration must not smuggle a transport past the server it points at. When it carries its own
       // explicit address override it is a standalone endpoint (the admin pinned the address, not the server), so
       // the server's transport scope/policy does not apply — that keeps existing valid overrides working.
-      if (srv && !ov.address && !this.serverServesTransport(srv, ib.transport, ib.settings.security)) continue;
+      if (srv && !ov.address && !this.serverServesTransport(srv, ib.transport, ib.settings.security, opts.schemes)) continue;
       const ep: Endpoint = {
         ...(baseEp ?? { serverId: null, name: 'custom', address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: this.o.basePath }),
         ...(ov.address ? { address: ov.address } : {}),
@@ -1048,16 +1189,29 @@ export class PanelCore {
         ...(ov.host !== undefined ? { hostHeader: ov.host } : {}),
         ...(ov.fingerprint ? { fingerprint: ov.fingerprint } : {})
       };
-      out.push(entryFromParams(paramsFor(u, ib, ep, `${c.name}`), ib.tag, ep));
+      // a pinned endpoint is gated on capability too: gRPC/REALITY/raw-TLS through a TLS front is impossible
+      if (!endpointCanServe(ep, ib)) continue;
+      const cleartext = (ib.protocol === 'vless' || ib.protocol === 'trojan') && ib.settings.security !== 'reality' && ib.settings.security !== 'tls' && !ep.tls && isReachableLinkHost(ep.address);
+      out.push(entryFromParams(paramsFor(u, ib, ep, `${c.name}${cleartext ? ' · ⚠ no-TLS' : ''}`), ib.tag, ep));
     }
     // one link per config: never hand a client the same config twice (duplicate inbounds / servers with one address)
     const seen = new Set<string>();
-    return out.filter((e) => {
+    const deduped = out.filter((e) => {
       const k = `${e.protocol}|${e.link}`;
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
     });
+    // cleartext VLESS/Trojan last (labelled ⚠ no-TLS): deprioritised, not dropped — see catalog.ts
+    return [...deduped.filter((e) => !isCleartextPublicEntry(e)), ...deduped.filter((e) => isCleartextPublicEntry(e))];
+  }
+
+  /** May this server carry the MTProto (Telegram proxy) link? Scope + a dialable raw-TCP address. */
+  mtprotoServes(s: ServerRow, ep: Endpoint): boolean {
+    if (s.kind === 'https' || ep.tls || ep.httpOnly) return false;
+    if (s.protocols.length && !s.protocols.includes('mtproto')) return false;
+    if (s.transports.length && !s.transports.includes('raw')) return false;
+    return isReachableLinkHost(ep.address) && ep.port > 0;
   }
 
   /** A synthetic adapter user for previews (no database row, throwaway credentials). */
@@ -1131,17 +1285,23 @@ export class PanelCore {
     }
     const warnings: string[] = [];
     const h = this.httpsName();
-    if (!h) warnings.push('No HTTPS name is configured (Settings → Network): https configs cannot be produced yet.');
-    if (!this.protocolEnabled('xray')) warnings.push('Xray is not running: no Xray config can be produced right now.');
+    const httpsErr = this.httpsNameError();
+    if (httpsErr) warnings.push(httpsErr);
+    else if (!h) warnings.push('No HTTPS name is configured (Settings → Network): https configs cannot be produced yet.');
+    if (!this.protocolEnabled('xray')) warnings.push('Xray is disabled: no Xray config is issued.');
+    else if (!this.xray.issuable()) warnings.push(`Xray core is ${this.xray.state}${this.xray.lastError ? ` (${this.xray.lastError})` : ''}: Xray configs below are NOT being issued to subscriptions right now.`);
+    else if (this.xray.state !== 'running') warnings.push(`Xray core is ${this.xray.state} (restarting): configs are issued only inside the short restart grace.`);
+    if (this.protocolEnabled('sudoku') && this.sudoku.state !== 'running') warnings.push(`Sudoku core is ${this.sudoku.state}: no Sudoku config is issued. Sudoku also needs its own reachable TCP port (${this.sudoku.port()}), separate from the panel port — on a single-port host it cannot work.`);
+    else if (this.protocolEnabled('sudoku')) warnings.push(`Sudoku needs its own reachable TCP port (${this.sudoku.port()}), separate from the panel port; on a single-port host that port is unreachable from outside.`);
     if (!this.mtproto.health().running) warnings.push('MTProto is not running: no tg:// config can be produced right now.');
-    // a transport routed to an address that cannot carry it yields nothing — say so instead of letting the
-    // selection silently come back empty
+    if (entries.some((e) => isCleartextPublicEntry(e))) warnings.push(CLEARTEXT_WARNING);
+    // a transport routed to an address that cannot carry it falls back instead of yielding nothing —
+    // say so, and say when the edge cannot carry the transport at all
     for (const t of TRANSPORT_VALUES) {
       const pol = this.transportPolicy(t);
-      if (pol === 'edge' && !h) warnings.push(`Transport ${t} is routed to the HTTPS name but no HTTPS name is configured.`);
+      const fb = this.transportFallbackWarning(t);
+      if (fb) warnings.push(fb);
       if (pol === 'edge' && t !== 'ws' && t !== 'httpupgrade' && !(t === 'xhttp' && this.settings.network.xhttpOnEdge)) warnings.push(`Transport ${t} is routed to the HTTPS name, but the edge does not carry it (see the addressing report).`);
-      if (pol === 'direct' && !this.listServers().some((sv) => sv.enabled && sv.kind === 'auto')) warnings.push(`Transport ${t} is routed to the direct address but the Direct server is disabled.`);
-      if (pol === 'edge' && h && !this.listServers().some((sv) => sv.enabled && sv.kind === 'https')) warnings.push(`Transport ${t} is routed to the HTTPS name, but the HTTPS server is disabled (enable it on the Servers page).`);
     }
     const schemes = by(SCHEME_VALUES, (e) => (e.endpoint.tls ? 'https' : 'http'));
     const httpOn = schemes.find((s) => s.value === 'http')!.available;
@@ -1170,9 +1330,14 @@ export class PanelCore {
     directAddress: string | null;
     xhttpOnEdge: boolean;
     routes: Record<string, 'both' | 'edge' | 'direct'>;
+    /** Only what the admin explicitly saved (Settings saves against this, so untouched transports stay untouched). */
+    explicitRoutes: Record<string, 'both' | 'edge' | 'direct'>;
     transports: Array<{
       transport: string;
       policy: 'both' | 'edge' | 'direct';
+      /** What issuance really does after the no-zero-configs fallback (differs from policy only on fallback). */
+      effectivePolicy: 'both' | 'edge' | 'direct';
+      fallback: boolean;
       inbounds: number;
       edgeCapable: boolean;
       httpsConfigs: number;
@@ -1204,6 +1369,8 @@ export class PanelCore {
       const row = {
         transport: t,
         policy: pol,
+        effectivePolicy: this.effectiveTransportPolicy(t),
+        fallback: this.effectiveTransportPolicy(t) !== pol,
         inbounds: ibs.length,
         edgeCapable: canEdge,
         // counted by the side of the routing that produced them (HTTPS server vs direct/custom), not by the
@@ -1214,11 +1381,22 @@ export class PanelCore {
       };
       if (ibs.length && row.httpsConfigs + row.directConfigs === 0) warnings.push(`Transport ${t} has inbounds but produces no config right now (check the server scope / address policy).`);
       if (pol === 'edge' && ibs.length && !canEdge) warnings.push(`Transport ${t} is routed to the HTTPS name but the edge does not carry it.`);
-      if (pol === 'edge' && ibs.length && !enabled.some((sv) => sv.kind === 'https')) warnings.push(`Transport ${t} is routed to the HTTPS name, but the HTTPS server is disabled.`);
-      if (pol === 'direct' && ibs.length && !autoEp) warnings.push(`Transport ${t} is routed to the direct address but the Direct server has no usable address.`);
+      const fb = ibs.length ? this.transportFallbackWarning(t) : null;
+      if (fb) warnings.push(fb);
       return row;
     });
-    return { httpsName: h?.name ?? null, directAddress: autoEp ? `${autoEp.address}:${autoEp.port}` : null, xhttpOnEdge: this.settings.network.xhttpOnEdge, routes, transports, warnings };
+    const httpsErr = this.httpsNameError();
+    if (httpsErr) warnings.unshift(httpsErr);
+    if (entries.some((e) => isCleartextPublicEntry(e))) warnings.push(CLEARTEXT_WARNING);
+    return {
+      httpsName: h?.name ?? null,
+      directAddress: autoEp ? `${autoEp.address}:${autoEp.port}` : null,
+      xhttpOnEdge: this.settings.network.xhttpOnEdge,
+      routes,
+      explicitRoutes: { ...(this.settings.network.transportRoutes ?? {}) },
+      transports,
+      warnings
+    };
   }
 
   /**
@@ -1242,7 +1420,7 @@ export class PanelCore {
   } {
     const username = opts.username?.trim() || 'preview';
     const u = this.previewUser(username, sel.protocols.length ? sel.protocols : [...SELECTABLE_PROTOCOLS]);
-    const all = this.buildEntries(u, opts.userId);
+    const all = this.buildEntries(u, opts.userId, { schemes: sel.schemes });
     const narrow = this.narrowSchemes(sel, all);
     const eff = narrow.sel;
     const entries = all.filter((e) => matchesSelection(e, eff));
@@ -1278,8 +1456,23 @@ export class PanelCore {
       links.add(e.link);
     }
     const warnings: string[] = [];
-    if (!this.httpsName() && sel.schemes.includes('https')) warnings.push('HTTPS was selected but no HTTPS name is configured (Settings → Network); those combinations are skipped.');
-    if (!this.protocolEnabled('xray') && sel.protocols.some((p) => p !== 'mtproto')) warnings.push('Xray is not running; Xray configs cannot be produced right now.');
+    const httpsErr = this.httpsNameError();
+    if (httpsErr && sel.schemes.includes('https')) warnings.push(httpsErr);
+    else if (!this.httpsName() && sel.schemes.includes('https')) warnings.push('HTTPS was selected but no HTTPS name is configured (Settings → Network); those combinations are skipped.');
+    if (!this.protocolEnabled('xray') && sel.protocols.some((p) => p !== 'mtproto')) warnings.push('Xray is disabled; Xray configs are not issued.');
+    else if (!this.xray.issuable() && sel.protocols.some((p) => p !== 'mtproto')) warnings.push(`Xray core is ${this.xray.state}: this preview shows what would be generated, but Xray configs are NOT being issued to subscriptions right now.`);
+    if (entries.some((e) => isCleartextPublicEntry(e))) warnings.push(CLEARTEXT_WARNING);
+    // a single-side scheme selection wins over the global transport route for this user — say so when it
+    // actually changed what was generated, instead of the selection silently losing ws/hu/xhttp
+    if (sel.schemes.length === 1) {
+      const side = sel.schemes[0];
+      const overridden = sel.transports.filter((t) => (side === 'http' && this.transportPolicy(t) === 'edge') || (side === 'https' && this.transportPolicy(t) === 'direct'));
+      if (overridden.length) warnings.push(`Scheme selection (${side} only) overrides the global transport route for ${overridden.join(', ')} for this user, so those configs are generated on the ${side === 'http' ? 'direct' : 'HTTPS'} address.`);
+    }
+    for (const t of sel.transports) {
+      if (all.some((e) => entryProfile(e).transport === t) && !entries.some((e) => entryProfile(e).transport === t))
+        warnings.push(`Transport ${t} was selected but produces no config for this selection (check scheme/security and the addressing report).`);
+    }
     return {
       count: entries.length,
       items: entries.slice(0, 200).map((e) => {
@@ -1355,15 +1548,16 @@ export class PanelCore {
   async testXrayInbound(tag: string, ep: Endpoint = this.loopbackEndpoint()): Promise<TestResult> {
     const at = Date.now();
     const ib = this.listInbounds().find((i) => i.tag === tag);
-    if (!ib) return { ok: false, at, error: 'inbound not found' };
-    if (!ib.enabled) return { ok: false, at, error: 'inbound disabled' };
-    if (this.xray.state !== 'running' || !this.xray.binary) return { ok: false, at, error: `xray is ${this.xray.state}` };
+    const scope = ep.address === '127.0.0.1' || ep.address === '::1' || ep.address === 'localhost' ? 'loopback' as const : 'external' as const;
+    if (!ib) return { ok: false, at, error: 'inbound not found', scope };
+    if (!ib.enabled) return { ok: false, at, error: 'inbound disabled', scope };
+    if (this.xray.state !== 'running' || !this.xray.binary) return { ok: false, at, error: `xray is ${this.xray.state}`, scope };
     // every client variant (gRPC gun/multi, each XHTTP mode) is tested; the inbound passes only if all pass
-    const variants = clientVariants(ib, !!ep.httpOnly);
+    const variants = clientVariants(ib, endpointCapability(ep) === 'edge');
     const rs = await Promise.all(variants.map((v) => this.testVariant(ib, v, ep)));
     variants.forEach((v, i) => this.variantResults.set(`${tag}|${v.mode || v.label}`, rs[i]));
     const bad = rs.find((r) => !r.ok);
-    return { ok: !bad, at, ms: Math.max(...rs.map((r) => r.ms ?? 0)), error: bad ? bad.error : null, detail: rs.map((r) => r.detail || r.error).join(' · ') };
+    return { ok: !bad, at, ms: Math.max(...rs.map((r) => r.ms ?? 0)), error: bad ? bad.error : null, scope, detail: `${scope === 'loopback' ? 'loopback-only test (panel → gateway → core on this host; does not prove the public address or a phone client): ' : ''}${rs.map((r) => r.detail || r.error).join(' · ')}` };
   }
 
   /** Per-client-variant results of the last real test (key `${inboundTag}|${variant}`). */
@@ -1449,6 +1643,10 @@ export class PanelCore {
           status = 'unavailable';
           ok = false;
           error = 'inbound disabled';
+        } else if (r && !testResultFresh(r)) {
+          status = 'not_tested';
+          ok = null;
+          error = `last loopback test result expired (${new Date(r.at).toISOString()}); run the test again`;
         } else {
           // the generated link must describe exactly this inbound (catches a serializer/inbound drift)
           try {
@@ -1499,7 +1697,7 @@ export class PanelCore {
       allowed = (p) => !sv.protocols.length || sv.protocols.includes(p);
     }
     if (!ep) return { started: false, error: 'server has no address' };
-    const edge = !!ep.httpOnly;
+    const edge = endpointCapability(ep) === 'edge';
     const jobs: Array<{ ib: InboundRow; v: Variant }> = [];
     for (const ib of this.listInbounds()) {
       if (!ib.enabled || !allowed(ib.protocol) || (o.tags?.length && !o.tags.includes(ib.tag))) continue;
@@ -1603,21 +1801,25 @@ export class PanelCore {
 
   async testMtproto(ep: { address: string; port: number } = { address: '127.0.0.1', port: this.publicPort }): Promise<TestResult> {
     const at = Date.now();
-    if (!this.mtproto.health().running) return { ok: false, at, error: 'MTProto proxy is disabled' };
+    const scope = ep.address === '127.0.0.1' || ep.address === '::1' || ep.address === 'localhost' ? 'loopback' as const : 'external' as const;
+    const h = this.mtproto.health();
+    if (!h.running) return { ok: false, at, error: `MTProto proxy is not running: ${h.detail}`, scope };
     const r = await mtprotoProbe(ep.address, ep.port, this.probe().mtSecret);
-    return { ok: r.ok, at, ms: r.ms, error: r.error ?? null, detail: r.ok ? 'Telegram DC answered req_pq_multi with resPQ through the proxy' : undefined };
+    return { ok: r.ok, at, ms: r.ms, error: r.error ?? null, scope, detail: r.ok ? `${scope === 'loopback' ? 'loopback-only test (does not prove a phone can reach the public address): ' : ''}Telegram DC answered req_pq_multi with resPQ through the proxy` : undefined };
   }
 
   async runAllTests(actor: string) {
     const results: Record<string, TestResult> = {};
-    if (this.xray.state === 'running') {
+    // Failures are stored too: with the core down, every enabled inbound records a fresh failure instead
+    // of leaving an old "ok" in place to be read as current health. Disabled protocols are not tested.
+    if (this.protocolEnabled('xray')) {
       for (const ib of this.listInbounds().filter((i) => i.enabled)) {
         const r = await this.testXrayInbound(ib.tag);
         this.saveTest('xray', ib.tag, r);
         results[ib.tag] = r;
       }
     }
-    if (this.mtproto.health().running) {
+    if (this.protocolEnabled('mtproto') && this.settings.mtproto.enabled) {
       const r = await this.testMtproto();
       this.saveTest('mtproto', 'mtproto', r);
       results.mtproto = r;
@@ -1633,18 +1835,33 @@ export class PanelCore {
     return r;
   }
 
+  /** One honest line per core for the startup READY block / diagnostics: panel-ready ≠ protocols-ready. */
+  coreStateLines(): string[] {
+    const x = this.protocolEnabled('xray')
+      ? `Xray: ${this.xray.state}${this.xray.binary ? ` (v${this.xray.binary.version}, ${this.xray.binary.source})` : ' (binary not installed yet)'}${this.xray.lastError ? ` — ${this.xray.lastError}` : ''}${this.xray.issuable() ? '' : ' — Xray configs are NOT being issued'}`
+      : 'Xray: disabled';
+    const m = this.mtproto.health();
+    const mt = this.protocolEnabled('mtproto') && this.settings.mtproto.enabled ? `MTProto: ${m.running ? 'running' : 'not running'} — ${m.detail}` : 'MTProto: disabled';
+    const su = this.protocolEnabled('sudoku')
+      ? `Sudoku: ${this.sudoku.state} (own port ${this.sudoku.port()} must be reachable from outside; single-port hosts cannot serve it)${this.sudoku.lastError ? ` — ${this.sudoku.lastError}` : ''}`
+      : 'Sudoku: disabled';
+    return [x, mt, su];
+  }
+
   // ---------------------------------------------------------------- status summary
 
   protocolStatus(): Array<{ name: string; label: StatusLabel; text: { en: string; fa: string }; enabled: boolean; detail: string }> {
     const rows: Array<{ name: string; label: StatusLabel; text: { en: string; fa: string }; enabled: boolean; detail: string }> = [];
     for (const p of ['vless', 'vmess', 'trojan', 'shadowsocks']) {
       const label = this.protocolEnabled('xray') && this.protocolEnabled(p) ? this.xray.status(p) : 'service_offline';
-      rows.push({ name: p, label, text: STATUS_TEXT[label], enabled: this.protocolEnabled(p), detail: p === 'shadowsocks' ? 'WebSocket (v2ray-plugin framing), verified with an Xray client.' : p === 'vless' ? 'WS · HU · gRPC · XHTTP · REALITY (Vision, XHTTP)' : 'WS · HU · gRPC' });
+      rows.push({ name: p, label, text: STATUS_TEXT[label], enabled: this.protocolEnabled(p), detail: `${p === 'shadowsocks' ? 'WebSocket (v2ray-plugin framing), verified with an Xray client.' : p === 'vless' ? 'WS · HU · gRPC · XHTTP · REALITY (Vision, XHTTP)' : 'WS · HU · gRPC'} Status is from loopback-only tests (panel → gateway → core); it does not prove the public address or a phone client.` });
     }
     const ml = this.mtproto.status();
-    rows.push({ name: 'mtproto', label: ml, text: STATUS_TEXT[ml], enabled: this.protocolEnabled('mtproto'), detail: 'obfuscated2 "dd" secrets on the panel port (no Fake-TLS / ad tag)' });
-    const sl = this.sudoku.state === 'running' ? 'fully_operational' : this.sudoku.state === 'error' ? 'service_offline' : 'service_offline';
-    rows.push({ name: 'sudoku', label: sl as any, text: STATUS_TEXT[sl as keyof typeof STATUS_TEXT], enabled: this.protocolEnabled('sudoku'), detail: `independent Go core on port ${this.sudoku.port()} (external controller ${this.sudoku.controllerPort()})` });
+    rows.push({ name: 'mtproto', label: ml, text: STATUS_TEXT[ml], enabled: this.protocolEnabled('mtproto'), detail: `obfuscated2 "dd" secrets on the panel port (no Fake-TLS / ad tag). ${this.mtproto.health().detail}. Status is from a loopback-only test plus periodic DC probes.` });
+    // Sudoku has no panel-side real-client test, so a verified-running core is "not tested" (client
+    // unproven), never "fully operational" from the spawn/controller alone.
+    const sl: StatusLabel = !this.protocolEnabled('sudoku') || this.sudoku.state !== 'running' ? 'service_offline' : 'not_tested';
+    rows.push({ name: 'sudoku', label: sl, text: STATUS_TEXT[sl], enabled: this.protocolEnabled('sudoku'), detail: `independent Go core on its own port ${this.sudoku.port()} (controller ${this.sudoku.controllerPort()}), state ${this.sudoku.state}${this.sudoku.lastError ? `: ${this.sudoku.lastError}` : ''}. Needs that port reachable from outside — on a single-port host it is not. No real client connection has been proven by the panel.` });
     return rows;
   }
 

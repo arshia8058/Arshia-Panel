@@ -31,18 +31,25 @@ afterAll(async () => {
 });
 
 describe('address routing by transport', () => {
-  it('default with an HTTPS name: edge-capable transports come only on the HTTPS name (port 443)', async () => {
+  it('default with an HTTPS name is both: edge-capable transports come on the HTTPS name AND the direct address', async () => {
+    // Regression (v1.21.0): merely having/learned an HTTPS name removed the working direct configs.
+    // Edge-only now happens only when the admin explicitly chose it.
     const c = (await call('GET', '/api/admin/config-catalog')).json;
     expect(c.transportRoutes).toEqual({});
     const ws = await preview(['ws']);
     expect(ws.count).toBeGreaterThan(0);
-    expect(ws.byScheme.http ?? 0).toBe(0);
+    expect(ws.byScheme.http).toBeGreaterThan(0);
     expect(ws.byScheme.https).toBeGreaterThan(0);
-    for (const it of ws.items) {
-      expect(it.scheme).toBe('https');
+    for (const it of ws.items.filter((x: any) => x.scheme === 'https')) {
       expect(it.endpoint).toMatch(/:443$/);
       expect(it.endpoint).toContain('panel.test');
     }
+    // explicit edge-only still removes the direct side
+    await setRoutes({ ws: 'edge' });
+    const edgeOnly = await preview(['ws']);
+    expect(edgeOnly.byScheme.http ?? 0).toBe(0);
+    expect(edgeOnly.byScheme.https).toBeGreaterThan(0);
+    await setRoutes({});
     // the HTTPS edge never carries raw TCP, gRPC or REALITY: those configs exist only on the direct address
     for (const tr of ['raw', 'grpc']) {
       const p = await preview([tr]);
@@ -133,9 +140,9 @@ describe('address routing by transport', () => {
     await setRoutes({});
     const ws = await preview(['ws']);
     expect(ws.byScheme.https).toBeGreaterThan(0);
-    expect(ws.byScheme.http ?? 0).toBe(0);
+    expect(ws.byScheme.http).toBeGreaterThan(0);
     const rep = (await call('GET', '/api/admin/addressing')).json;
-    expect(rep.routes.ws).toBe('edge'); // default with an HTTPS name
+    expect(rep.routes.ws).toBe('both'); // the default, even with an HTTPS name
   });
 });
 
@@ -157,8 +164,9 @@ describe('audit fixes', () => {
     expect([blocked.status, allowed.status, withAddr.status]).toEqual([200, 200, 200]);
     const items = (await call('GET', `/api/admin/users/${uid}/configs`)).json.items;
     const remarks = items.map((x: any) => x.remark);
-    expect(remarks).not.toContain('pin-ws');
-    expect(remarks).toContain('pin-grpc');
+    expect(remarks.some((r: string) => r.startsWith('pin-ws ·') || r === 'pin-ws')).toBe(false);
+    // cleartext VLESS to a public address is labelled ⚠ no-TLS in the remark
+    expect(remarks).toContain('pin-grpc · ⚠ no-TLS');
     expect(remarks).toContain('pin-ws-override');
     // cleanup
     for (const c of [blocked, allowed, withAddr]) await call('DELETE', `/api/admin/configurations/${c.json.id}`);

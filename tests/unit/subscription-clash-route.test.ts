@@ -96,10 +96,20 @@ describe('GET /sub/:token?format=clash', () => {
     const decoded = Buffer.from(b64.body.trim(), 'base64').toString('utf8');
     expect(decoded).toContain('sudoku://');
     expect(decoded).toContain('vless://');
-    // v2rayNG cannot import Sudoku, so the tailoring removes it instead of handing over a dead link
+    // an explicit ?format= is honoured without UA tailoring: v2rayNG asking for base64 gets the full list
     const ng = await app.inject({ url: '/sub/tok?format=base64', headers: { 'user-agent': 'v2rayNG/1.9' } });
-    expect(Buffer.from(ng.body.trim(), 'base64').toString('utf8')).not.toContain('sudoku://');
+    expect(Buffer.from(ng.body.trim(), 'base64').toString('utf8')).toContain('sudoku://');
     expect(Buffer.from(ng.body.trim(), 'base64').toString('utf8')).toContain('vless://');
+    // the format-less smart URL is still tailored: v2rayNG cannot import Sudoku, so it is removed there
+    const smart = await app.inject({ url: '/sub/tok', headers: { 'user-agent': 'v2rayNG/1.9' } });
+    expect(Buffer.from(smart.body.trim(), 'base64').toString('utf8')).not.toContain('sudoku://');
+    expect(Buffer.from(smart.body.trim(), 'base64').toString('utf8')).toContain('vless://');
+    // and v2RayTun / V2Box are recognised Xray clients on the smart URL (no Sudoku either)
+    for (const ua of ['v2RayTun/1.5.0', 'V2Box/2.0']) {
+      const r = await app.inject({ url: '/sub/tok', headers: { 'user-agent': ua } });
+      expect(r.headers['x-subscription-client'], ua).toBe(ua.startsWith('v2Ray') ? 'v2raytun' : 'v2box');
+      expect(Buffer.from(r.body.trim(), 'base64').toString('utf8'), ua).not.toContain('sudoku://');
+    }
     await app.close();
   });
 

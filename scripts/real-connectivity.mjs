@@ -210,14 +210,14 @@ function linkToOutbound(link) {
   // minimal independent parser (does not reuse the panel's code on purpose)
   if (link.startsWith('vmess://')) {
     const o = JSON.parse(Buffer.from(link.slice(8), 'base64').toString());
-    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, mode: o.net === 'grpc' ? o.type : o.mode, tls: o.tls === 'tls', sni: o.sni, alpn: o.alpn, settings: (a, p) => ({ vnext: [{ address: a, port: p, users: [{ id: o.id, security: 'auto' }] }] }) };
+    return { protocol: 'vmess', addr: o.add, port: +o.port, net: o.net, path: o.path, host: o.host, mode: o.type && o.type !== 'none' ? o.type : o.mode, tls: o.tls === 'tls', sni: o.sni, alpn: o.alpn, settings: (a, p) => ({ address: a, port: p, id: o.id, alterId: 0, security: 'auto' }) };
   }
   const u = new URL(link);
   const proto = u.protocol.slice(0, -1);
   if (proto === 'ss') {
     const [method, pw] = Buffer.from(decodeURIComponent(u.username), 'base64url').toString().split(/:(.*)/s);
     const kv = Object.fromEntries(decodeURIComponent(u.searchParams.get('plugin') || '').split(';').slice(1).map((x) => x.split('=')));
-    return { protocol: 'shadowsocks', addr: u.hostname, port: +u.port, net: 'ws', path: kv.path, host: kv.host, tls: 'tls' in kv, settings: (a, p) => ({ servers: [{ address: a, port: p, method, password: pw }] }) };
+    return { protocol: 'shadowsocks', addr: u.hostname, port: +u.port, net: 'ws', path: kv.path, host: kv.host, tls: 'tls' in kv, settings: (a, p) => ({ address: a, port: p, method, password: pw }) };
   }
   const q = u.searchParams;
   const cred = decodeURIComponent(u.username);
@@ -225,7 +225,7 @@ function linkToOutbound(link) {
   return {
     protocol: proto, addr: u.hostname, port: +u.port, net: q.get('type'), path: q.get('type') === 'grpc' ? q.get('serviceName') : q.get('path'), host: q.get('host'), mode: q.get('mode'), alpn: q.get('alpn'),
     tls: q.get('security') === 'tls', reality: q.get('security') === 'reality' ? { serverName: q.get('sni'), fingerprint: q.get('fp') || 'chrome', password: q.get('pbk'), shortId: q.get('sid'), spiderX: q.get('spx') || '/' } : null, sni: q.get('sni'),
-    settings: (a, p) => (proto === 'vless' ? { vnext: [{ address: a, port: p, users: [{ id: cred, encryption: 'none', ...(flow ? { flow } : {}) }] }] } : { servers: [{ address: a, port: p, password: cred }] })
+    settings: (a, p) => (proto === 'vless' ? { address: a, port: p, id: cred, encryption: 'none', ...(flow ? { flow } : {}) } : { address: a, port: p, password: cred })
   };
 }
 
@@ -349,7 +349,7 @@ async function runXrayJson(cfg) {
   const socks = await freePort();
   cfg.inbounds = [{ listen: '127.0.0.1', port: socks, protocol: 'socks' }];
   if (caFile) for (const ob of cfg.outbounds) if (ob.streamSettings?.tlsSettings) ob.streamSettings.tlsSettings.certificates = [{ usage: 'verify', certificateFile: caFile }];
-  for (const ob of cfg.outbounds) for (const v of [...(ob.settings?.vnext || []), ...(ob.settings?.servers || [])]) Object.assign(v, (({ host, port }) => ({ address: host, port }))(connectFor(v.address, v.port)));
+  for (const ob of cfg.outbounds) if (ob.settings?.address) Object.assign(ob.settings, (({ host, port }) => ({ address: host, port }))(connectFor(ob.settings.address, ob.settings.port)));
   const f = path.join(tmp, `xjson-${socks}.json`);
   fs.writeFileSync(f, JSON.stringify(cfg));
   const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore', env: childEnv });

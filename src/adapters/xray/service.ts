@@ -10,6 +10,25 @@ import { freePort, tcpProbe } from '../../utils/net.js';
 
 export type XrayState = 'idle' | 'installing' | 'starting' | 'running' | 'crashed' | 'stopped' | 'error';
 
+/**
+ * A loopback connection test proves the panel→gateway→core path on this host only; it says nothing about
+ * the public address, the edge, or a phone client. Results older than this are stale evidence and must not
+ * keep a protocol labelled "fully operational" (tests re-run every 6 h, so 24 h = four missed cycles).
+ */
+export const TEST_RESULT_MAX_AGE_MS = 24 * 3600_000;
+export function testResultFresh(r: { at: number } | null | undefined, now = Date.now()): boolean {
+  return !!r && Number.isFinite(r.at) && now - r.at >= 0 && now - r.at <= TEST_RESULT_MAX_AGE_MS;
+}
+
+/**
+ * Subscription issuance grace: while the core is restarting (starting/installing/crashed with a restart
+ * already scheduled) configs keep being issued for this long after it last ran, because an empty
+ * subscription makes several clients wipe the profile, and the configs become valid again seconds later.
+ * A core that never ran, is stopped, or has been down past the grace issues nothing: handing out configs
+ * for a dead core is exactly the "everything is in the subscription, nothing connects" failure.
+ */
+export const ISSUANCE_GRACE_MS = 5 * 60_000;
+
 export interface XrayDeps {
   dataDir: string;
   listInbounds(): InboundRow[];
@@ -28,6 +47,10 @@ export interface XrayDeps {
   profileEnabled?(id: string): boolean;
   /** Direct TLS: the panel holds a certificate for raw VLESS+TLS (Settings → Security). */
   directTls?(): boolean;
+  /** Test seam: install/locate the core binary (default: ensureXray). */
+  ensureBinary?(): Promise<XrayBinary>;
+  /** Test seam: binary-install retry delays (default: 5 s → 5 min backoff, capped, retrying until success). */
+  binaryRetryDelaysMs?: number[];
 }
 
 /** How the single-port gateway reaches one inbound. */
@@ -52,6 +75,8 @@ export class XrayAdapter implements ProtocolAdapter {
   binary: XrayBinary | null = null;
   lastError: string | null = null;
   startedAt: number | null = null;
+  /** Last moment the core was verified running (API port answering); drives the issuance grace. */
+  lastRunningAt: number | null = null;
   restarts = 0;
   apiPort = 0;
   private ports = new Map<string, number>();
@@ -65,6 +90,9 @@ export class XrayAdapter implements ProtocolAdapter {
   private syncQueued = false;
   private applying: Promise<void> | null = null;
   private backoff = 1000;
+  private binaryRetryTimer: NodeJS.Timeout | null = null;
+  private binaryRetryAttempt = 0;
+  private startPromise: Promise<void> | null = null;
   private output: string[] = [];
   readonly configFile: string;
 
@@ -90,9 +118,10 @@ export class XrayAdapter implements ProtocolAdapter {
     const inbounds = this.d.listInbounds().filter((i) => i.enabled && (!protocol || i.protocol === protocol));
     if (!inbounds.length) return 'configuration_only';
     const results = inbounds.map((i) => tests[i.tag]).filter(Boolean);
-    if (!results.length) return 'not_tested';
-    if (results.some((r) => !r.ok)) return results.some((r) => r.ok) ? 'partially_supported' : 'service_offline';
-    if (results.length < inbounds.length) return 'partially_supported';
+    const fresh = results.filter((r) => testResultFresh(r));
+    if (!fresh.length) return 'not_tested'; // no test, or only stale ones: never "fully operational" on old evidence
+    if (fresh.some((r) => !r.ok)) return fresh.some((r) => r.ok) ? 'partially_supported' : 'service_offline';
+    if (fresh.length < inbounds.length) return 'partially_supported';
     // Shadowsocks is verified with an Xray client only (v2ray-plugin based apps not verified)
     if (protocol === 'shadowsocks') return 'partially_supported';
     return 'fully_operational';
@@ -104,6 +133,15 @@ export class XrayAdapter implements ProtocolAdapter {
     if (this.state !== 'running') return new Map();
     if (this.routeCache && this.routeCache.at > Date.now() - 1000) return this.routeCache.map;
     const m = new Map<string, GatewayRoute>();
+    // A key claimed by two different inbounds (duplicate REALITY/TLS SNI or duplicate path) is
+    // ambiguous: poison it (no route at all) instead of silently letting the last inbound win.
+    const poisoned = new Set<string>();
+    const setRoute = (key: string, route: GatewayRoute) => {
+      const prev = m.get(key);
+      if (poisoned.has(key)) return;
+      if (prev && prev.tag !== route.tag) { m.delete(key); poisoned.add(key); return; }
+      m.set(key, route);
+    };
     for (const ib of this.d.listInbounds()) {
       const port = this.ports.get(ib.tag);
       if (!ib.enabled || !port) continue;
@@ -111,15 +149,15 @@ export class XrayAdapter implements ProtocolAdapter {
         if (!this.d.reality()) continue;
         const sni = ib.settings.sni || (ib.settings.target || '').split(':')[0];
         // realityFallback: an unknown SNI is handed to REALITY (which borrows the real site's handshake)
-        m.set(`sni:${sni.toLowerCase()}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni, realityFallback: true });
+        setRoute(`sni:${sni.toLowerCase()}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni, realityFallback: true });
       } else if (ib.settings.security === 'tls' && ib.transport === 'raw') {
         // the panel's own certificate, terminated by Xray: routed by the exact SNI only (never a fallback: a wrong
         // certificate would fail the handshake in the client's face)
         const sni = (ib.settings.tlsSni || '').toLowerCase();
         if (!sni) continue;
-        m.set(`sni:${sni}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni });
-      } else if (ib.transport === 'grpc') m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: 'grpc' });
-      else m.set(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: rawPiped(ib) ? 'pipe' : 'upgrade' });
+        setRoute(`sni:${sni}`, { port, tag: ib.tag, protocol: ib.protocol, kind: 'pipe', sni });
+      } else if (ib.transport === 'grpc') setRoute(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: 'grpc' });
+      else setRoute(ib.path, { port, tag: ib.tag, protocol: ib.protocol, kind: rawPiped(ib) ? 'pipe' : 'upgrade' });
     }
     this.routeCache = { at: Date.now(), map: m };
     return m;
@@ -130,12 +168,18 @@ export class XrayAdapter implements ProtocolAdapter {
     const out: ConfigEntry[] = [];
     const inbounds = this.d.listInbounds();
     for (const ep of endpoints) {
+      const cap = endpointCapability(ep);
       for (const ib of inbounds) {
         if (onlyInbounds && !onlyInbounds.has(ib.id)) continue;
         if (!ib.enabled || !user.allowedProtocols.includes(ib.protocol)) continue;
         if (ib.settings.security === 'reality' && !ib.settings.realityPublicKey) continue;
-        if (ep.httpOnly && !edgeCapable(ib, ep.edgeXhttp)) continue;
-        for (const v of clientVariants(ib, !!ep.httpOnly)) {
+        // Gate on what the endpoint can really carry, not only on the httpOnly flag: a TLS endpoint that is
+        // not the panel itself (custom CDN server, linkTls) terminates TLS in front of the gateway, so
+        // gRPC+TLS, REALITY and raw TLS can never reach their inbounds through it and XHTTP is packet-up only.
+        if (!endpointCanServe(ep, ib)) continue;
+        for (const rawVariant of clientVariants(ib, cap === 'edge')) {
+          // raw VLESS+TLS (the panel's own certificate) is labelled by its real security, not as plain TCP
+          const v = ib.settings.security === 'tls' && ib.transport === 'raw' ? { ...rawVariant, label: 'TCP-TLS' } : rawVariant;
           const profile = profileFor(ib, v, ep);
           // version gate: a profile the installed core cannot serve is not offered (reason via /api/admin/profiles)
           if (profile && this.binary && !availability(profile, this.binary.version, { directTls: this.d.directTls?.() ?? false }).active) continue;
@@ -149,20 +193,61 @@ export class XrayAdapter implements ProtocolAdapter {
     return out;
   }
 
+  /**
+   * Whether Xray configs may be issued right now: the core is running, or it is mid-restart inside the
+   * issuance grace (see ISSUANCE_GRACE_MS). Everything else — never installed, install failing, stopped,
+   * down past the grace — issues nothing rather than dead configs.
+   */
+  issuable(now = Date.now()): boolean {
+    if (this.state === 'running') return true;
+    if (!this.binary || !this.lastRunningAt) return false;
+    if (this.state !== 'starting' && this.state !== 'installing' && this.state !== 'crashed') return false;
+    return now - this.lastRunningAt <= ISSUANCE_GRACE_MS;
+  }
+
   async start(): Promise<void> {
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = this.doStart().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async doStart(): Promise<void> {
     this.stopping = false;
+    if (this.binaryRetryTimer) {
+      clearTimeout(this.binaryRetryTimer);
+      this.binaryRetryTimer = null;
+    }
     if (!this.binary) {
       this.state = 'installing';
       try {
-        this.binary = await ensureXray(this.d.dataDir, { log: (m) => this.d.log('info', `[xray] ${m}`) });
+        this.binary = this.d.ensureBinary ? await this.d.ensureBinary() : await ensureXray(this.d.dataDir, { log: (m) => this.d.log('info', `[xray] ${m}`) });
+        this.binaryRetryAttempt = 0;
       } catch (e) {
         this.state = 'error';
         this.lastError = `Xray binary unavailable: ${(e as Error).message}`;
         this.d.log('error', this.lastError);
+        // A first-boot download failure (network not up yet, GitHub unreachable from the host) must not be
+        // permanent: retry the install with backoff until it succeeds or the panel stops the service.
+        this.scheduleBinaryRetry();
         return;
       }
     }
     await this.apply(true);
+  }
+
+  private scheduleBinaryRetry(): void {
+    if (this.stopping || this.binary || this.binaryRetryTimer) return;
+    const delays = this.d.binaryRetryDelaysMs?.length ? this.d.binaryRetryDelaysMs : [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
+    const delay = delays[Math.min(this.binaryRetryAttempt, delays.length - 1)];
+    this.binaryRetryAttempt++;
+    this.d.log('warn', `[xray] retrying the binary install in ${Math.round(delay / 1000)}s (attempt ${this.binaryRetryAttempt})`);
+    this.binaryRetryTimer = setTimeout(() => {
+      this.binaryRetryTimer = null;
+      if (!this.stopping && !this.binary) void this.start().catch((e) => this.d.log('error', `[xray] start failed: ${(e as Error).message}`));
+    }, delay);
+    this.binaryRetryTimer.unref();
   }
 
   /** Called at the very start of a shutdown so an Xray exit is not treated as a crash. */
@@ -172,6 +257,10 @@ export class XrayAdapter implements ProtocolAdapter {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.binaryRetryTimer) {
+      clearTimeout(this.binaryRetryTimer);
+      this.binaryRetryTimer = null;
+    }
     if (this.applyTimer) {
       clearTimeout(this.applyTimer);
       this.applyTimer = null;
@@ -356,6 +445,7 @@ export class XrayAdapter implements ProtocolAdapter {
       this.proc = null;
       if (this.stopping || (p as any).__intended) return;
       this.state = 'crashed';
+      if (this.startedAt) this.lastRunningAt = Date.now();
       this.lastError = `Xray exited (code ${code ?? sig}): ${this.output.slice(-3).join(' | ')}`;
       this.d.log('error', `[xray] ${this.lastError}`);
       const wait = this.backoff;
@@ -373,6 +463,7 @@ export class XrayAdapter implements ProtocolAdapter {
       if ((await tcpProbe('127.0.0.1', this.apiPort, 500)).ok) {
         this.state = 'running';
         this.startedAt = Date.now();
+        this.lastRunningAt = this.startedAt;
         this.lastError = null;
         this.backoff = 1000;
         this.d.log('info', `[xray] running (v${this.binary!.version}, pid ${p.pid}, ${this.ports.size} inbounds)`);
@@ -502,7 +593,36 @@ function splitClients(cfg: any): { structure: string; clients: Map<string, Map<s
   return { structure: crypto.createHash('sha256').update(JSON.stringify(copy)).digest('hex'), clients };
 }
 
-export function profileFor(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>, v: Variant, ep: Pick<Endpoint, 'httpOnly'>) {
-  const sec = ib.settings.security === 'reality' ? 'reality' : ep.httpOnly ? 'tls' : 'none';
+/**
+ * What an endpoint can really carry:
+ *  - internal: loopback (the panel's own test/benchmark endpoint) — raw TCP reaches the gateway as-is.
+ *  - edge: TLS terminates in front of the panel (the HTTPS name, a custom TLS/CDN server, linkTls). Only
+ *    plain-HTTP transports pass (WS/HTTPUpgrade, XHTTP packet-up); gRPC, REALITY and raw TLS need the raw
+ *    ClientHello / HTTP/2 stream to reach the gateway and are impossible through such a front.
+ *  - direct: plain TCP to the gateway (direct IP:port / A name, custom non-TLS server) — everything,
+ *    including REALITY and the panel-certificate raw TLS inbound.
+ */
+export type EndpointCapability = 'internal' | 'edge' | 'direct';
+
+export function endpointCapability(ep: Pick<Endpoint, 'address' | 'tls' | 'httpOnly'>): EndpointCapability {
+  const a = (ep.address || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (a === 'localhost' || a === '::1' || a.startsWith('127.')) return 'internal';
+  return ep.httpOnly || ep.tls ? 'edge' : 'direct';
+}
+
+/** Can this endpoint carry this inbound at all? (issuance gate; see endpointCapability) */
+export function endpointCanServe(ep: Endpoint, ib: Pick<InboundRow, 'transport' | 'settings'>): boolean {
+  if (endpointCapability(ep) !== 'edge') return true;
+  // a TLS-terminating front never passes REALITY or the panel-certificate raw-TLS inbound (edgeCapable
+  // already excludes REALITY and raw; the security check also covers a hypothetical TLS WS inbound)
+  if (ib.settings.security === 'tls') return false;
+  return edgeCapable(ib, ep.edgeXhttp ?? true);
+}
+
+export function profileFor(ib: Pick<InboundRow, 'protocol' | 'transport' | 'settings'>, v: Variant, ep: Pick<Endpoint, 'httpOnly' | 'tls'>) {
+  // The inbound's own security wins: raw VLESS+TLS on the direct endpoint is the vless-raw-tls profile
+  // (gated on the panel holding a certificate), not vless-raw-none — mapping it to 'none' made the
+  // availability gate silently drop the config whenever a core binary was present.
+  const sec = ib.settings.security === 'reality' ? 'reality' : ib.settings.security === 'tls' ? 'tls' : ep.httpOnly || ep.tls ? 'tls' : 'none';
   return findProfile(ib.protocol, ib.transport, sec, v.mode);
 }

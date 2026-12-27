@@ -114,7 +114,11 @@ describe('generated client matches the generated server', () => {
           expect(ss.wsSettings?.maxEarlyData, 'no early data on the plain variant').toBeUndefined();
         }
         if (stream.xhttpSettings) expect(ss.xhttpSettings?.path, 'outbound xhttp path').toBe(stream.xhttpSettings.path);
-        if (stream.realitySettings) expect(ss.realitySettings?.publicKey, 'outbound pbk').toBe(stream.realitySettings.publicKey);
+        if (stream.realitySettings) {
+          // current Xray client field is `password` (legacy alias: publicKey); server must not floor the client version
+          expect(ss.realitySettings?.password, 'outbound pbk').toBe(reality.publicKey);
+          expect(stream.realitySettings.minClientVer, 'minClientVer').toBe('0.0.0');
+        }
         if (stream.security === 'tls') expect(ss.security, 'outbound security').toBe('tls');
       });
     }

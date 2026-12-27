@@ -11,9 +11,12 @@ describe('sudokuAdvertisedHost', () => {
     expect(sudokuAdvertisedHost({ directName: 'd.example.com', publicHost: '203.0.113.9', httpsName: 'panel.example.com' })).toBe('d.example.com');
   });
 
-  it('falls back to the public IP, then to the HTTPS name', () => {
+  it('falls back to the public IP, never to the HTTPS edge name or an unreachable host', () => {
     expect(sudokuAdvertisedHost({ publicHost: '203.0.113.9', httpsName: 'panel.example.com' })).toBe('203.0.113.9');
-    expect(sudokuAdvertisedHost({ httpsName: 'panel.example.com' })).toBe('panel.example.com');
+    // the edge does not forward the raw Sudoku port: no host means no link is issued
+    expect(sudokuAdvertisedHost({ httpsName: 'panel.example.com' })).toBe('');
+    expect(sudokuAdvertisedHost({ publicHost: '127.0.0.1' })).toBe('');
+    expect(sudokuAdvertisedHost({ directName: 'localhost', publicHost: '192.168.1.5' })).toBe('');
   });
 
   it('returns an empty string when nothing is known', () => {

@@ -66,9 +66,11 @@ function TransportRouting({ can }: { can: Can }) {
   const save = async (t: string, v: string) => {
     setBusy(t);
     try {
-      const routes: Record<string, string> = { ...data.routes, [t]: v };
-      const cleaned = Object.fromEntries(Object.entries(routes).filter(([, x]) => x !== 'both'));
-      await put('/api/admin/settings/network', { transportRoutes: cleaned });
+      // Save against the EXPLICIT routes only and keep 'both' values: stripping them (the old code) made
+      // choosing "both" save {} and silently fall back to the default, and spreading the effective routes
+      // forced every other transport to whatever it happened to display.
+      const routes: Record<string, string> = { ...(data.explicitRoutes ?? {}), [t]: v };
+      await put('/api/admin/settings/network', { transportRoutes: routes });
       reload();
       toast(L('ذخیره شد', 'Saved'));
     } catch (e) { toast((e as Error).message, 'bad'); } finally { setBusy(null); }
@@ -79,8 +81,8 @@ function TransportRouting({ can }: { can: Can }) {
     >
       <p className="mb-2 text-xs text-muted">{L(`دامنهٔ HTTPS: ${data.httpsName ?? 'تنظیم نشده'} · آدرس مستقیم: ${data.directAddress ?? 'نامشخص'}`, `HTTPS name: ${data.httpsName ?? 'not set'} · direct address: ${data.directAddress ?? 'unknown'}`)}</p>
       <p className="mb-3 text-xs text-muted">
-        {L('پیش‌فرض وقتی نام HTTPS تنظیم شده باشد: WS / HTTPUpgrade / XHTTP فقط از دامنهٔ HTTPS روی پورت ۴۴۳ می‌آیند (لینک مردهٔ http ساخته نمی‌شود) و TCP خام، gRPC و REALITY روی IP مستقیم می‌مانند چون لبهٔ HTTPS آن‌ها را عبور نمی‌دهد. کانفیگ‌های کاربران هنگام درخواست ساخته می‌شوند، پس تغییر اینجا لینک‌های جدید را عوض می‌کند و نیازی به مهاجرت نیست.',
-           'Default with an HTTPS name: WS / HTTPUpgrade / XHTTP come only from the HTTPS name on port 443 (no dead http duplicate); raw TCP, gRPC and REALITY stay on the direct IP because the HTTPS edge cannot carry them. User configs are generated per request, so changing this changes new links without a migration.')}
+        {L('پیش‌فرض «هر دو» است: WS / HTTPUpgrade / XHTTP هم از دامنهٔ HTTPS و هم از IP مستقیم می‌آیند تا اگر یکی فیلتر شد دیگری کار کند؛ «فقط دامنه» فقط وقتی اعمال می‌شود که خودتان انتخابش کنید. TCP خام، gRPC و REALITY همیشه روی IP مستقیم‌اند چون لبهٔ HTTPS آن‌ها را عبور نمی‌دهد. اگر دامنهٔ HTTPS خاموش/نامعتبر باشد، مسیر «فقط دامنه» خودکار به IP مستقیم برمی‌گردد تا کانفیگی گم نشود. کانفیگ‌های مستقیم VLESS/Trojan بدون TLS با ⚠ no-TLS مشخص و آخر فهرست‌اند (کلاینت‌های جدید ردشان می‌کنند).',
+           'The default is "both": WS / HTTPUpgrade / XHTTP come from the HTTPS name AND the direct IP, so one still works when the other is filtered; "HTTPS name only" applies only when you choose it. Raw TCP, gRPC and REALITY always stay on the direct IP because the HTTPS edge cannot carry them. If the HTTPS side is disabled/invalid, an "HTTPS only" route falls back to the direct address instead of losing configs. Direct VLESS/Trojan without TLS is labelled ⚠ no-TLS and sorted last (newer clients reject it).')}
       </p>
       <div className="space-y-2">
         {data.transports.map((t: any) => (
@@ -91,6 +93,7 @@ function TransportRouting({ can }: { can: Can }) {
             </Select>
             <Badge tone={t.httpsConfigs ? 'ok' : 'default'}>https {t.httpsConfigs}</Badge>
             <Badge tone={t.directConfigs ? 'ok' : 'default'}>direct {t.directConfigs}</Badge>
+            {t.fallback && <Badge tone="warn">{L(`برگشت خودکار: ${t.effectivePolicy}`, `fallback: ${t.effectivePolicy}`)}</Badge>}
             <span className="text-xs text-muted">{t.inbounds === 0 ? L('اینباندی ندارد', 'no inbound') : L(`${t.inbounds} اینباند`, `${t.inbounds} inbound`)}</span>
             <span className="ltr text-xs text-muted">{t.servers.map((s: any) => `${s.name}${s.address ? ` (${s.address}:${s.port})` : ' (—)'}`).join(' · ')}</span>
           </div>

@@ -49,6 +49,8 @@ const UAS: Array<[string, SubClient, string]> = [
   ['Shadowrocket/2070 CFNetwork/1410.0.3 Darwin/22.6.0', 'shadowrocket', 'base64'],
   ['NekoBox/Android 1.3.4 (Prefer ClashMeta Format)', 'nekobox', 'clash'],
   ['Happ/1.6.2', 'happ', 'base64'],
+  ['v2RayTun/1.5.0', 'v2raytun', 'base64'],
+  ['V2Box/2.0', 'v2box', 'base64'],
   ['curl/8.5.0', 'unknown', 'base64']
 ];
 
@@ -78,7 +80,7 @@ describe('per-client subscription tailoring (User-Agent)', () => {
     expect(all.some((e) => e.protocol === 'mtproto')).toBe(true);
   });
   it('Xray-core apps (v2rayNG, v2rayN, Streisand, Happ): XHTTP, gRPC-multi, REALITY; no SS-plugin, no tg://', () => {
-    for (const c of ['v2rayng', 'v2rayn', 'streisand', 'happ'] as const) {
+    for (const c of ['v2rayng', 'v2rayn', 'v2raytun', 'v2box', 'streisand', 'happ'] as const) {
       const t = tailorFor(c, all);
       expect(t.some(isXh) && t.some(isMulti) && t.some((e) => e.params.security === 'reality')).toBe(true);
       expect(t.some((e) => e.protocol === 'shadowsocks' || e.protocol === 'mtproto')).toBe(false);
@@ -112,7 +114,8 @@ describe('per-client subscription tailoring (User-Agent)', () => {
     expect(sets[1].filter(isXh)).toHaveLength(2);
     expect(counts.v2rayng).toEqual([9, 11, 19]);
     expect(counts.hiddify).toEqual([10, 10, 14]);
-    expect(counts.clash).toEqual([10, 10, 14]);
+    // Clash additionally drops Trojan-HTTPUpgrade (edge) and every no-TLS Trojan (direct): Mihomo Trojan is TLS-only
+    expect(counts.clash).toEqual([9, 9, 10]);
     expect(counts.singbox).toEqual([10, 10, 14]);
     expect(counts.unknown).toEqual([10, 12, 21]);
     console.log('per-client counts [edge default, edge+XHTTP, direct]:', JSON.stringify(counts));

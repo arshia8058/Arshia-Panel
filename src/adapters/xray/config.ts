@@ -114,10 +114,12 @@ export interface XrayParams {
   alpn?: string;
 }
 
-/** ALPN a TLS link offers: XHTTP rides HTTP/2 to the HTTPS edge (one multiplexed TLS connection, like Amyrax), gRPC is
- *  HTTP/2 by definition, WebSocket / HTTPUpgrade need HTTP/1.1 (Xray has no WebSocket over HTTP/2). The edge speaks
- *  HTTP/1.1 to the panel regardless: the client-to-edge protocol is independent of the edge-to-origin one. */
-export const tlsAlpn = (p: Pick<XrayParams, 'transport' | 'alpn'>) => p.alpn || (p.transport === 'xhttp' || p.transport === 'grpc' ? 'h2' : 'http/1.1');
+/** ALPN a TLS link offers: XHTTP prefers HTTP/2 to the HTTPS edge (one multiplexed TLS connection) but must keep
+ *  http/1.1 as a fallback — an h2-only offer dies on edges/CDNs that will not negotiate h2 for this name, while
+ *  packet-up works fine over HTTP/1.1. gRPC is HTTP/2 by definition; WebSocket / HTTPUpgrade need HTTP/1.1 (Xray
+ *  has no WebSocket over HTTP/2). The edge speaks HTTP/1.1 to the panel regardless: the client-to-edge protocol
+ *  is independent of the edge-to-origin one. */
+export const tlsAlpn = (p: Pick<XrayParams, 'transport' | 'alpn'>) => p.alpn || (p.transport === 'xhttp' ? 'h2,http/1.1' : p.transport === 'grpc' ? 'h2' : 'http/1.1');
 
 export const SS_METHODS = ['aes-256-gcm', 'aes-128-gcm', 'chacha20-ietf-poly1305'] as const;
 export const DEFAULT_SS_METHOD = 'aes-256-gcm';
@@ -212,7 +214,10 @@ export function buildServerConfig(i: ServerConfigInput): Record<string, unknown>
     if (reality) {
       const target = ib.settings.target || DEFAULT_REALITY.target;
       stream.security = 'reality';
-      stream.realitySettings = { target, serverNames: [ib.settings.sni || target.split(':')[0]], privateKey: i.reality!.privateKey, shortIds: [i.reality!.shortId] };
+      // minClientVer explicit: newer Xray substitutes a high floor (26.3.27) for an empty value, which
+      // silently refuses Mihomo/sing-box/older Xray clients (they report no/too-old Xray version) by falling
+      // back to the borrowed site. "0.0.0" is the value that removes the floor.
+      stream.realitySettings = { target, serverNames: [ib.settings.sni || target.split(':')[0]], privateKey: i.reality!.privateKey, shortIds: [i.reality!.shortId], minClientVer: '0.0.0' };
     } else if (directTls) {
       stream.security = 'tls';
       stream.tlsSettings = {
@@ -332,14 +337,16 @@ export function shareLink(p: XrayParams): string {
     const grpc = p.transport === 'grpc';
     const obj: Record<string, string | undefined> = {
       v: '2', ps: p.remark, add: p.address, port: String(p.port), id: p.uuid, aid: '0', scy: 'auto', net: p.transport,
-      type: grpc ? p.mode || 'gun' : 'none', host: p.host, path: grpc ? p.path.replace(/^\//, '') : p.path, tls: p.tls ? 'tls' : '', sni: p.sni, fp: p.tls ? p.fingerprint : ''
+      // `type` is the shared v2rayN field: gRPC mode, XHTTP mode, else the header type. A separate `mode`
+      // field is nonstandard — parsers ignore it and fall back to auto, losing packet-up on the HTTPS edge.
+      type: grpc || p.transport === 'xhttp' ? p.mode || (grpc ? 'gun' : 'auto') : 'none', host: p.host, path: grpc ? p.path.replace(/^\//, '') : p.path, tls: p.tls ? 'tls' : '', sni: p.sni, fp: p.tls ? p.fingerprint : ''
     };
-    if (p.transport === 'xhttp') obj.mode = p.mode || 'auto';
     if (p.tls && !grpc) obj.alpn = tlsAlpn(p);
     return `vmess://${b64(JSON.stringify(obj))}`;
   }
   if (p.protocol === 'shadowsocks') {
-    const opts = ['v2ray-plugin', 'mode=websocket', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
+    // mux=0: the plugin defaults to mux=1 (smux), which the Xray SS-WS inbound does not demultiplex.
+    const opts = ['v2ray-plugin', 'mode=websocket', 'mux=0', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
     // SIP002: only the userinfo is base64url; host, port, plugin and the tag stay in the clear,
     // which is what v2rayN/v2rayNG/Hiddify/sing-box/Clash parse. Encoding the whole authority (the
     // old form here) left every client without a host or port.
@@ -388,7 +395,9 @@ export function parseShareLink(link: string): XrayParams {
     return {
       protocol: 'vmess', transport: net, address: o.add, port: Number(o.port), uuid: o.id, path: net === 'grpc' ? '/' + (o.path || '') : o.path || '/', host: o.host || '',
       tls: o.tls === 'tls', sni: o.sni || '', fingerprint: o.fp || 'chrome', remark: o.ps || '', ...(o.alpn ? { alpn: String(o.alpn) } : {}),
-      ...(net === 'grpc' ? { mode: o.type === 'multi' ? 'multi' : 'gun' } : net === 'xhttp' ? { mode: o.mode || 'auto' } : {})
+      // XHTTP mode rides in `type` (v2rayN convention); accept the legacy nonstandard `mode` field too so
+      // links this panel issued before the fix still round-trip. A header type ("none") is not a mode.
+      ...(net === 'grpc' ? { mode: o.type === 'multi' ? 'multi' : 'gun' } : net === 'xhttp' ? { mode: (XHTTP_MODES as readonly string[]).includes(o.type) || o.type === 'auto' ? o.type : o.mode || 'auto' } : {})
     };
   }
   const u = new URL(s);
@@ -455,14 +464,17 @@ export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragmen
     (stream.wsSettings as Record<string, unknown>).maxEarlyData = early.ed;
     (stream.wsSettings as Record<string, unknown>).earlyDataHeaderName = 'Sec-WebSocket-Protocol';
   }
+  // REALITY client key: `password` is the current field name (the old `publicKey` is only a legacy alias).
   if (p.security === 'reality') stream.realitySettings = { serverName: p.sni, fingerprint: p.fingerprint || 'chrome', password: p.pbk, shortId: p.sid, spiderX: '/' };
-  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: p.alpn ? p.alpn.split(',') : p.transport === 'grpc' ? ['h2', 'http/1.1'] : [tlsAlpn(p)] };
+  else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: (p.alpn || (p.transport === 'grpc' ? 'h2,http/1.1' : tlsAlpn(p))).split(',') };
   if (opts.fragment) stream.sockopt = { dialerProxy: 'fragment' };
+  // Flat outbound settings (current Xray): address/port/credentials sit directly in `settings`. The nested
+  // vnext[]/servers[] form is rejected by current cores ("settings.vnext has been removed").
   let settings: Record<string, unknown>;
-  if (p.protocol === 'vless') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, encryption: 'none', ...(p.flow ? { flow: p.flow } : {}) }] }] };
-  else if (p.protocol === 'vmess') settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, security: 'auto' }] }] };
-  else if (p.protocol === 'trojan') settings = { servers: [{ address: p.address, port: p.port, password: p.password }] };
-  else settings = { servers: [{ address: p.address, port: p.port, method: p.method, password: p.password }] };
+  if (p.protocol === 'vless') settings = { address: p.address, port: p.port, id: p.uuid, encryption: 'none', ...(p.flow ? { flow: p.flow } : {}) };
+  else if (p.protocol === 'vmess') settings = { address: p.address, port: p.port, id: p.uuid, alterId: 0, security: 'auto' };
+  else if (p.protocol === 'trojan') settings = { address: p.address, port: p.port, password: p.password };
+  else settings = { address: p.address, port: p.port, method: p.method, password: p.password };
   return { tag, protocol: p.protocol, settings, streamSettings: stream };
 }
 

@@ -7,7 +7,7 @@ export const FORMATS = ['base64', 'plain', 'clash', 'singbox', 'xray', 'fragment
 export type SubFormat = (typeof FORMATS)[number];
 
 /** Client apps the subscription is tailored for (by User-Agent). `unknown` gets the full list. */
-export const CLIENTS = ['hiddify', 'nekobox', 'clash', 'singbox', 'v2rayng', 'v2rayn', 'streisand', 'happ', 'shadowrocket', 'browser', 'unknown'] as const;
+export const CLIENTS = ['hiddify', 'nekobox', 'clash', 'singbox', 'v2rayng', 'v2rayn', 'v2raytun', 'v2box', 'streisand', 'happ', 'shadowrocket', 'browser', 'unknown'] as const;
 export type SubClient = (typeof CLIENTS)[number];
 
 /** Recognises the client app from its User-Agent. Order matters: Hiddify ("… like ClashMeta v2ray sing-box") and
@@ -19,6 +19,8 @@ export function detectClient(ua: string): SubClient {
   if (/clash|mihomo|flclash|stash|nyanpasu/.test(u)) return 'clash';
   if (/sing-box|singbox|sfa\/|sfi\/|sfm\/|sft\//.test(u)) return 'singbox';
   if (/v2rayng/.test(u)) return 'v2rayng';
+  if (/v2raytun/.test(u)) return 'v2raytun';
+  if (/v2box/.test(u)) return 'v2box';
   if (/v2rayn/.test(u)) return 'v2rayn';
   if (/streisand/.test(u)) return 'streisand';
   if (/(^|[^a-z])happ\b/.test(u)) return 'happ';
@@ -27,12 +29,20 @@ export function detectClient(ua: string): SubClient {
   return 'unknown';
 }
 
-/** Picks an output format from ?format= or the client's User-Agent (smart subscription). */
-export function detectFormat(ua: string, accept: string, explicit?: string): SubFormat {
+/** The format an explicit ?format= asks for, or null when absent/unrecognised (then the User-Agent decides).
+ *  An explicit format is honoured as-is: the route must not then UA-tailor the config list away. */
+export function explicitFormat(explicit?: string): SubFormat | null {
   const f = (explicit || '').toLowerCase();
   if (f === 'sing-box') return 'singbox';
   if (f === 'text' || f === 'links') return 'plain';
   if ((FORMATS as readonly string[]).includes(f)) return f as SubFormat;
+  return null;
+}
+
+/** Picks an output format from ?format= or the client's User-Agent (smart subscription). */
+export function detectFormat(ua: string, accept: string, explicit?: string): SubFormat {
+  const asked = explicitFormat(explicit);
+  if (asked) return asked;
   const c = detectClient(ua);
   if (c === 'clash' || c === 'nekobox') return 'clash';
   if (c === 'singbox') return 'singbox';
@@ -41,7 +51,7 @@ export function detectFormat(ua: string, accept: string, explicit?: string): Sub
 }
 
 /** Whether a client app can import and run this config (Amyrax-style tailoring: no profile-import errors).
- *  - Xray-core apps (v2rayNG, v2rayN, Streisand, Happ): every Xray config incl. XHTTP, gRPC-multi and REALITY;
+ *  - Xray-core apps (v2rayNG, v2rayN, v2RayTun, V2Box, Streisand, Happ): every Xray config incl. XHTTP, gRPC-multi and REALITY;
  *    not Shadowsocks-over-WS (needs the SIP003 v2ray-plugin, which these apps do not run).
  *  - sing-box-core apps (Hiddify, NekoBox, sing-box) and Clash Meta / mihomo, Shadowrocket: no XHTTP, no gRPC-multi.
  *  - MTProto (tg://) is only for Telegram: never in an app subscription (it stays on the page and in the full list). */
@@ -58,6 +68,8 @@ export function clientSupports(client: SubClient, e: Pick<ConfigEntry, 'protocol
   switch (client) {
     case 'v2rayng':
     case 'v2rayn':
+    case 'v2raytun':
+    case 'v2box':
     case 'streisand':
     case 'happ':
       return p.protocol !== 'shadowsocks';
@@ -83,7 +95,11 @@ export function clashSupports(e: Pick<ConfigEntry, 'protocol' | 'params'> & { li
   if (e.protocol === 'sudoku') return !!e.link && parseSudokuLink(e.link) !== null;
   if (e.protocol === 'mtproto') return false;
   const p = e.params as XrayParams;
-  return p.transport !== 'xhttp' && !(p.transport === 'grpc' && p.mode === 'multi');
+  if (p.transport === 'xhttp' || (p.transport === 'grpc' && p.mode === 'multi')) return false;
+  // Mihomo's Trojan always wraps TLS (a tls:false Trojan entry still dials TLS and dies against a cleartext
+  // inbound), and its Trojan has no HTTPUpgrade transport — both forms are dead entries, so leave them out.
+  if (p.protocol === 'trojan' && p.security !== 'reality' && (!p.tls || p.transport === 'httpupgrade')) return false;
+  return true;
 }
 
 /** Sudoku link payload from the core: h host, p port, k client key, a ascii mode, e aead, x packed downlink, hd/hm/ht/hh/hy/hx httpmask. */
@@ -130,9 +146,11 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
   if (!clashSupports(e)) return null;
   if (e.protocol === 'sudoku') return clashSudoku(e, name);
   const p = e.params as XrayParams;
-  const L: string[] = [`  - name: ${yq(name)}`, `    server: ${yq(p.address)}`, `    port: ${p.port}`, '    udp: true'];
+  // SS-over-WS carries no UDP (the server inbound is tcp-only), so it must not advertise udp; the rest can.
+  const L: string[] = [`  - name: ${yq(name)}`, `    server: ${yq(p.address)}`, `    port: ${p.port}`, `    udp: ${p.protocol !== 'shadowsocks'}`];
   if (p.protocol === 'shadowsocks') {
-    L.push('    type: ss', `    cipher: ${yq(p.method!)}`, `    password: ${yq(p.password!)}`, '    plugin: v2ray-plugin', '    plugin-opts:', '      mode: websocket', `      path: ${yq(p.path)}`);
+    // mux: false — v2ray-plugin mux (smux) is not demultiplexed by the Xray SS-WS inbound; a muxed client hangs.
+    L.push('    type: ss', `    cipher: ${yq(p.method!)}`, `    password: ${yq(p.password!)}`, '    plugin: v2ray-plugin', '    plugin-opts:', '      mode: websocket', `      path: ${yq(p.path)}`, '      mux: false');
     if (p.host) L.push(`      host: ${yq(p.host)}`);
     if (p.tls) L.push('      tls: true');
     return L.join('\n');
@@ -141,7 +159,9 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
   else if (p.protocol === 'vmess') L.push('    type: vmess', `    uuid: ${yq(p.uuid!)}`, '    alterId: 0', `    cipher: ${p.tls ? 'aes-128-gcm' : 'auto'}`);
   else L.push('    type: trojan', `    password: ${yq(p.password!)}`);
   if (p.security === 'reality') {
-    L.push('    network: tcp', '    tls: true', `    servername: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`, '    reality-opts:', `      public-key: ${yq(p.pbk!)}`, `      short-id: ${yq(p.sid!)}`);
+    // support-x25519mlkem768: current Xray REALITY servers require the MLKEM key share; Mihomo strips it
+    // unless this flag is set, and the handshake then times out / falls back to the borrowed site.
+    L.push('    network: tcp', '    tls: true', `    servername: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`, '    reality-opts:', `      public-key: ${yq(p.pbk!)}`, `      short-id: ${yq(p.sid!)}`, '      support-x25519mlkem768: true');
     if (p.flow) L.push(`    flow: ${p.flow}`);
     return L.join('\n');
   }
@@ -150,7 +170,6 @@ function clashProxy(e: ConfigEntry, name: string): string | null {
   L.push(`    network: ${p.transport === 'raw' ? 'tcp' : p.transport === 'grpc' ? 'grpc' : 'ws'}`, `    tls: ${p.tls}`);
   if (p.tls) L.push(`    servername: ${yq(p.sni)}`, `    sni: ${yq(p.sni)}`, `    client-fingerprint: ${yq(p.fingerprint)}`);
   if (p.tls && p.transport !== 'grpc') L.push('    alpn:', '      - http/1.1');
-  if (p.protocol === 'trojan' && !p.tls) L.push('    skip-cert-verify: false');
   if (p.flow) L.push(`    flow: ${p.flow}`);
   if (p.transport === 'raw') return L.join('\n');
   if (p.transport === 'grpc') {

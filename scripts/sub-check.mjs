@@ -65,7 +65,7 @@ function parseLink(line) {
   if (line.startsWith('vmess://')) {
     let j;
     try { j = JSON.parse(Buffer.from(line.slice(8).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')); } catch { return { errs: ['vmess body is not base64 JSON'] }; }
-    o = { proto: 'vmess', host: j.add, port: +j.port, id: j.id, net: j.net || 'tcp', path: j.path || '', hostHdr: j.host || '', tls: j.tls === 'tls', sni: j.sni || '', mode: j.net === 'grpc' ? j.type : j.mode, alpn: j.alpn || '', name: j.ps };
+    o = { proto: 'vmess', host: j.add, port: +j.port, id: j.id, net: j.net || 'tcp', path: j.path || '', hostHdr: j.host || '', tls: j.tls === 'tls', sni: j.sni || '', mode: j.type && j.type !== 'none' ? j.type : j.mode, alpn: j.alpn || '', name: j.ps };
     need(String(j.v) === '2', 'vmess v must be 2');
     need(UUID.test(j.id || ''), 'vmess id must be a UUID');
   } else if (line.startsWith('ss://')) {
@@ -108,7 +108,7 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
 async function traffic(o, xray) {
   const m = mapAddr(o.host, o.port);
   const addr = m ? m.ip : o.host, port = m ? m.port : o.port;
-  const users = o.proto === 'vless' ? { vnext: [{ address: addr, port, users: [{ id: o.id, encryption: 'none', ...(o.flow ? { flow: o.flow } : {}) }] }] } : o.proto === 'vmess' ? { vnext: [{ address: addr, port, users: [{ id: o.id, security: 'auto' }] }] } : o.proto === 'trojan' ? { servers: [{ address: addr, port, password: o.id }] } : { servers: [{ address: addr, port, method: o.method, password: o.password }] };
+  const users = o.proto === 'vless' ? { address: addr, port, id: o.id, encryption: 'none', ...(o.flow ? { flow: o.flow } : {}) } : o.proto === 'vmess' ? { address: addr, port, id: o.id, alterId: 0, security: 'auto' } : o.proto === 'trojan' ? { address: addr, port, password: o.id } : { address: addr, port, method: o.method, password: o.password };
   const h = o.hostHdr || undefined;
   const ss = o.net === 'ws' ? { network: 'ws', wsSettings: { path: o.path, host: h } } : o.net === 'httpupgrade' ? { network: 'httpupgrade', httpupgradeSettings: { path: o.path, host: h } } : o.net === 'grpc' ? { network: 'grpc', grpcSettings: { serviceName: o.path, multiMode: o.mode === 'multi' } } : o.net === 'xhttp' ? { network: 'xhttp', xhttpSettings: { path: o.path, host: h, mode: o.mode || 'auto' } } : { network: 'raw' };
   if (o.tls) Object.assign(ss, { security: 'tls', tlsSettings: { serverName: o.sni || o.hostHdr || o.host, fingerprint: 'chrome', ...(o.alpn ? { alpn: o.alpn.split(',') } : {}), ...(opt('ca') ? { certificates: [{ usage: 'verify', certificateFile: path.resolve(opt('ca')) }] } : {}) } });

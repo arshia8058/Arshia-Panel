@@ -6,7 +6,15 @@ import { readZip } from '../../update/zip.js';
 
 /**
  * Locates or installs the official Xray-core binary (github.com/XTLS/Xray-core).
- * Order: XRAY_BIN env → <data>/bin/xray (cached) → download of the official release ZIP.
+ * Order: XRAY_BIN env → <data>/bin/xray (cached, only when it is the desired version) → download of the
+ * official release ZIP for the desired version.
+ *
+ * The desired version is PINNED by default: a fresh install must get the exact core this panel release was
+ * tested with, never whatever "latest" happens to be that day (a newer core can reject configs/clients the
+ * panel still issues, and the failure then looks like "most protocols don't work"). Upgrading the core is a
+ * deliberate panel change: bump PINNED_XRAY (version + ZIP checksums) in a panel release; on the next start
+ * the cached binary is compared against the pin and replaced when it differs. An operator can override the
+ * pin with XRAY_VERSION (or opts.version) — that is then the desired version, with the same replace rule.
  * The ZIP's SHA-256 is checked against the pinned value below (for the pinned version) or against the
  * `.dgst` file published next to the asset in the same official release.
  */
@@ -18,10 +26,37 @@ export const PINNED_XRAY = {
   } as Record<string, string>
 };
 
-export function xrayAsset(): string | null {
-  if (process.platform !== 'linux') return null;
-  if (process.arch === 'x64') return 'Xray-linux-64.zip';
-  if (process.arch === 'arm64') return 'Xray-linux-arm64-v8a.zip';
+/** The core version this start must end up running: explicit option → XRAY_VERSION → the pin. Never "latest". */
+export function desiredXrayVersion(opts: { version?: string } = {}): string {
+  const v = (opts.version || process.env.XRAY_VERSION || '').trim().replace(/^v/, '');
+  if (v && !/^\d+\.\d+\.\d+$/.test(v)) throw new Error(`invalid Xray version "${v}" (expected e.g. ${PINNED_XRAY.version})`);
+  return v || PINNED_XRAY.version;
+}
+
+/** Dotted numeric compare: -1 / 0 / 1. */
+export function compareXrayVersions(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * A cached binary is kept only when it is exactly the desired version. Anything else — older (the pin was
+ * bumped in a panel upgrade) or newer (installed by an older panel that chased "latest") — is replaced, so
+ * the running core is always the one this release was tested with.
+ */
+export function cachedNeedsReplace(cachedVersion: string | null | undefined, desired: string): boolean {
+  return !cachedVersion || compareXrayVersions(cachedVersion, desired) !== 0;
+}
+
+export function xrayAsset(platform: string = process.platform, arch: string = process.arch): string | null {
+  if (platform !== 'linux') return null;
+  if (arch === 'x64') return 'Xray-linux-64.zip';
+  if (arch === 'arm64') return 'Xray-linux-arm64-v8a.zip';
   return null;
 }
 
@@ -51,14 +86,18 @@ async function officialDigest(version: string, asset: string): Promise<string> {
   return m[1];
 }
 
-async function latestVersion(): Promise<string> {
-  const r = await httpGet('https://github.com/XTLS/Xray-core/releases/latest', { follow: 0, timeout: 15000 });
-  const m = /\/releases\/tag\/v([\d.]+)$/.exec(String(r.headers.location || ''));
-  if (!m) throw new Error(`cannot resolve latest Xray release (HTTP ${r.status})`);
-  return m[1];
+export interface EnsureXrayOpts {
+  version?: string;
+  log?: (m: string) => void;
+  /** Test seam: fetch the release ZIP to `dest`, returning its SHA-256/size (default: HTTPS download). */
+  fetchZip?: (url: string, dest: string) => Promise<{ sha256: string; size: number }>;
+  /** Test seam: expected ZIP SHA-256 (default: pinned value / official .dgst). */
+  expectedSha256?: string;
+  /** Base delay between download attempts (default 2 s, doubling per attempt). */
+  retryDelayMs?: number;
 }
 
-export async function ensureXray(dataDir: string, opts: { version?: string; log?: (m: string) => void } = {}): Promise<XrayBinary> {
+export async function ensureXray(dataDir: string, opts: EnsureXrayOpts = {}): Promise<XrayBinary> {
   const log = opts.log ?? (() => undefined);
   const envBin = process.env.XRAY_BIN?.trim();
   if (envBin) {
@@ -66,62 +105,71 @@ export async function ensureXray(dataDir: string, opts: { version?: string; log?
     if (!v.ok) throw new Error(`XRAY_BIN=${envBin} is not runnable: ${v.error}`);
     return { path: envBin, version: v.version!, source: 'env' };
   }
+  const desired = desiredXrayVersion(opts);
   const binDir = path.join(dataDir, 'bin');
   const dest = path.join(binDir, 'xray');
+  let cached: XrayBinary | null = null;
   if (fs.existsSync(dest)) {
     const v = xrayVersionOf(dest);
-    if (v.ok) return { path: dest, version: v.version!, source: 'cached' };
-    log(`cached Xray binary is not runnable (${v.error}); re-downloading`);
-    fs.rmSync(dest, { force: true });
+    if (v.ok && !cachedNeedsReplace(v.version, desired)) return { path: dest, version: v.version!, source: 'cached' };
+    if (v.ok) {
+      cached = { path: dest, version: v.version!, source: 'cached' };
+      log(`cached Xray v${v.version} is not the desired v${desired}; replacing it`);
+    } else {
+      log(`cached Xray binary is not runnable (${v.error}); re-downloading`);
+    }
   }
   const asset = xrayAsset();
-  if (!asset) throw new Error(`Xray-core has no official build for ${process.platform}/${process.arch} handled by this panel`);
-  let version = opts.version || process.env.XRAY_VERSION?.trim() || '';
-  if (!version) {
-    try {
-      version = await latestVersion();
-    } catch (e) {
-      log(`could not resolve the latest Xray release (${(e as Error).message}); using pinned ${PINNED_XRAY.version}`);
-      version = PINNED_XRAY.version;
-    }
+  if (!asset) {
+    if (cached) return cached;
+    throw new Error(`Xray-core has no official build for ${process.platform}/${process.arch} handled by this panel`);
   }
-  let expected: string;
   try {
-    expected = await officialDigest(version, asset);
-  } catch (e) {
-    log(`${(e as Error).message}; falling back to pinned ${PINNED_XRAY.version}`);
-    version = PINNED_XRAY.version;
-    expected = PINNED_XRAY.sha256[asset];
-  }
-  fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(binDir, `${asset}.download`);
-  log(`downloading Xray-core v${version} (${asset})…`);
-  const url = `https://github.com/XTLS/Xray-core/releases/download/v${version}/${asset}`;
-  let got: { sha256: string; size: number } | null = null;
-  let lastErr: Error | null = null;
-  for (let i = 1; i <= 3 && !got; i++) {
-    try {
-      got = await download(url, tmp, { timeout: 120000 });
-    } catch (e) {
-      lastErr = e as Error;
-      log(`download attempt ${i}/3 failed: ${lastErr.message}`);
-      await new Promise((r) => setTimeout(r, i * 2000));
+    const expected = opts.expectedSha256 || (await officialDigest(desired, asset));
+    fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+    const tmp = path.join(binDir, `${asset}.download`);
+    log(`downloading Xray-core v${desired} (${asset})…`);
+    const url = `https://github.com/XTLS/Xray-core/releases/download/v${desired}/${asset}`;
+    const fetchZip = opts.fetchZip ?? ((u: string, d: string) => download(u, d, { timeout: 120000 }));
+    let got: { sha256: string; size: number } | null = null;
+    let lastErr: Error | null = null;
+    for (let i = 1; i <= 3 && !got; i++) {
+      try {
+        got = await fetchZip(url, tmp);
+      } catch (e) {
+        lastErr = e as Error;
+        log(`download attempt ${i}/3 failed: ${lastErr.message}`);
+        if (i < 3) await new Promise((r) => setTimeout(r, i * (opts.retryDelayMs ?? 2000)));
+      }
     }
-  }
-  if (!got) throw lastErr ?? new Error('download failed');
-  if (got.sha256 !== expected) {
+    if (!got) throw lastErr ?? new Error('download failed');
+    if (got.sha256 !== expected) {
+      fs.rmSync(tmp, { force: true });
+      throw new Error(`Xray ZIP checksum mismatch (expected ${expected}, got ${got.sha256}) — refusing to run it`);
+    }
+    const entries = readZip(fs.readFileSync(tmp));
     fs.rmSync(tmp, { force: true });
-    throw new Error(`Xray ZIP checksum mismatch (expected ${expected}, got ${got.sha256}) — refusing to run it`);
+    const bin = entries.get('xray');
+    if (!bin) throw new Error('xray binary not found inside the official ZIP');
+    // Probe the candidate before it replaces anything: a working cached core is never destroyed by a bad download.
+    fs.writeFileSync(`${dest}.new`, bin, { mode: 0o700 });
+    const v = xrayVersionOf(`${dest}.new`);
+    if (!v.ok || cachedNeedsReplace(v.version, desired)) {
+      fs.rmSync(`${dest}.new`, { force: true });
+      throw new Error(`downloaded Xray cannot run on this host or is not v${desired}: ${v.error || `reports v${v.version}`}`);
+    }
+    fs.renameSync(`${dest}.new`, dest);
+    fs.writeFileSync(`${dest}.sha256`, `${got.sha256}  ${asset} v${desired}\n`);
+    log(`Xray-core v${v.version} installed (ZIP SHA-256 verified)`);
+    return { path: dest, version: v.version!, source: 'downloaded' };
+  } catch (e) {
+    // A failed upgrade must not take a working core down with it: keep serving on the cached binary and let
+    // the next start retry the replacement. With no runnable cache the error propagates (the service retries
+    // the whole install with backoff, so a first-boot network failure is not permanent).
+    if (cached) {
+      log(`could not install Xray v${desired} (${(e as Error).message}); keeping cached v${cached.version} for now`);
+      return cached;
+    }
+    throw e;
   }
-  const entries = readZip(fs.readFileSync(tmp));
-  fs.rmSync(tmp, { force: true });
-  const bin = entries.get('xray');
-  if (!bin) throw new Error('xray binary not found inside the official ZIP');
-  fs.writeFileSync(`${dest}.new`, bin, { mode: 0o700 });
-  fs.renameSync(`${dest}.new`, dest);
-  fs.writeFileSync(`${dest}.sha256`, `${got.sha256}  ${asset} v${version}\n`);
-  const v = xrayVersionOf(dest);
-  if (!v.ok) throw new Error(`downloaded Xray cannot run on this host: ${v.error}`);
-  log(`Xray-core v${v.version} installed (ZIP SHA-256 verified)`);
-  return { path: dest, version: v.version!, source: 'downloaded' };
 }

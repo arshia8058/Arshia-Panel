@@ -791,8 +791,27 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         else await core.sudoku.stop();
       } else await core.syncAdapters();
       if (name === 'mtproto') await core.mtproto.sync(users.adapterUsers());
+      core.invalidatePreview();
       activity.log('admin', actor(req), 'protocols.toggle', name, { enabled }, req.ip);
-      return { ok: true };
+      // Report the real outcome, not the requested one: enabling a protocol whose core failed to start
+      // (binary download failed, port conflict, no gateway) is saved but NOT working, and the UI must
+      // be able to say so instead of showing a green toggle over a dead core.
+      if (name === 'xray') {
+        const ok = enabled ? core.xray.state === 'running' : core.xray.state !== 'running';
+        return { ok, enabled, state: core.xray.state, error: ok ? null : core.xray.lastError || `xray is ${core.xray.state}` };
+      }
+      if (name === 'sudoku') {
+        const ok = enabled ? core.sudoku.state === 'running' : core.sudoku.state !== 'running';
+        return { ok, enabled, state: core.sudoku.state, error: ok ? null : core.sudoku.lastError || `sudoku is ${core.sudoku.state}` };
+      }
+      if (name === 'mtproto') {
+        const h = core.mtproto.health();
+        const ok = enabled ? h.running : !h.running;
+        return { ok, enabled, running: h.running, error: ok ? null : h.detail };
+      }
+      // vless/vmess/trojan/shadowsocks ride the Xray core: saved always, applied only when it runs.
+      const applied = core.xray.state === 'running';
+      return { ok: applied || !core.protocolEnabled('xray'), enabled, applied, state: core.xray.state, error: applied ? null : core.xray.lastError || `saved, but xray is ${core.xray.state} so it is not applied yet` };
     });
 
     const inboundBody = z.object({
@@ -821,11 +840,24 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       return st;
     };
     const reservedPath = (p: string) => /^\/(api|sub|assets|healthz|health|sub-assets)(\/|$)/.test(p) || p === WS_CHECK_PATH;
+    /** SNI routing is by exact name: two enabled REALITY/TLS inbounds with one SNI cannot both be served. */
+    const duplicateSni = (sni: string | undefined, exceptId?: number) => {
+      if (!sni) return false;
+      const rows = db.prepare('SELECT id, settings FROM inbounds WHERE enabled = 1').all() as any[];
+      return rows.some((r) => r.id !== exceptId && (() => { try { const st = JSON.parse(r.settings || '{}'); return (st.sni || st.tlsSni || '').toLowerCase() === sni.toLowerCase(); } catch { return false; } })());
+    };
+    /** An inbound change is only "ok" when the running core actually applied it (or Xray is disabled). */
+    const inboundResult = (extra: Record<string, unknown> = {}) => {
+      const applied = core.xray.state === 'running';
+      const ok = applied || !core.protocolEnabled('xray');
+      return { ok, saved: true, applied, state: core.xray.state, error: ok ? null : core.xray.lastError || `saved, but xray is ${core.xray.state} so the change is not applied`, ...extra };
+    };
     s.post('/api/admin/inbounds', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(inboundBody, req.body);
       if (reservedPath(b.path)) throw new HttpError(400, 'this path is reserved by the panel');
       const prob = inboundProblem(b);
       if (prob) throw new HttpError(400, prob);
+      if (b.enabled && b.security === 'reality' && duplicateSni(b.sni || (b.target || 'www.microsoft.com:443').split(':')[0])) throw new HttpError(409, 'SNI already used by another enabled inbound');
       const tag = `${b.protocol}-${b.transport}${b.security === 'reality' ? '-reality' : ''}-${crypto.randomBytes(2).toString('hex')}`;
       try {
         db.prepare('INSERT INTO inbounds(tag, protocol, transport, path, enabled, settings, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(tag, b.protocol, b.transport, b.path, b.enabled ? 1 : 0, JSON.stringify(inboundSettings(b)), Date.now());
@@ -835,7 +867,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       await core.xray.apply(true);
       core.invalidatePreview();
       activity.log('admin', actor(req), 'inbounds.create', tag, b, req.ip);
-      return { ok: true, tag };
+      return inboundResult({ tag });
     });
     s.put('/api/admin/inbounds/:id', { preHandler: perm('protocols.manage') }, async (req) => {
       const id = idParam(req);
@@ -854,6 +886,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         if (b.target) settings.target = b.target;
       }
       if (b.modes && cur.transport === 'xhttp') settings.modes = b.modes;
+      const willEnable = b.enabled === undefined ? !!cur.enabled : b.enabled;
+      if (willEnable && settings.sni && duplicateSni(settings.sni, id)) throw new HttpError(409, 'SNI already used by another enabled inbound');
       try {
         db.prepare('UPDATE inbounds SET enabled = ?, path = ?, settings = ? WHERE id = ?').run(b.enabled === undefined ? cur.enabled : b.enabled ? 1 : 0, b.path ?? cur.path, JSON.stringify(settings), id);
       } catch {
@@ -862,7 +896,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       await core.xray.apply(true);
       core.invalidatePreview();
       activity.log('admin', actor(req), 'inbounds.update', cur.tag, b, req.ip);
-      return { ok: true };
+      return inboundResult();
     });
     s.delete('/api/admin/inbounds/:id', { preHandler: perm('protocols.manage') }, async (req) => {
       const id = idParam(req);
@@ -872,7 +906,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       await core.xray.apply(true);
       core.invalidatePreview();
       activity.log('admin', actor(req), 'inbounds.delete', cur.tag, null, req.ip);
-      return { ok: true };
+      return inboundResult();
     });
 
     /** Connection Profile registry with host support and Xray version gating (shared source of truth for the UI). */
@@ -936,7 +970,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       const b = parseBody(z.object({ tag: z.string().max(80).optional() }), req.body);
       if (b.tag) await core.runTest(b.tag, actor(req));
       else await core.runAllTests(actor(req));
-      return { ok: true, items: core.configHealth() };
+      const items = core.configHealth();
+      // loopback-only results; ok only when every row actually passed the loopback test
+      return { ok: items.length > 0 && items.every((i) => i.ok === true), scope: 'loopback', items };
     });
 
     s.post('/api/admin/xray/restart', { preHandler: perm('protocols.manage') }, async (req) => {
@@ -944,7 +980,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       else await core.xray.apply(true);
       core.invalidatePreview();
       activity.log('admin', actor(req), 'xray.restart', null, null, req.ip);
-      return { ok: true, state: core.xray.state, error: core.xray.lastError };
+      return { ok: core.xray.state === 'running', state: core.xray.state, error: core.xray.state === 'running' ? null : core.xray.lastError || `xray is ${core.xray.state}` };
     });
 
     s.post('/api/admin/egress/check', { preHandler: perm('protocols.manage') }, async (req) => {
@@ -1002,7 +1038,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
     });
 
     // ------------------------------------------------------------ Sudoku
-    s.get('/api/admin/sudoku', { preHandler: perm('dashboard.read') }, async () => core.sudoku.status());
+    s.get('/api/admin/sudoku', { preHandler: perm('dashboard.read') }, async () => {
+      const st = await core.sudoku.status();
+      const warnings: string[] = [];
+      if (core.publicPort && st.port === core.publicPort) warnings.push(`Sudoku port ${st.port} is the panel gateway port; the core cannot bind it. Choose a different port the host forwards.`);
+      else warnings.push(`Sudoku needs its own reachable TCP port (${st.port}), separate from the panel port${core.publicPort ? ` ${core.publicPort}` : ''}. On a single-port host only the panel port is forwarded, so Sudoku is unreachable from outside there.`);
+      if (!st.runnable && st.installed) warnings.push('The Sudoku binary on disk is not runnable (corrupt or wrong architecture); install/replace it.');
+      return { ...st, warnings };
+    });
     // Backend self-test for the Sudoku page: proves install/process/listener/config/users/API/link/YAML from
     // inside the panel. It never starts a core, never dials the proxy port and never invents a client result.
     s.get('/api/admin/sudoku/diagnose', { preHandler: perm('dashboard.read') }, async (req) => {
@@ -1029,8 +1072,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       try {
         await core.sudoku.start();
         activity.log('admin', actor(req), 'sudoku.start', null, null, req.ip);
+        if (core.sudoku.state !== 'running') throw new HttpError(502, core.sudoku.lastError || `sudoku is ${core.sudoku.state}, not running`);
         return await core.sudoku.status();
       } catch (e) {
+        if (e instanceof HttpError) throw e;
         throw new HttpError(400, (e as Error).message);
       }
     });
@@ -1043,17 +1088,39 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       try {
         await core.sudoku.restart();
         activity.log('admin', actor(req), 'sudoku.restart', null, null, req.ip);
+        if (core.sudoku.state !== 'running') throw new HttpError(502, core.sudoku.lastError || `sudoku is ${core.sudoku.state}, not running`);
         return await core.sudoku.status();
       } catch (e) {
+        if (e instanceof HttpError) throw e;
         throw new HttpError(400, (e as Error).message);
       }
     });
     s.put('/api/admin/sudoku/settings', { preHandler: perm('protocols.manage') }, async (req) => {
       const b = parseBody(z.object({ port: z.number().int().min(1).max(65535).optional(), controllerPort: z.number().int().min(1).max(65535).optional() }), req.body);
+      const oldPort = core.sudoku.port();
+      const oldControllerPort = core.sudoku.controllerPort();
+      const wasRunning = core.sudoku.state === 'running';
+      const changed = (b.port !== undefined && b.port !== oldPort) || (b.controllerPort !== undefined && b.controllerPort !== oldControllerPort);
       if (b.port !== undefined) core.sudoku.setPort(b.port);
       if (b.controllerPort !== undefined) core.sudoku.setControllerPort(b.controllerPort);
-      // rewrite config if installed
-      try { core.sudoku.writeConfig(); } catch { /* ignore */ }
+      try { core.sudoku.writeConfig(); } catch { /* keys not initialized yet; start() writes it */ }
+      core.invalidatePreview();
+      // A port change must move the listener before any link advertises the new port: restart a running
+      // core now, and if it does not come up on the new port, revert so links keep pointing at a port
+      // that actually answers instead of a dead one.
+      if (changed && wasRunning) {
+        await core.sudoku.restart().catch((e) => { core.sudoku.lastError = (e as Error).message; });
+        if (core.sudoku.state !== 'running') {
+          const err = core.sudoku.lastError || `sudoku did not start on port ${core.sudoku.port()}`;
+          core.sudoku.setPort(oldPort);
+          core.sudoku.setControllerPort(oldControllerPort);
+          try { core.sudoku.writeConfig(); } catch { /* ignore */ }
+          core.invalidatePreview();
+          await core.sudoku.restart().catch(() => undefined);
+          activity.log('admin', actor(req), 'sudoku.settings', null, { ...b, reverted: true, error: err }, req.ip);
+          throw new HttpError(502, `Sudoku port change failed and was reverted to ${oldPort}: ${err}`);
+        }
+      }
       activity.log('admin', actor(req), 'sudoku.settings', null, b, req.ip);
       return await core.sudoku.status();
     });

@@ -151,6 +151,52 @@ export function isPublicHostName(hostPort: string): boolean {
   );
 }
 
+/**
+ * A host a subscription user can actually dial for a raw-TCP service (MTProto, Sudoku): a public IP or a
+ * dotted public DNS name. Loopback / private / reserved / single-label names are unreachable for a remote
+ * user, so a link carrying one is dead on arrival and must not be issued at all.
+ */
+export function isReachableLinkHost(host: string | undefined | null): boolean {
+  return !!host && isPublicHostName(host.trim());
+}
+
+export interface HttpsNameValue {
+  /** Host name only (lower-case, no port, no trailing dot). */
+  name: string;
+  /** Port clients dial: the explicit port when one was given, else 443. Never silently reset to 443. */
+  port: number;
+  /** Path prefix in front of transport paths ('' when none), e.g. '/edge' for https://name/edge. */
+  pathPrefix: string;
+}
+
+/**
+ * Parse an HTTPS-name value (PUBLIC_DOMAIN / ALTARE_URL / learned origin / settings) keeping every part the
+ * admin wrote: `panel.example.com`, `panel.example.com:8443`, `https://panel.example.com:8443/edge`.
+ * A value that cannot be an HTTPS edge (http scheme, IP literal, credentials, query, bad port, no dot)
+ * returns an error instead of being silently truncated to a bare host on :443 — that truncation produced
+ * configs pointing at a port/path where nothing listens.
+ */
+export function parseHttpsNameValue(raw: string | undefined | null): { value: HttpsNameValue } | { error: string } | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  let u: URL;
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
+  } catch {
+    return { error: `"${s}" is not a valid HTTPS name (expected e.g. panel.example.com or https://panel.example.com:8443)` };
+  }
+  if (u.protocol !== 'https:') return { error: `"${s}" uses ${u.protocol}// — the HTTPS name must be an https:// address, not http` };
+  if (u.username || u.password) return { error: `"${s}" must not contain credentials` };
+  if (u.search || u.hash) return { error: `"${s}" must not contain a query string or fragment` };
+  const name = u.hostname.replace(/\.$/, '').toLowerCase();
+  if (!name || net.isIP(name) || !name.includes('.')) return { error: `"${s}" is not a host name (the HTTPS name must be a dotted DNS name, not an IP or a single label)` };
+  if (!name.split('.').every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) return { error: `"${s}" is not a valid host name` };
+  const port = u.port ? Number(u.port) : 443;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: `"${s}" has an invalid port` };
+  const pathPrefix = u.pathname.replace(/\/+$/, '');
+  return { value: { name, port, pathPrefix: pathPrefix === '/' ? '' : pathPrefix } };
+}
+
 /** Host part of an origin (brackets stripped), or '' when it cannot be parsed. */
 export function hostOfOrigin(origin: string): string {
   try {

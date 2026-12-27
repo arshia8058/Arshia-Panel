@@ -66,6 +66,9 @@ describe('diagnoseSudoku', () => {
     expect(byId(r, 'yaml').state).toBe('PASS');
     expect(byId(r, 'client').state).toBe('NOT_VERIFIED');
     expect(r.overall).not.toBe('ready'); // listener FAIL keeps it honest
+    // single-port warning: Sudoku needs its own reachable port, separate from the panel port
+    expect(byId(r, 'external-port').state).toBe('WARNING');
+    expect(byId(r, 'external-port').detail).toMatch(/single-port/);
   });
 
   it('marks a stopped core as broken and explains that no Sudoku config can exist', async () => {
@@ -128,5 +131,22 @@ describe('diagnoseSudoku', () => {
     expect(out).toContain('key: "***"');
     expect(out).toContain('type: sudoku');
     expect(out).toContain('port: 8388');
+  });
+});
+
+
+describe('diagnoseSudoku overall honesty', () => {
+  it('never reports ready without a real client test', async () => {
+    const r = await diagnoseSudoku(coreWith(), { userId: 7 });
+    // the client-connection step is NOT_VERIFIED by design, so "ready" is unreachable from inside
+    expect(r.overall).not.toBe('ready');
+  });
+
+  it('fails when the Sudoku port is the panel gateway port itself', async () => {
+    const c = coreWith() as any;
+    c.publicPort = 8388;
+    const r = await diagnoseSudoku(c, { userId: 7 });
+    expect(byId(r, 'external-port').state).toBe('FAIL');
+    expect(r.overall).toBe('broken');
   });
 });

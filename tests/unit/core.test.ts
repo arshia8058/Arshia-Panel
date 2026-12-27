@@ -107,9 +107,11 @@ describe('subscription formats', () => {
     const b = render('base64', entries, { fragment: { packets: 'tlshello', length: '1', interval: '1' } }).body;
     expect(Buffer.from(b, 'base64').toString().split('\n')).toEqual(entries.map((e) => e.link));
   });
-  it('clash profile lists every proxy and a url-test group', () => {
+  it('clash profile lists every proxy Mihomo can run and a url-test group', () => {
     const y = clashProfile(entries);
-    for (const e of entries) expect(y).toContain(JSON.stringify(e.remark));
+    // these entries are direct/no-TLS: the Trojan one is dead in Mihomo (its Trojan always dials TLS), so it is left out
+    for (const e of entries.filter((e) => e.protocol !== 'trojan')) expect(y).toContain(JSON.stringify(e.remark));
+    expect(y).not.toContain(JSON.stringify('ali trojan'));
     expect(y).toContain('type: url-test');
     expect(y).toContain('plugin: v2ray-plugin');
   });
@@ -319,12 +321,12 @@ describe('XHTTP variants per endpoint', () => {
 
 describe('HTTPS-edge links (edge in front of the panel)', () => {
   const base = { address: 'edge.example.com', port: 443, path: '/p/x', host: 'edge.example.com', tls: true, sni: 'edge.example.com', fingerprint: 'chrome', remark: 'r' } as const;
-  it('TLS XHTTP links carry alpn=h2 (one multiplexed connection to the edge, like Amyrax); WS/HU keep http/1.1', () => {
+  it('TLS XHTTP links carry alpn=h2,http/1.1 (h2 preferred, http/1.1 fallback for edges that refuse h2); WS/HU keep http/1.1', () => {
     const x = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'xhttp', mode: 'packet-up' } as any);
-    expect(new URL(x).searchParams.get('alpn')).toBe('h2');
+    expect(new URL(x).searchParams.get('alpn')).toBe('h2,http/1.1');
     const back = parseShareLink(x);
-    expect(back.alpn).toBe('h2');
-    expect((outboundOf(back) as any).streamSettings.tlsSettings.alpn).toEqual(['h2']);
+    expect(back.alpn).toBe('h2,http/1.1');
+    expect((outboundOf(back) as any).streamSettings.tlsSettings.alpn).toEqual(['h2', 'http/1.1']);
     const ws = shareLink({ ...base, protocol: 'vless', uuid: crypto.randomUUID(), transport: 'ws' } as any);
     expect(new URL(ws).searchParams.get('alpn')).toBe('http/1.1');
     expect((outboundOf(parseShareLink(ws)) as any).streamSettings.tlsSettings.alpn).toEqual(['http/1.1']);

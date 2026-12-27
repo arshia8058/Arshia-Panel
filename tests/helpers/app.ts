@@ -42,6 +42,19 @@ export async function makeApp(dataDir?: string): Promise<{ app: FastifyInstance;
   const app = await buildApp(ctx);
   await app.ready();
   ctx.core.publicPort = 3999;
+  // Tests never run a real core, but config issuance is gated on the core actually running and MTProto
+  // health on the gateway listening. Represent that healthy deployment explicitly; tests for the dead-core
+  // behaviour flip these states themselves.
+  (ctx.core.xray as any).state = 'running';
+  // (binary stays null: no core binary exists in tests, so version-gated profile logic and the
+  // benchmark's "no binary" refusal keep their previous test-env behaviour)
+  ctx.core.mtproto.startedAt = Date.now();
+  ctx.core.mtproto.dcReachable = true;
+  ctx.core.mtproto.dcCheckedAt = Date.now();
+  (ctx.core.xray as any).lastRunningAt = Date.now();
+  (ctx.core as any).gateway = { activeTunnels: () => 0, rate: () => ({ up: 0, down: 0 }), bytesIn: 0, bytesOut: 0, perProtocol: new Map() };
+  // Applying a config would spawn the (fake) binary; the test double applies instantly and stays running.
+  (ctx.core.xray as any).apply = async () => { (ctx.core.xray as any).state = 'running'; };
   ctx.publicUrl.set({ origin: 'http://203.0.113.10:3999', panelUrl: 'http://203.0.113.10:3999/', apiBaseUrl: '', source: 'FORCE_HOST' } as any);
   return { app, ctx, dataDir: dir, close: async () => { await app.close(); await ctx.close(); } };
 }

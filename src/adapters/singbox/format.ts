@@ -20,7 +20,8 @@ export function singboxOutbound(e: ConfigEntry, tag: string): Record<string, unk
         ? { tls: { enabled: true, server_name: p.sni || p.host || p.address, utls, ...(p.transport === 'grpc' ? {} : { alpn: ['http/1.1'] }) } }
         : {};
   if (p.protocol === 'shadowsocks') {
-    const opts = ['mode=websocket', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
+    // mux=0: v2ray-plugin defaults to mux=1 (smux), which the Xray SS-WS inbound does not demultiplex.
+    const opts = ['mode=websocket', 'mux=0', `path=${p.path}`, ...(p.host ? [`host=${p.host}`] : []), ...(p.tls ? ['tls'] : [])].join(';');
     return { type: 'shadowsocks', tag, server: p.address, server_port: p.port, method: p.method, password: p.password, plugin: 'v2ray-plugin', plugin_opts: opts };
   }
   const transport =

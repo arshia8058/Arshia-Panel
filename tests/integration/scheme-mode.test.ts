@@ -118,7 +118,7 @@ describe('trusted proxies', () => {
         headers: { cookie, 'x-arshia-csrf': '1', 'x-forwarded-host': 'panel.example.com', 'x-forwarded-proto': 'https' }
       } as any);
       expect(r.statusCode).toBe(200);
-      expect(a.ctx.core.httpsName()).toEqual({ name: 'panel.example.com', source: 'learned' });
+      expect(a.ctx.core.httpsName()).toEqual({ name: 'panel.example.com', source: 'learned', port: 443, pathPrefix: '' });
       expect(JSON.parse(r.body).schemeMode).toBe('both');
     } finally {
       await a.close();

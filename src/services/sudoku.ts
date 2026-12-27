@@ -4,11 +4,25 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomToken } from '../security/crypto.js';
+import { download, httpGet, tcpProbe } from '../utils/net.js';
 import type { SettingsService } from './settings.js';
 import type { SecretBox } from '../security/crypto.js';
 import type { LogService } from './logging.js';
 
-const RELEASE_URL = 'https://github.com/SUDOKU-ASCII/sudoku/releases/download/v0.5.2-1/sudoku-linux-amd64.tar.gz';
+/**
+ * Pinned Sudoku core release. The asset is per-architecture: an amd64 binary on an arm64 host (or the
+ * reverse) can never run, so the arch is mapped explicitly and an unmapped arch is an honest error,
+ * not a download that "succeeds" and then fails to exec forever.
+ */
+export function sudokuAsset(platform: string = process.platform, arch: string = process.arch): string | null {
+  if (platform !== 'linux') return null;
+  if (arch === 'x64') return 'sudoku-linux-amd64.tar.gz';
+  if (arch === 'arm64') return 'sudoku-linux-arm64.tar.gz';
+  return null;
+}
+export function sudokuReleaseUrl(asset: string): string {
+  return `https://github.com/SUDOKU-ASCII/sudoku/releases/download/v${SUDOKU_CORE_VERSION}/${asset}`;
+}
 
 /**
  * Client compatibility: Sudoku cores before 0.5.0 and Mihomo builds older than 1.19.31 disagree on the KIP
@@ -49,11 +63,17 @@ interface LiveUser {
   limit: number;
 }
 
+export type SudokuState = 'stopped' | 'starting' | 'running' | 'error';
+
 export interface SudokuStatus {
   installed: boolean;
+  /** The binary on disk actually executes (probed), not merely exists. */
+  runnable: boolean;
+  /** Release asset for this host's architecture, or null when upstream has no build we can use. */
+  asset: string | null;
   binaryPath: string;
   version: string | null;
-  state: 'stopped' | 'running' | 'error';
+  state: SudokuState;
   pid: number | null;
   startedAt: number | null;
   lastError: string | null;
@@ -87,7 +107,7 @@ export class SudokuService {
   private stopping = false;
   private crashTimer: NodeJS.Timeout | null = null;
   private expiryTimer: NodeJS.Timeout | null = null;
-  state: 'stopped' | 'running' | 'error' = 'stopped';
+  state: SudokuState = 'stopped';
   pid: number | null = null;
   startedAt: number | null = null;
   lastError: string | null = null;
@@ -118,7 +138,16 @@ export class SudokuService {
     private readonly dataDir: string,
     private readonly settings: SettingsService,
     private readonly box: SecretBox,
-    private readonly logs: LogService
+    private readonly logs: LogService,
+    private readonly opts: {
+      /** Test seams: controller/listener readiness probes (defaults: controller /version + listener check). */
+      probeController?: () => Promise<boolean>;
+      probeListener?: (port: number) => Promise<boolean>;
+      /** How long start() waits for controller+listener before declaring the core not running. */
+      startTimeoutMs?: number;
+      /** Test seam: fetch the release tarball (default: HTTPS download with SHA-256). */
+      fetchTarball?: (url: string, dest: string) => Promise<{ sha256: string; size: number }>;
+    } = {}
   ) {
     this.baseDir = path.join(dataDir, 'sudoku');
     this.binDir = path.join(dataDir, 'bin');
@@ -140,6 +169,50 @@ export class SudokuService {
       return fs.statSync(this.binaryPath).isFile();
     } catch {
       return false;
+    }
+  }
+
+  private runnableCache: { key: string; ok: boolean; error: string | null } | null = null;
+  /**
+   * Does the binary on disk actually execute on this host? Probed with `-keygen` (the same invocation
+   * key generation uses; output is discarded). A corrupt/truncated/wrong-arch file exists but is not
+   * installed in any useful sense — callers must replace it, not spawn it and report "running".
+   * Cached on size+mtime so status polls do not spawn the core every time.
+   */
+  runnable(): { ok: boolean; error: string | null } {
+    let key = '';
+    try {
+      const st = fs.statSync(this.binaryPath);
+      if (!st.isFile()) return { ok: false, error: 'not installed' };
+      key = `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return { ok: false, error: 'not installed' };
+    }
+    if (this.runnableCache?.key === key) return { ok: this.runnableCache.ok, error: this.runnableCache.error };
+    let ok = false;
+    let error: string | null = null;
+    try {
+      fs.accessSync(this.binaryPath, fs.constants.X_OK);
+      const out = execFileSync(this.binaryPath, ['-keygen'], { encoding: 'utf8', timeout: 15000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
+      ok = /Master Public Key:/.test(out);
+      if (!ok) error = 'binary ran but did not answer -keygen like a Sudoku core';
+    } catch (e: any) {
+      error = e?.code || (e as Error).message;
+    }
+    this.runnableCache = { key, ok, error };
+    return { ok, error };
+  }
+
+  private get checksumFile(): string {
+    return `${this.binaryPath}.sha256`;
+  }
+  /** SHA-256 recorded when the current binary was installed (tarball hash), if any. */
+  recordedChecksum(): string | null {
+    try {
+      const m = /([a-f0-9]{64})/.exec(fs.readFileSync(this.checksumFile, 'utf8'));
+      return m ? m[1] : null;
+    } catch {
+      return null;
     }
   }
 
@@ -200,7 +273,7 @@ export class SudokuService {
     let pub = this.masterPublicKey();
     let priv = this.masterPrivateKey();
     if (pub && priv) return { publicKey: pub, privateKey: priv };
-    if (!this.installed()) await this.installBinary();
+    if (!this.runnable().ok) await this.installBinary();
     const out = execFileSync(this.binaryPath, ['-keygen'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
     const mPub = /Master Public Key:\s*([0-9a-fA-F]+)/.exec(out);
     const mPriv = /Master Private Key:\s*([0-9a-fA-F]+)/.exec(out);
@@ -214,22 +287,72 @@ export class SudokuService {
     return { publicKey: pub, privateKey: priv };
   }
 
+  /**
+   * Install (or replace) the core binary. A present-but-unrunnable file (corrupt download, wrong arch,
+   * truncated copy) is replaced, never kept. The tarball is checksum-verified when a checksum is known:
+   * SUDOKU_SHA256 (operator pin) wins, else a `<asset>.sha256` sidecar from the same release when the
+   * release publishes one; when neither exists the download is still recorded (hash written next to the
+   * binary) and the extracted binary must pass the runnable probe before it replaces anything.
+   */
   async installBinary(): Promise<void> {
-    if (this.installed()) return;
-    this.logs.event('info', 'sudoku', 'downloading sudoku binary');
+    const probe = this.runnable();
+    if (probe.ok) return;
+    const asset = sudokuAsset();
+    if (!asset) throw new Error(`Sudoku core has no build for ${process.platform}/${process.arch} handled by this panel`);
+    const url = sudokuReleaseUrl(asset);
+    this.logs.event('info', 'sudoku', this.installed() ? `sudoku binary is not runnable (${probe.error}); replacing it` : `downloading sudoku binary (${asset})`);
     const tmp = path.join(os.tmpdir(), `sudoku-${Date.now()}.tar.gz`);
-    await download(RELEASE_URL, tmp);
-    execFileSync('tar', ['-xzf', tmp, '-C', this.binDir], { stdio: 'ignore', timeout: 60000 });
-    // tar may extract 'sudoku' directly or in subdir
-    if (!fs.existsSync(this.binaryPath)) {
-      // find
-      const found = findFile(this.binDir, 'sudoku');
-      if (found && found !== this.binaryPath) fs.renameSync(found, this.binaryPath);
+    const extractDir = path.join(this.binDir, `.sudoku-extract-${Date.now()}`);
+    try {
+      const got = this.opts.fetchTarball ? await this.opts.fetchTarball(url, tmp) : await download(url, tmp, { timeout: 120000 });
+      const expected = await this.expectedTarballSha256(url, asset);
+      if (expected && got.sha256 !== expected) {
+        throw new Error(`Sudoku tarball checksum mismatch (expected ${expected}, got ${got.sha256}) — refusing to run it`);
+      }
+      if (!expected) this.logs.event('warn', 'sudoku', 'no published checksum for the Sudoku tarball; recording the downloaded SHA-256 and probing the binary before use');
+      fs.mkdirSync(extractDir, { recursive: true, mode: 0o700 });
+      execFileSync('tar', ['-xzf', tmp, '-C', extractDir], { stdio: 'ignore', timeout: 60000 });
+      const found = findFile(extractDir, 'sudoku');
+      if (!found) throw new Error('sudoku binary not found after extraction');
+      fs.chmodSync(found, 0o755);
+      // Probe the candidate in place: only a binary that executes on this host may replace the old file.
+      const candidate = `${this.binaryPath}.new`;
+      fs.copyFileSync(found, candidate);
+      fs.chmodSync(candidate, 0o755);
+      try {
+        const out = execFileSync(candidate, ['-keygen'], { encoding: 'utf8', timeout: 15000, env: { ...process.env, GODEBUG: 'multipathtcp=0' } });
+        if (!/Master Public Key:/.test(out)) throw new Error('downloaded sudoku binary did not answer -keygen like a Sudoku core');
+      } catch (e) {
+        fs.rmSync(candidate, { force: true });
+        throw new Error(`downloaded sudoku binary is not runnable on this host: ${(e as Error).message}`);
+      }
+      fs.renameSync(candidate, this.binaryPath);
+      this.runnableCache = null;
+      fs.writeFileSync(this.checksumFile, `${got.sha256}  ${asset} v${SUDOKU_CORE_VERSION}
+`, { mode: 0o600 });
+      this.logs.event('info', 'sudoku', `sudoku binary installed (${asset}${expected ? ', SHA-256 verified' : ''})`);
+    } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
-    fs.chmodSync(this.binaryPath, 0o755);
-    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    if (!this.installed()) throw new Error('sudoku binary not found after extraction');
-    this.logs.event('info', 'sudoku', 'sudoku binary installed');
+    if (!this.runnable().ok) throw new Error('sudoku binary is not runnable after installation');
+  }
+
+  private async expectedTarballSha256(url: string, asset: string): Promise<string | null> {
+    const pin = (process.env.SUDOKU_SHA256 || '').trim().toLowerCase();
+    if (/^[a-f0-9]{64}$/.test(pin)) return pin;
+    if (pin) throw new Error('SUDOKU_SHA256 is set but is not a SHA-256 hex digest');
+    try {
+      const r = await httpGet(`${url}.sha256`, { timeout: 15000, maxBytes: 64 * 1024 });
+      if (r.status === 200) {
+        const m = /([a-f0-9]{64})/i.exec(r.body.toString('utf8'));
+        if (m) return m[1].toLowerCase();
+      }
+    } catch {
+      /* no sidecar: fall through to recorded-hash + runnable probe */
+    }
+    void asset;
+    return null;
   }
 
   async install(): Promise<{ ok: true }> {
@@ -358,10 +481,45 @@ export class SudokuService {
     } catch { /* ignore */ }
   }
 
+  /** Controller answered /version (the core's own API), with a short bound. */
+  private async controllerReady(): Promise<boolean> {
+    if (this.opts.probeController) return this.opts.probeController().catch(() => false);
+    try {
+      const v = await this.fetchVersion();
+      return !!v;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Something is listening on the Sudoku port (passive /proc check where available, else a TCP connect). */
+  private async listenerReady(port: number): Promise<boolean> {
+    if (this.opts.probeListener) return this.opts.probeListener(port).catch(() => false);
+    const ports = listeningPorts();
+    if (ports.size) return ports.has(port);
+    return (await tcpProbe('127.0.0.1', port, 500)).ok;
+  }
+
+  /**
+   * Re-verify a core believed to be running. A controller that stopped answering or a listener that
+   * vanished lowers the state to 'error' — "running" must never be a spawn-time memory. Returns the
+   * (possibly lowered) state. Does not restart anything; the crash handler / admin action owns that.
+   */
+  async verifyRunning(): Promise<SudokuState> {
+    if (this.state !== 'running') return this.state;
+    const [controller, listener] = await Promise.all([this.controllerReady(), this.listenerReady(this.port())]);
+    if (this.state === 'running' && (!controller || !listener)) {
+      this.state = 'error';
+      this.lastError = !controller ? 'controller stopped answering' : `nothing is listening on port ${this.port()}`;
+      this.logs.event('error', 'sudoku', `sudoku health check failed: ${this.lastError}`);
+    }
+    return this.state;
+  }
+
   async start(): Promise<void> {
     if (this.proc && this.state === 'running') return;
     this.acquireLock();
-    if (!this.installed()) await this.installBinary();
+    if (!this.runnable().ok) await this.installBinary();
     if (!this.masterPublicKey()) await this.ensureKeys();
     this.writeConfig();
     this.stopping = false;
@@ -377,19 +535,24 @@ export class SudokuService {
     });
     this.proc = child;
     this.pid = child.pid ?? null;
-    this.startedAt = Date.now();
-    this.state = 'running';
+    // Spawned is not running: the state stays 'starting' until the controller answers AND the proxy
+    // port is listening. Only then may links be issued or the UI say the core is up.
+    this.state = 'starting';
+    this.startedAt = null;
     this.lastError = null;
     this.startExpiryTimer();
+    let exited = false;
     child.on('exit', (code, signal) => {
+      exited = true;
       if (this.stopping) {
         this.state = 'stopped';
         this.proc = null;
         this.pid = null;
         return;
       }
+      const wasStarting = this.state === 'starting';
       this.state = 'error';
-      this.lastError = `exited code=${code} signal=${signal}`;
+      if (!wasStarting || !this.lastError) this.lastError = `exited code=${code} signal=${signal}`;
       this.logs.event('error', 'sudoku', `sudoku exited: code=${code} signal=${signal}`);
       this.proc = null;
       this.pid = null;
@@ -407,22 +570,43 @@ export class SudokuService {
       }
     });
     child.on('error', (e) => {
+      exited = true;
       this.lastError = e.message;
       this.state = 'error';
       this.logs.event('error', 'sudoku', `sudoku spawn error: ${e.message}`);
     });
-    // verify startup after short delay by checking process alive
-    setTimeout(() => {
-      if (this.proc === child && this.state === 'running') {
-        // try controller
-        void this.fetchVersion().catch((e) => { this.lastError = `controller: ${(e as Error).message}`; });
+    const timeoutMs = this.opts.startTimeoutMs ?? Number(process.env.SUDOKU_START_TIMEOUT_MS) ?? 10000;
+    const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10000);
+    let controller = false;
+    let listener = false;
+    while (Date.now() < deadline && !exited && this.proc === child && !this.stopping) {
+      [controller, listener] = await Promise.all([this.controllerReady(), this.listenerReady(this.port())]);
+      if (controller && listener) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (this.proc === child && !exited && controller && listener) {
+      this.state = 'running';
+      this.startedAt = Date.now();
+      this.lastError = null;
+      this.logs.event('info', 'sudoku', `sudoku running (controller ok, listening on ${this.port()})`);
+    } else if (this.proc === child && !this.stopping) {
+      // Alive but not serving (bind failure, controller dead): say so and kill it, so the crash
+      // recovery above retries from a clean state instead of leaving a zombie "running" core.
+      this.state = 'error';
+      this.lastError = exited
+        ? this.lastError || 'core exited during startup'
+        : `core did not become ready: controller ${controller ? 'ok' : 'not answering'}, listener on ${this.port()} ${listener ? 'ok' : 'missing'}`;
+      this.logs.event('error', 'sudoku', this.lastError);
+      if (!exited) {
+        try { child.kill('SIGTERM'); } catch { /* gone */ }
       }
-    }, 1500);
-    // reset restart attempts once the process stays alive for 30s
+    }
+    // reset restart attempts once the process stays running for 30s
     if (this.stabilityTimer) clearTimeout(this.stabilityTimer);
     this.stabilityTimer = setTimeout(() => {
       if (this.proc === child && this.state === 'running') this.restartAttempts = 0;
     }, 30000);
+    this.stabilityTimer.unref?.();
   }
 
   async stop(): Promise<void> {
@@ -719,12 +903,15 @@ export class SudokuService {
   }
 
   async status(): Promise<SudokuStatus> {
+    if (this.state === 'running') await this.verifyRunning();
     const live = await this.safeLive();
     const users = (live.users?.users ?? null) as LiveUser[] | null;
     const summary = summarizeTraffic(live.traffic, users);
     const version = await this.safeVersion();
     return {
       installed: this.installed(),
+      runnable: this.runnable().ok,
+      asset: sudokuAsset(),
       binaryPath: this.binaryPath,
       version,
       state: this.state,
@@ -888,25 +1075,24 @@ export function assertUserLinkKey(key: string, masterPublicKey: string | null): 
   }
 }
 
-async function download(url: string, dest: string): Promise<void> {
-  const { get } = await import('node:https');
-  await new Promise<void>((resolve, reject) => {
-    const file = fs.createWriteStream(dest);
-    get(url, (res) => {
-      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        file.close();
-        fs.rmSync(dest, { force: true });
-        download(res.headers.location, dest).then(resolve).catch(reject);
-        return;
-      }
-      if (res.statusCode !== 200) {
-        reject(new Error(`HTTP ${res.statusCode}`));
-        return;
-      }
-      res.pipe(file);
-      file.on('finish', () => file.close(() => resolve()));
-    }).on('error', (e) => { try { fs.rmSync(dest, { force: true }); } catch {} reject(e); });
-  });
+/** Ports the kernel reports as LISTEN, read from /proc — passive, no socket is opened. */
+function listeningPorts(): Set<number> {
+  const out = new Set<number>();
+  for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let txt = '';
+    try {
+      txt = fs.readFileSync(f, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of txt.split('\n').slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 4 || cols[3] !== '0A') continue; // 0A = LISTEN
+      const port = parseInt(cols[1].split(':').pop() || '', 16);
+      if (Number.isFinite(port)) out.add(port);
+    }
+  }
+  return out;
 }
 
 function findFile(dir: string, name: string): string | null {

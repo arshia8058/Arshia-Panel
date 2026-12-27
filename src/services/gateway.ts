@@ -8,7 +8,20 @@ import type { GatewayRoute } from '../adapters/xray/service.js';
 const H2_PREFACE = 'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n';
 const H2_STREAM_WINDOW = 4 << 20;
 const H2_SESSION_WINDOW = 16 << 20;
-const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'te', 'trailer', 'proxy-authorization']);
+const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'te', 'trailer', 'proxy-authorization', 'expect']);
+/** Idle limit while sniffing the first bytes of a connection from an untrusted peer. */
+export const SNIFF_IDLE_MS = 30_000;
+/** A trusted peer is a reverse proxy / HTTPS edge pooling keep-alive connections: it may sit idle in the pool
+ *  for minutes before sending a request, and killing it there surfaces as a 502 at the edge. */
+export const TRUSTED_SNIFF_IDLE_MS = 600_000;
+/** Absolute sniff caps, so a peer trickling one byte per idle window cannot hold the connection forever. */
+export const SNIFF_MAX_MS = 120_000;
+export const TRUSTED_SNIFF_MAX_MS = 1_800_000;
+/** HTTP/2 PING cadence for gRPC sessions (both directions); a session that misses one ack deadline is destroyed. */
+export const H2_PING_MS = 30_000;
+/** After the upstream half-closes, how long the client gets to finish before its socket is destroyed. */
+export const HALF_CLOSE_GRACE_MS = 30_000;
+const TCP_KEEPALIVE_MS = 15_000;
 
 /** Server name from a TLS ClientHello record (null when absent or malformed). */
 export function clientHelloSni(b: Buffer): string | null {
@@ -33,7 +46,6 @@ export function clientHelloSni(b: Buffer): string | null {
   return null;
 }
 
-
 export const WS_CHECK_PATH = '/.well-known/arshia-ws-check';
 
 /** One real transport connection that the gateway is relaying to a core inbound. */
@@ -56,8 +68,8 @@ function inCidr4(ip: string, cidr: string): boolean {
   return (toInt(ip) & mask) === (toInt(base) & mask);
 }
 
-/** Peers whose X-Forwarded-For / CF-Connecting-IP header may be believed. */
-function trustedPeer(ip: string): boolean {
+/** Peers whose X-Forwarded-For / CF-Connecting-IP header may be believed (loopback / private / TRUSTED_PROXIES). */
+export function trustedPeer(ip: string): boolean {
   if (!ip) return false;
   if (ip === '::1' || /^127\./.test(ip)) return true;
   if (/^(10\.|192\.168\.|169\.254\.)/.test(ip)) return true;
@@ -87,13 +99,30 @@ export function clientIpOf(sock: net.Socket, headers: http.IncomingHttpHeaders |
 }
 
 /**
- * SNI routing for a TLS ClientHello on the panel port. An exact match wins; an unknown name is handed to a
- * REALITY route (it borrows a real site's handshake) and never to a raw-TLS route, whose certificate would not
- * match the name the client asked for. Exported for tests.
+ * SNI routing for a TLS ClientHello on the panel port. An exact match wins. An unknown (or absent) name is handed
+ * to a REALITY route only when exactly one distinct REALITY route exists — it borrows a real site's handshake.
+ * With several REALITY inbounds an unknown SNI is ambiguous, and a duplicate SNI owned by two distinct inbounds
+ * is a configuration error: both are refused (the caller drops the connection) instead of silently picking the
+ * first match. A raw-TLS route is never a fallback: its certificate would not match the requested name.
+ * Exported for tests.
  */
-export function pickSniRoute<T extends { sni?: string; realityFallback?: boolean }>(routes: T[], sni: string | null | undefined): T | undefined {
+export function pickSniRoute<T extends { sni?: string; realityFallback?: boolean; port?: number; tag?: string }>(routes: T[], sni: string | null | undefined): T | undefined {
+  const distinct = (list: T[]): T[] => {
+    const seen = new Map<string, T>();
+    for (const r of list) {
+      const key = `${r.port ?? ''}|${r.tag ?? ''}|${(r.sni || '').toLowerCase()}|${r.realityFallback ? 1 : 0}`;
+      if (!seen.has(key)) seen.set(key, r);
+    }
+    return [...seen.values()];
+  };
   const name = (sni || '').toLowerCase();
-  return routes.find((r) => (r.sni || '').toLowerCase() === name) ?? routes.find((r) => r.realityFallback);
+  if (name) {
+    const exact = distinct(routes.filter((r) => (r.sni || '').toLowerCase() === name));
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) return undefined; // duplicate SNI: deterministic refusal, never first-match
+  }
+  const fallback = distinct(routes.filter((r) => r.realityFallback));
+  return fallback.length === 1 ? fallback[0] : undefined;
 }
 
 export interface GatewayDeps {
@@ -102,16 +131,29 @@ export interface GatewayDeps {
   routes(): Map<string, GatewayRoute>;
   mtproto(sock: net.Socket, head: Buffer): void;
   mtprotoEnabled(): boolean;
+  /** Test/diagnostic overrides; production uses the exported defaults. */
+  sniffIdleMs?: number;
+  trustedSniffIdleMs?: number;
+  sniffMaxMs?: number;
+  trustedSniffMaxMs?: number;
+  h2PingMs?: number;
+  halfCloseGraceMs?: number;
 }
 
 /**
  * Single public TCP port, decided from the first bytes of each connection:
- *  - TLS ClientHello                                  → REALITY inbound chosen by SNI (whole connection, PROXY v1 header)
+ *  - TLS ClientHello                                  → REALITY / raw-TLS inbound chosen by SNI (whole connection,
+ *                                                        PROXY v1 header); unmatched or ambiguous TLS is dropped,
+ *                                                        never handed to MTProto
  *  - HTTP/2 prior-knowledge preface (gRPC, cleartext)  → internal h2c proxy, streams routed by gRPC service name
- *  - HTTP/1 request for an XHTTP path                  → that XHTTP inbound (whole connection, PROXY v1 header)
+ *  - HTTP/1 request for an XHTTP path                  → proxied per request to that XHTTP inbound (fresh loopback
+ *                                                        connection + PROXY v1 header per request, so a shared
+ *                                                        edge keep-alive connection can carry many clients)
  *  - other HTTP (panel, API, subscriptions)            → Fastify's http.Server; an Upgrade on a WS/HTTPUpgrade
  *                                                        path is piped to the matching loopback Xray inbound
  *  - anything else (MTProto obfuscated2)               → the MTProto adapter
+ * Relayed connections are half-close aware: a FIN from either side is propagated only after queued bytes flush,
+ * so tail bytes are never truncated by the peer closing its write side.
  * Byte counters here are real socket counts (used for the live speed widget).
  */
 export class Gateway {
@@ -123,9 +165,20 @@ export class Gateway {
   private timer: NodeJS.Timeout | null = null;
 
   constructor(private readonly d: GatewayDeps) {
+    // An HTTPS edge pools keep-alive connections to us; closing one early (Node's 5s default, Fastify's 65s)
+    // races the edge reusing it and surfaces as a 502. Hold pooled connections longer, headers included.
+    try {
+      if (d.httpServer.keepAliveTimeout < 120_000) d.httpServer.keepAliveTimeout = 120_000;
+      if (d.httpServer.headersTimeout > 0 && d.httpServer.headersTimeout < d.httpServer.keepAliveTimeout + 5_000) {
+        d.httpServer.headersTimeout = d.httpServer.keepAliveTimeout + 5_000;
+      }
+    } catch {
+      /* server without tunable timeouts */
+    }
     d.httpServer.on('upgrade', (req, socket, head) => this.onUpgrade(req, socket as net.Socket, head));
-    // XHTTP requests that arrive on a shared (reverse-proxy) connection are proxied one request at a time,
-    // ahead of the panel's own request handler.
+    // Every XHTTP request is proxied one request at a time, ahead of the panel's own request handler. This used
+    // to depend on detecting a reverse proxy via X-Forwarded-*; edges that send only CF-Connecting-IP / X-Real-IP
+    // (or nothing) were piped whole-connection, losing every subsequent request on the shared connection.
     const panel = d.httpServer.listeners('request') as Array<(req: http.IncomingMessage, res: http.ServerResponse) => void>;
     d.httpServer.removeAllListeners('request');
     d.httpServer.on('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -135,9 +188,9 @@ export class Gateway {
     });
   }
 
-  /** Proxies one XHTTP request that arrived on a reverse proxy's shared keep-alive connection (HTTPS edge / CDN) to the
-   *  XHTTP inbound: a fresh loopback connection per request (with a PROXY v1 header carrying the real client IP), no
-   *  buffering, backpressure both ways, no idle timeouts (packet-up GETs and stream-up POSTs live for minutes). */
+  /** Proxies one XHTTP request to the XHTTP inbound: a fresh loopback connection per request (with a PROXY v1
+   *  header carrying the real client IP), no buffering, backpressure both ways, no idle timeouts (packet-up GETs
+   *  and stream-up / stream-one POSTs live for minutes and stream in both directions at once). */
   private proxyXhttp(req: http.IncomingMessage, res: http.ServerResponse, route: GatewayRoute) {
     const st = this.stat(route.protocol);
     st.total++;
@@ -145,7 +198,7 @@ export class Gateway {
     try {
       req.socket.setTimeout(0);
       req.socket.setNoDelay(true);
-      req.socket.setKeepAlive(true, 15000);
+      req.socket.setKeepAlive(true, TCP_KEEPALIVE_MS);
     } catch {
       /* socket gone */
     }
@@ -156,12 +209,15 @@ export class Gateway {
       method: req.method,
       path: req.url,
       headers,
+      // no agent override: the default agent dials via createConnection below and does not pool keep-alive
+      // sockets, so every request gets its own upstream connection (agent:false would ignore createConnection)
       createConnection: () => {
         const s = net.connect({ host: '127.0.0.1', port: route.port });
         const ip = net.isIP(client) ? client : '127.0.0.1';
         const v6 = ip.includes(':');
         s.write(`PROXY ${v6 ? 'TCP6' : 'TCP4'} ${ip} ${v6 ? '::1' : '127.0.0.1'} ${req.socket.remotePort || 0} ${route.port}\r\n`);
         s.setNoDelay(true);
+        s.setKeepAlive(true, TCP_KEEPALIVE_MS);
         return s;
       }
     });
@@ -215,6 +271,9 @@ export class Gateway {
     up.on('drain', () => req.resume());
     req.on('end', () => up.end());
     req.on('error', () => up.destroy());
+    req.on('close', () => {
+      if (!req.complete) up.destroy();
+    });
     res.on('close', () => {
       end();
       if (!res.writableFinished) up.destroy();
@@ -224,7 +283,8 @@ export class Gateway {
   async listen(port: number, host: string): Promise<number> {
     await this.startH2();
     return new Promise((resolve, reject) => {
-      const s = net.createServer({ pauseOnConnect: false }, (sock) => this.onConnection(sock));
+      // allowHalfOpen: a client FIN must not auto-close our write side before the upstream tail is delivered
+      const s = net.createServer({ pauseOnConnect: false, allowHalfOpen: true }, (sock) => this.onConnection(sock));
       s.on('error', reject);
       s.listen(port, host, () => {
         this.server = s;
@@ -238,7 +298,15 @@ export class Gateway {
 
   async close(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+    for (const t of [...this.tunnels.values()]) {
+      try {
+        t.close();
+      } catch {
+        /* already gone */
+      }
+    }
     for (const s of this.h2Up.values()) s.destroy();
+    for (const s of this.h2Sessions) s.destroy();
     this.h2?.close();
     const done = new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
     // stop accepting, then end every client connection (panel keep-alive, proxy tunnels, MTProto)
@@ -302,54 +370,67 @@ export class Gateway {
   private onConnection(sock: net.Socket) {
     this.sockets.add(sock);
     sock.once('close', () => this.sockets.delete(sock));
+    try {
+      sock.setNoDelay(true);
+      sock.setKeepAlive(true, TCP_KEEPALIVE_MS);
+    } catch {
+      /* socket gone */
+    }
+    const peer = (sock.remoteAddress || '').replace(/^::ffff:/, '');
+    const trusted = trustedPeer(peer);
+    const idleMs = trusted ? this.d.trustedSniffIdleMs ?? TRUSTED_SNIFF_IDLE_MS : this.d.sniffIdleMs ?? SNIFF_IDLE_MS;
+    const maxMs = Math.max(idleMs, trusted ? this.d.trustedSniffMaxMs ?? TRUSTED_SNIFF_MAX_MS : this.d.sniffMaxMs ?? SNIFF_MAX_MS);
     let buf: Buffer = Buffer.alloc(0);
-    const timer = setTimeout(() => sock.destroy(), 15000);
+    let finished = false;
+    let idleTimer: NodeJS.Timeout | null = null;
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => sock.destroy(), idleMs);
+      idleTimer.unref();
+    };
+    const maxTimer = setTimeout(() => sock.destroy(), maxMs);
+    maxTimer.unref();
+    armIdle();
     const finish = () => {
-      clearTimeout(timer);
+      finished = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
       sock.off('data', onData);
+      sock.off('end', onSniffEnd);
       sock.pause();
     };
+    // FIN before a routing decision means an incomplete hello/request/header: nothing can be relayed
+    const onSniffEnd = () => {
+      if (!finished) sock.destroy();
+    };
     const onData = (d: Buffer) => {
+      armIdle(); // the limit is idleness, not total time: a slow hello on a bad network still gets through
       buf = buf.length ? Buffer.concat([buf, d]) : d;
       if (buf.length < 5) return;
-      // TLS ClientHello → the inbound that owns this SNI (wait for the whole record: post-quantum key shares
-      // make it larger than one segment). REALITY and raw TLS both live here: an exact SNI match wins; an unknown
-      // SNI goes to a REALITY route (it borrows a real site's handshake) and is never handed to the raw-TLS
-      // inbound, whose certificate would not match the name the client asked for.
-      if (buf[0] === 0x16 && buf[1] === 0x03) {
+      // TLS record (handshake / alert / app-data / change-cipher): routed by ClientHello SNI or dropped
+      // explicitly. It must never fall through to MTProto, whatever routes exist.
+      if (buf[0] >= 0x14 && buf[0] <= 0x17 && buf[1] === 0x03) {
         const need = 5 + buf.readUInt16BE(3);
-        if (buf.length < need && buf.length < 16 * 1024) return;
+        if (buf.length < need && buf.length < 16 * 1024) return; // wait for the whole record (PQ key shares)
+        finish();
+        if (buf[0] !== 0x16 || buf[5] !== 0x01) return void sock.destroy(); // not a ClientHello
         const routes = [...this.d.routes().values()].filter((r) => r.sni);
-        if (routes.length) {
-          const sni = clientHelloSni(buf);
-          const r = pickSniRoute(routes, sni);
-          if (r) {
-            finish();
-            return this.pipe(sock, buf, r);
-          }
-          // no inbound owns this SNI and no REALITY route can absorb it: drop it instead of leaking a mismatch
-        }
+        const r = pickSniRoute(routes, clientHelloSni(buf));
+        if (r) return this.pipe(sock, buf, r);
+        return void sock.destroy(); // unmatched / ambiguous SNI: drop, never MTProto, never first-match
       }
-      const http = looksLikeHttp(buf);
-      if (http) {
+      if (looksLikeHttp(buf)) {
         // HTTP/2 prior knowledge (gRPC without TLS)
-        if (buf.subarray(0, 3).toString('latin1') === 'PRI') {
-          if (buf.length < H2_PREFACE.length) return;
-          finish();
-          return this.toH2(sock, buf);
+        const head = buf.subarray(0, H2_PREFACE.length).toString('latin1');
+        if (head.startsWith('PRI')) {
+          if (buf.length < H2_PREFACE.length && H2_PREFACE.startsWith(head)) return;
+          if (head === H2_PREFACE) {
+            finish();
+            return this.toH2(sock, buf);
+          }
         }
-        const nl = buf.indexOf('\r\n');
-        if (nl < 0 && buf.length < 8192) return;
-        const xh = this.xhttpRoute(buf.subarray(0, nl < 0 ? buf.length : nl).toString('latin1'));
-        if (xh) {
-          // A connection from a reverse proxy (X-Forwarded-*) may carry many clients' requests: those go through the
-          // per-request XHTTP proxy below. A direct client's connection is piped whole (fastest, PROXY header).
-          const end = buf.indexOf('\r\n\r\n');
-          if (end < 0 && buf.length < 16384) return;
-          finish();
-          const head = buf.subarray(0, end < 0 ? buf.length : end).toString('latin1');
-          if (!/\r\nx-forwarded-(for|proto|host):/i.test(head)) return this.pipe(sock, buf, xh);
-        } else finish();
+        // Panel, API, subscriptions and XHTTP (per-request, in the request handler above)
+        finish();
         sock.unshift(buf);
         this.d.httpServer.emit('connection', sock);
         sock.resume();
@@ -357,25 +438,43 @@ export class Gateway {
       }
       if (buf.length < 64) return; // non-HTTP: wait for the full 64-byte MTProto header
       finish();
-      if (this.d.mtprotoEnabled()) this.d.mtproto(sock, buf);
-      else sock.destroy();
+      if (this.d.mtprotoEnabled()) {
+        // the MTProto adapter's lifecycle is close-driven; restore classic FIN-closes-socket semantics for it
+        sock.allowHalfOpen = false;
+        this.d.mtproto(sock, buf);
+      } else sock.destroy();
     };
     sock.on('data', onData);
-    sock.on('error', () => clearTimeout(timer));
-    sock.on('close', () => clearTimeout(timer));
+    sock.once('end', onSniffEnd);
+    sock.on('error', () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
+    });
+    sock.on('close', () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
+    });
   }
 
-  /** XHTTP inbound whose path prefixes the request target of an HTTP/1 request line. */
+  /** XHTTP inbound whose path prefixes the request target; longest prefix wins, an exact tie is refused. */
   private xhttpRoute(line: string): GatewayRoute | null {
     const target = line.split(' ')[1] || '';
     if (!target.startsWith('/')) return null;
     const p = target.split('?')[0];
+    let best: GatewayRoute | null = null;
+    let bestLen = -1;
+    let ambiguous = false;
     for (const [path, r] of this.d.routes()) {
       if (r.kind !== 'pipe' || r.sni) continue;
       const full = this.d.basePath + path;
-      if (p === full || p.startsWith(full.endsWith('/') ? full : full + '/')) return r;
+      if (!(p === full || p.startsWith(full.endsWith('/') ? full : full + '/'))) continue;
+      if (full.length > bestLen) {
+        best = r;
+        bestLen = full.length;
+        ambiguous = false;
+      } else if (full.length === bestLen && best && (r.port !== best.port || r.tag !== best.tag)) ambiguous = true;
     }
-    return null;
+    return ambiguous ? null : best;
   }
 
   private stat(protocol: string) {
@@ -384,54 +483,142 @@ export class Gateway {
     return st;
   }
 
+  /**
+   * Half-close aware relay between a client socket and a loopback upstream.
+   * Lifecycle handlers attach immediately; data handlers attach on start() (after the caller writes any prefix
+   * such as a PROXY header), with the client paused until then so no byte can overtake the prefix.
+   * A FIN from either side ends only the opposite write side, after queued bytes flush — the other direction
+   * keeps flowing, so tail bytes survive. onDone fires once both sockets are fully closed.
+   */
+  private beginRelay(
+    client: net.Socket,
+    upstream: net.Socket,
+    st: { in: number; out: number },
+    onDone: () => void
+  ): { start(): void; forceClose(): void } {
+    let clientClosed = false;
+    let upstreamClosed = false;
+    let done = false;
+    let started = false;
+    let clientEnded = false;
+    let upstreamEnded = false;
+    let grace: NodeJS.Timeout | null = null;
+    const finish = () => {
+      if (done || !clientClosed || !upstreamClosed) return;
+      done = true;
+      if (grace) clearTimeout(grace);
+      onDone();
+    };
+    const armGrace = () => {
+      if (grace || done) return;
+      grace = setTimeout(() => {
+        try {
+          client.destroy();
+        } catch {
+          /* gone */
+        }
+      }, this.d.halfCloseGraceMs ?? HALF_CLOSE_GRACE_MS);
+      grace.unref();
+    };
+    // A FIN can arrive before start() (the caller is still connecting / writing its prefix): remember it and
+    // propagate in start(), or the prefix write would land after end() and kill the tunnel.
+    const endClient = (force = false) => {
+      upstreamEnded = true;
+      if (!started && !force) return;
+      if (!client.destroyed && !client.writableEnded) {
+        try {
+          client.end();
+        } catch {
+          /* gone */
+        }
+      }
+      armGrace();
+    };
+    const endUpstream = () => {
+      clientEnded = true;
+      if (!started) return;
+      if (!upstream.destroyed && !upstream.writableEnded) {
+        try {
+          upstream.end();
+        } catch {
+          /* gone */
+        }
+      }
+    };
+    client.pause();
+    upstream.pause();
+    client.on('end', endUpstream);
+    upstream.on('end', () => endClient());
+    client.on('error', () => upstream.destroy());
+    upstream.on('error', () => {
+      // flush whatever tail is already queued to the client instead of destroying it mid-write;
+      // forced because a connect error means start() will never be called
+      endClient(true);
+      upstream.destroy();
+    });
+    client.on('close', () => {
+      clientClosed = true;
+      if (!upstreamClosed) upstream.destroy(); // client fully gone: nothing left to deliver to
+      finish();
+    });
+    upstream.on('close', () => {
+      upstreamClosed = true;
+      if (!clientClosed) endClient(true); // queued tail still flushes; grace bounds a client that never closes
+      finish();
+    });
+    return {
+      start: () => {
+        if (started) return;
+        started = true;
+        client.on('data', (d: Buffer) => {
+          st.in += d.length;
+          this.bytesIn += d.length;
+          if (!upstream.destroyed && !upstream.writableEnded && !upstream.write(d)) client.pause();
+        });
+        upstream.on('drain', () => client.resume());
+        upstream.on('data', (d: Buffer) => {
+          st.out += d.length;
+          this.bytesOut += d.length;
+          if (!client.destroyed && !client.writableEnded && !client.write(d)) upstream.pause();
+        });
+        client.on('drain', () => upstream.resume());
+        if (clientEnded || client.readableEnded) endUpstream();
+        if (upstreamEnded && upstream.readableEnded) endClient();
+        client.resume();
+        upstream.resume();
+      },
+      forceClose: () => {
+        client.destroy();
+        upstream.destroy();
+      }
+    };
+  }
+
   /** Whole-connection pipe to a loopback Xray inbound, prefixed with a PROXY v1 header (real client IP for Xray). */
   private pipe(sock: net.Socket, head: Buffer, route: GatewayRoute) {
     const st = this.stat(route.protocol);
     st.active++;
     st.total++;
-    const upstream = net.connect({ host: '127.0.0.1', port: route.port });
-    let closed = false;
+    const upstream = net.connect({ host: '127.0.0.1', port: route.port, allowHalfOpen: true });
     let tunnelId = '';
-    const done = () => {
-      if (closed) return;
-      closed = true;
+    const relay = this.beginRelay(sock, upstream, st, () => {
       st.active--;
       if (tunnelId) this.untrack(tunnelId);
-      sock.destroy();
-      upstream.destroy();
-    };
-    tunnelId = this.track((sock.remoteAddress || '').replace(/^::ffff:/, ''), route.protocol, route.tag, done).id;
+    });
+    tunnelId = this.track((sock.remoteAddress || '').replace(/^::ffff:/, ''), route.protocol, route.tag, relay.forceClose).id;
     upstream.on('connect', () => {
       upstream.setNoDelay(true);
+      upstream.setKeepAlive(true, TCP_KEEPALIVE_MS);
       sock.setNoDelay(true);
+      sock.setKeepAlive(true, TCP_KEEPALIVE_MS);
       const ip = (sock.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
       const v6 = ip.includes(':');
       upstream.write(`PROXY ${v6 ? 'TCP6' : 'TCP4'} ${ip} ${v6 ? '::1' : '127.0.0.1'} ${sock.remotePort || 0} ${route.port}\r\n`);
       upstream.write(head);
       st.in += head.length;
       this.bytesIn += head.length;
-      this.relay(sock, upstream, st);
+      relay.start();
     });
-    upstream.on('error', done);
-    upstream.on('close', done);
-    sock.on('error', done);
-    sock.on('close', done);
-  }
-
-  private relay(client: net.Socket, upstream: net.Socket, st: { in: number; out: number }) {
-    client.on('data', (d: Buffer) => {
-      st.in += d.length;
-      this.bytesIn += d.length;
-      if (!upstream.write(d)) client.pause();
-    });
-    upstream.on('drain', () => client.resume());
-    upstream.on('data', (d: Buffer) => {
-      st.out += d.length;
-      this.bytesOut += d.length;
-      if (!client.write(d)) upstream.pause();
-    });
-    client.on('drain', () => upstream.resume());
-    client.resume();
   }
 
   // ---------------------------------------------------------------- gRPC (h2c) reverse proxy
@@ -439,36 +626,72 @@ export class Gateway {
   private h2Port = 0;
   private h2Peers = new Map<number, string>();
   private h2Tunnels = new Map<number, string>();
+  private h2Sessions = new Set<http2.Http2Session>();
   /** Test/diagnostic hook: entries in the h2c port → client-IP map (must return to 0 when connections close). */
   h2PeerCount() {
     return this.h2Peers.size;
   }
   private h2Up = new Map<number, http2.ClientHttp2Session>();
 
+  /** PING an h2 session on a cadence; a missed ack deadline means a dead peer, so destroy the session
+   *  (its streams then close and error propagation terminates the other side instead of hanging). */
+  private watchH2Session(session: http2.Http2Session | http2.ClientHttp2Session) {
+    const ms = this.d.h2PingMs ?? H2_PING_MS;
+    if (!ms || ms <= 0) return;
+    let deadline: NodeJS.Timeout | null = null;
+    const cleanup = () => {
+      clearInterval(timer);
+      if (deadline) clearTimeout(deadline);
+    };
+    const timer = setInterval(() => {
+      if (session.closed || session.destroyed) return cleanup();
+      let acked = false;
+      try {
+        session.ping((err) => {
+          acked = true;
+          if (deadline) clearTimeout(deadline);
+          deadline = null;
+          if (err && !session.destroyed) session.destroy();
+        });
+      } catch {
+        session.destroy();
+        return;
+      }
+      deadline = setTimeout(() => {
+        if (!acked && !session.destroyed) session.destroy();
+      }, ms);
+      deadline.unref();
+    }, ms);
+    timer.unref();
+    session.once('close', cleanup);
+  }
+
   /** Node's HTTP/2 server reads the socket handle directly (pre-read bytes cannot be unshifted), so cleartext
    *  HTTP/2 goes through a loopback h2c listener; the client IP is kept in a port → IP map for X-Forwarded-For. */
   private toH2(sock: net.Socket, head: Buffer) {
     const st = this.stat('grpc');
-    const up = net.connect({ host: '127.0.0.1', port: this.h2Port });
+    const up = net.connect({ host: '127.0.0.1', port: this.h2Port, allowHalfOpen: true });
     const ip = (sock.remoteAddress || '').replace(/^::ffff:/, '');
-    let closed = false;
     // remember the port: a destroyed socket no longer reports localPort, which leaked one map entry per gRPC connection
     let localPort = 0;
     let tunnelId = '';
-    const done = () => {
-      if (closed) return;
-      closed = true;
-      if (localPort && this.h2Peers.get(localPort) === ip) {
+    const cleanupPeer = () => {
+      if (localPort && this.h2Tunnels.get(localPort) === tunnelId) {
         this.h2Peers.delete(localPort);
         this.h2Tunnels.delete(localPort);
       }
-      if (tunnelId) this.untrack(tunnelId);
-      sock.destroy();
-      up.destroy();
     };
+    const relay = this.beginRelay(sock, up, { in: 0, out: 0 }, () => {
+      // per-protocol bytes/active are counted per stream below; global bytes are counted by the relay
+      cleanupPeer();
+      if (tunnelId) this.untrack(tunnelId);
+    });
     // one h2 TCP connection carries every stream of one client device; the protocol is filled from the first stream
-    tunnelId = this.track(ip, '', '', done).id;
+    tunnelId = this.track(ip, '', '', relay.forceClose).id;
+    up.once('close', cleanupPeer);
     up.on('connect', () => {
+      up.setNoDelay(true);
+      up.setKeepAlive(true, TCP_KEEPALIVE_MS);
       localPort = up.localPort ?? 0;
       if (localPort) {
         this.h2Peers.set(localPort, ip);
@@ -477,12 +700,8 @@ export class Gateway {
       up.write(head);
       this.bytesIn += head.length;
       st.in += head.length;
-      this.relay(sock, up, { in: 0, out: 0 }); // per-protocol bytes are counted per stream below
+      relay.start();
     });
-    up.on('error', done);
-    up.on('close', done);
-    sock.on('error', done);
-    sock.on('close', done);
   }
 
   private upstreamSession(port: number): http2.ClientHttp2Session {
@@ -492,12 +711,27 @@ export class Gateway {
       s.once('connect', () => {
         try {
           s!.setLocalWindowSize(H2_SESSION_WINDOW);
+          s!.socket?.setNoDelay(true);
+          s!.socket?.setKeepAlive(true, TCP_KEEPALIVE_MS);
         } catch {
           /* closed */
         }
       });
-      s.on('error', () => undefined);
-      s.on('close', () => this.h2Up.get(port) === s && this.h2Up.delete(port));
+      const forget = () => {
+        if (this.h2Up.get(port) === s) this.h2Up.delete(port);
+      };
+      s.on('error', forget);
+      s.on('close', forget);
+      s.on('goaway', () => {
+        // no new streams on this session: forget it so the next request dials fresh, let in-flight streams finish
+        forget();
+        try {
+          s!.close();
+        } catch {
+          /* closed */
+        }
+      });
+      this.watchH2Session(s);
       this.h2Up.set(port, s);
     }
     return s;
@@ -506,13 +740,24 @@ export class Gateway {
   private async startH2(): Promise<void> {
     // Large HTTP/2 flow-control windows: Node's default (64 KiB per stream and per connection) caps a gRPC stream at
     // one window per round trip, measured 2-3 MB/s upload through the gateway before this.
-    const srv = http2.createServer({ maxSessionMemory: 64, settings: { initialWindowSize: H2_STREAM_WINDOW } });
+    // allowHalfOpen is honoured by the underlying net.Server but missing from the http2 option types
+    const srvOpts: http2.ServerOptions & { allowHalfOpen: boolean } = {
+      maxSessionMemory: 64,
+      allowHalfOpen: true,
+      settings: { initialWindowSize: H2_STREAM_WINDOW }
+    };
+    const srv = http2.createServer(srvOpts);
     srv.on('session', (ss) => {
+      this.h2Sessions.add(ss);
+      ss.once('close', () => this.h2Sessions.delete(ss));
       try {
         ss.setLocalWindowSize(H2_SESSION_WINDOW);
+        ss.socket?.setNoDelay(true);
+        ss.socket?.setKeepAlive(true, TCP_KEEPALIVE_MS);
       } catch {
         /* closed */
       }
+      this.watchH2Session(ss);
     });
     srv.on('stream', (stream, headers) => {
       const path = String(headers[':path'] || '/');
@@ -538,59 +783,115 @@ export class Gateway {
         tunnel.protocol = route.protocol;
         tunnel.inboundTag = route.tag;
       }
+      let accounted = false;
+      const account = () => {
+        if (!accounted) {
+          accounted = true;
+          st.active--;
+        }
+      };
       let req: http2.ClientHttp2Stream;
       try {
         req = this.upstreamSession(route.port).request(fwd, { endStream: false });
       } catch {
-        st.active--;
-        stream.respond({ ':status': 502 });
-        return stream.end();
+        account();
+        try {
+          stream.respond({ ':status': 200, 'content-type': 'application/grpc', 'grpc-status': '14', 'grpc-message': 'upstream unavailable' });
+          stream.end();
+        } catch {
+          /* closed */
+        }
+        return;
       }
+      // gRPC status is never fabricated: real upstream trailers win, then a trailers-only status from the
+      // response headers, and anything else (broken tunnel, clean close with no status) is UNAVAILABLE (14).
       let trailers: http2.IncomingHttpHeaders | null = null;
-      let ended = false;
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        st.active--;
+      let pendingGrpc: Record<string, string> | null = null;
+      let upstreamEnded = false;
+      let upstreamFailed = false;
+      let responded = false;
+      const endClient = () => {
+        if (stream.destroyed || stream.closed || stream.writableEnded) return;
+        try {
+          if (!responded) {
+            responded = true;
+            stream.respond({
+              ':status': 200,
+              'content-type': 'application/grpc',
+              ...(pendingGrpc ?? { 'grpc-status': '14', 'grpc-message': 'upstream unavailable' })
+            });
+          }
+          stream.end(); // triggers wantTrailers when headers went out with waitForTrailers
+        } catch {
+          /* closed */
+        }
       };
-      req.on('response', (h) => {
-        const out: http2.OutgoingHttpHeaders = {};
-        for (const [k, v] of Object.entries(h)) if (k === ':status' || !k.startsWith(':')) out[k] = v;
-        if (!stream.destroyed) stream.respond(out, { waitForTrailers: true });
-      });
-      req.on('trailers', (t) => (trailers = t));
+      const failUpstream = (message: string) => {
+        if (upstreamEnded || upstreamFailed) return;
+        upstreamFailed = true;
+        pendingGrpc = { 'grpc-status': '14', 'grpc-message': message };
+        endClient();
+      };
       stream.on('wantTrailers', () => {
         const t: http2.OutgoingHttpHeaders = {};
-        for (const [k, v] of Object.entries(trailers ?? { 'grpc-status': '0' })) if (!k.startsWith(':')) t[k] = v;
+        const src = trailers ?? pendingGrpc ?? { 'grpc-status': '14', 'grpc-message': 'upstream closed without grpc-status' };
+        for (const [k, v] of Object.entries(src)) if (!k.startsWith(':')) t[k] = v;
         try {
           stream.sendTrailers(t);
         } catch {
           /* closed */
         }
       });
+      req.on('response', (h) => {
+        const out: http2.OutgoingHttpHeaders = {};
+        for (const [k, v] of Object.entries(h)) {
+          if (k === 'grpc-status' || k === 'grpc-message') {
+            // trailers-only response: hold the status for the trailers instead of echoing it in headers
+            pendingGrpc = { ...(pendingGrpc ?? {}), [k]: String(v) };
+          } else if (k === ':status' || !k.startsWith(':')) out[k] = v;
+        }
+        if (stream.destroyed || stream.closed) return;
+        try {
+          responded = true;
+          stream.respond(out, { waitForTrailers: true });
+        } catch {
+          /* closed */
+        }
+      });
+      req.on('trailers', (t) => (trailers = t));
       stream.on('data', (d: Buffer) => {
         st.in += d.length;
-        if (!req.write(d)) stream.pause();
+        if (!req.destroyed && !req.writableEnded && !req.write(d)) stream.pause();
       });
       req.on('drain', () => stream.resume());
-      stream.on('end', () => req.end());
+      stream.on('end', () => {
+        if (!req.destroyed && !req.writableEnded) req.end();
+      });
       req.on('data', (d: Buffer) => {
         st.out += d.length;
-        if (!stream.write(d)) req.pause();
+        if (!stream.destroyed && !stream.writableEnded && !stream.write(d)) req.pause();
       });
       stream.on('drain', () => req.resume());
       req.on('end', () => {
-        if (!stream.destroyed) stream.end();
+        upstreamEnded = true;
+        endClient();
       });
+      req.on('error', () => failUpstream('upstream error'));
       req.on('close', () => {
-        end();
-        if (!stream.destroyed && !stream.headersSent) stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
+        // clean END_STREAM arrives as 'end' first; a close without it (reset, GOAWAY, dead session) is a failure
+        if (!upstreamEnded) failUpstream('upstream closed');
+        account();
       });
       stream.on('close', () => {
-        end();
-        if (!req.destroyed) req.close();
+        account();
+        if (!req.destroyed && !upstreamEnded) {
+          try {
+            req.close(http2.constants.NGHTTP2_CANCEL);
+          } catch {
+            /* closed */
+          }
+        }
       });
-      req.on('error', () => undefined);
       stream.on('error', () => undefined);
     });
     srv.on('sessionError', () => undefined);
@@ -609,28 +910,23 @@ export class Gateway {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
+    // the HTTP server socket would auto-close its write side on client FIN, truncating the upstream tail
+    socket.allowHalfOpen = true;
     const st = this.stat(route.protocol);
-    const upstream = net.connect({ host: '127.0.0.1', port: route.port });
     st.active++;
     st.total++;
-    let closed = false;
-    const done = () => {
-      if (closed) return;
-      closed = true;
+    const upstream = net.connect({ host: '127.0.0.1', port: route.port, allowHalfOpen: true });
+    let tunnelId = '';
+    const relay = this.beginRelay(socket, upstream, st, () => {
       st.active--;
-      socket.destroy();
-      upstream.destroy();
-    };
-    let upgradeTunnel = '';
-    const upgradeDone = done;
-    const removeUpgradeTunnel = () => {
-      if (upgradeTunnel) this.untrack(upgradeTunnel);
-    };
-    upgradeTunnel = this.track(clientIpOf(socket, req.headers), route.protocol, route.tag, () => upgradeDone()).id;
-    socket.once('close', removeUpgradeTunnel);
+      if (tunnelId) this.untrack(tunnelId);
+    });
+    tunnelId = this.track(clientIpOf(socket, req.headers), route.protocol, route.tag, relay.forceClose).id;
     upstream.on('connect', () => {
       upstream.setNoDelay(true);
+      upstream.setKeepAlive(true, TCP_KEEPALIVE_MS);
       socket.setNoDelay(true);
+      socket.setKeepAlive(true, TCP_KEEPALIVE_MS);
       const clientIp = clientIpOf(socket, req.headers);
       const lines = [`GET ${p} HTTP/1.1`];
       const raw = req.rawHeaders;
@@ -645,23 +941,8 @@ export class Gateway {
         st.in += head.length;
         this.bytesIn += head.length;
       }
-      socket.on('data', (d: Buffer) => {
-        st.in += d.length;
-        this.bytesIn += d.length;
-        if (!upstream.write(d)) socket.pause();
-      });
-      upstream.on('drain', () => socket.resume());
-      upstream.on('data', (d: Buffer) => {
-        st.out += d.length;
-        this.bytesOut += d.length;
-        if (!socket.write(d)) upstream.pause();
-      });
-      socket.on('drain', () => upstream.resume());
+      relay.start();
     });
-    upstream.on('error', done);
-    upstream.on('close', done);
-    socket.on('error', done);
-    socket.on('close', done);
   }
 
   /** Minimal WebSocket handshake + one text frame, so the public connectivity check can prove WS passes the host. */

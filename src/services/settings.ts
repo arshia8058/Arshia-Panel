@@ -30,7 +30,7 @@ export const networkSettingsSchema = z.object({
   linkTls: z.boolean().default(false),
   /** HTTPS name in front of the panel port (Altare: Network → Domains, kind HTTPS, e.g. panel.example.com).
    *  Panel URL, subscription URL and every WS/HTTPUpgrade config (and XHTTP when xhttpOnEdge) use https://<name>:443. Env PUBLIC_DOMAIN wins. */
-  publicDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. panel.example.com').default(''),
+  publicDomain: z.string().trim().toLowerCase().max(300).regex(/^$|^(https:\/\/)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?(\/[A-Za-z0-9._~\-/]*)?$/, 'HTTPS name, e.g. panel.example.com or panel.example.com:8443/prefix').default(''),
   /** Plain DNS name (A record) of the panel port, used instead of the raw IP for direct IP:port configs and the
    *  Telegram proxy (Altare: Network → Domains, kind A, e.g. direct.example.com). Env DIRECT_DOMAIN wins. */
   directDomain: z.string().trim().toLowerCase().max(253).regex(/^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'host name only, e.g. direct.example.com').default(''),

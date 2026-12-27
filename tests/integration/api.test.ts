@@ -199,10 +199,13 @@ describe('users, configs and subscriptions', () => {
     expect(r.json).toEqual({ added: 1, replaced: 0, skipped: exp.json.users.length, archived: 0 });
   });
   it('dashboard and analytics return measured data only', async () => {
+    // the helper marks Xray running; flip it down to check the honest offline label
+    (t.ctx.core.xray as any).state = 'error';
     const d = await call('GET', '/api/admin/dashboard');
+    (t.ctx.core.xray as any).state = 'running';
     expect(d.json.users.total).toBeGreaterThan(0);
     expect(d.json.online.count).toBe(0);
-    expect(d.json.protocols.find((p: any) => p.name === 'vless').label).toBe('service_offline'); // xray not started in this test
+    expect(d.json.protocols.find((p: any) => p.name === 'vless').label).toBe('service_offline');
     const a = await call('GET', '/api/admin/analytics?days=7');
     expect(a.json.byProtocol.find((p: any) => p.protocol === 'vless').bytes).toBeGreaterThan(0);
   });

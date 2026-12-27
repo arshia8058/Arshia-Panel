@@ -117,6 +117,9 @@ async function main() {
       dbLabel: ctx.db.driver === 'node' ? 'node:sqlite' : 'sql.js (WASM)'
     })
   );
+  // READY above means the panel port is open — not that any protocol core is up. Say so plainly, with
+  // each core's real state, instead of letting the banner imply working configs.
+  print(['[startup] وضعیت هسته‌ها / Core states (panel ready ≠ protocols ready):', ...core.coreStateLines().map((l) => `[startup]   ${l}`)]);
 
   // Warm the port snapshot in the background: the first admin visit must not wait for the self-dial budget.
   try {
@@ -134,6 +137,7 @@ async function main() {
 
   // 3) protocol services (Xray download/start, MTProto, bot) — after the port is open
   await core.start();
+  print(['[startup] وضعیت هسته‌ها بعد از شروع / Core states after start:', ...core.coreStateLines().map((l) => `[startup]   ${l}`)]);
   ctx.backupSchedule.start();
   await ctx.bot.restart();
   const upd = ctx.updates.onBoot();

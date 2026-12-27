@@ -1,4 +1,5 @@
 import type { ConfigEntry } from '../adapters/types.js';
+import { isReachableLinkHost } from './publicurl.js';
 
 /**
  * Independent selection dimensions of a user's configs (Advanced user creation):
@@ -72,7 +73,7 @@ export interface EntryProfile {
 /** What a generated config really is (read from its link parameters and its endpoint, never from its name). */
 export function entryProfile(e: ConfigEntry): EntryProfile {
   const p = e.params as { security?: string; tls?: boolean; transport?: string };
-  const security: Security = p?.security === 'reality' ? 'reality' : p?.tls ? 'tls' : 'none';
+  const security: Security = p?.security === 'reality' ? 'reality' : p?.security === 'tls' || p?.tls ? 'tls' : 'none';
   const rawTransport = e.protocol === 'mtproto' ? 'raw' : p?.transport || e.transport;
   const transport: Transport = (TRANSPORT_VALUES as readonly string[]).includes(rawTransport) ? (rawTransport as Transport) : 'raw';
   return { protocol: e.protocol, scheme: e.endpoint.tls ? 'https' : 'http', security, transport };
@@ -89,9 +90,26 @@ export function incompatibilityReason(protocol: string, scheme: Scheme, security
   const parts: string[] = [];
   if (security === 'reality' && scheme === 'https') parts.push('REALITY روی آدرس مستقیم (http) سرو می‌شود، نه پشت نام HTTPS / REALITY runs on the direct address (http), not behind the HTTPS name');
   if (transport === 'grpc' && scheme === 'https') parts.push('gRPC فقط روی آدرس مستقیم سرو می‌شود (لبهٔ HTTPS با HTTP/1.1 کار می‌کند) / gRPC is served on the direct address only (the HTTPS edge speaks HTTP/1.1)');
+  if (transport === 'raw' && scheme === 'https' && security !== 'reality') parts.push('TCP خام از لبهٔ HTTPS عبور نمی‌کند؛ TLS خام روی پورت خود پنل پایان می‌یابد / raw TCP does not pass the HTTPS edge; raw TLS terminates on the panel port itself');
   if (security === 'reality' && protocol !== 'vless') parts.push('ورودی REALITY فقط برای VLESS ساخته شده است / REALITY inbounds exist for VLESS only');
   if (protocol === 'shadowsocks' && (security === 'reality' || transport === 'grpc')) parts.push('Shadowsocks فقط به‌صورت SS-over-WebSocket اجرا می‌شود / Shadowsocks runs as SS-over-WebSocket only');
   if (protocol === 'mtproto' && (scheme === 'https' || transport !== 'raw' || security !== 'none')) parts.push('MTProto یک پروکسی TCP مستقیم (tg://) است؛ لایهٔ TLS/REALITY/Transport ندارد / MTProto is a direct TCP proxy (tg://) — no TLS/REALITY/transport layer');
   if (protocol === 'vmess' && transport === 'xhttp' && security === 'reality') parts.push('VMess ورودی REALITY ندارد / VMess has no REALITY inbound');
   return parts.join(' · ');
 }
+
+/**
+ * Cleartext VLESS/Trojan to a public address. Newer Xray clients reject these at load (no TLS/REALITY to a
+ * public host), so they must never be presented as universally working: the panel keeps issuing them (older
+ * clients and some networks still need them) but labels them ⚠ no-TLS, warns in the catalog/addressing
+ * report, and sorts them last in every subscription. VMess (AEAD) and Shadowsocks carry their own
+ * encryption and are not affected; loopback/private targets are exempt in the clients too.
+ */
+export function isCleartextPublicEntry(e: ConfigEntry): boolean {
+  if (e.protocol !== 'vless' && e.protocol !== 'trojan') return false;
+  const pr = entryProfile(e);
+  return pr.security === 'none' && isReachableLinkHost(e.endpoint.address);
+}
+
+export const CLEARTEXT_WARNING =
+  'کانفیگ‌های مستقیم VLESS/Trojan بدون TLS با ⚠ no-TLS مشخص و آخر فهرست آمده‌اند: کلاینت‌های جدید Xray آن‌ها را به آدرس عمومی رد می‌کنند؛ نسخهٔ HTTPS/REALITY را ترجیح دهید / Direct VLESS/Trojan configs without TLS are labelled ⚠ no-TLS and sorted last: newer Xray clients reject cleartext VLESS/Trojan to a public address — prefer the HTTPS/REALITY configs.';

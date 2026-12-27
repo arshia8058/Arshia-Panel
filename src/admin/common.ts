@@ -109,9 +109,11 @@ export function requireSession(ctx: AppContext) {
       // (the HTTPS name, the Direct address) is learned from them
       const trusted = peerIsTrustedProxy(req.socket.remoteAddress, ctx.config.trustProxy);
       const headers = trusted ? req.headers : (stripProxyHeaders(req.headers) as typeof req.headers);
-      const origin = so && /^https:\/\/[a-z0-9.-]+$/i.test(bo) ? bo.toLowerCase() : originFromRequest(headers, req.protocol);
-      if (origin?.startsWith('https://') && !/:\d+$/.test(origin)) {
-        // opened through an HTTPS name (e.g. the Altare edge): that name serves the panel, subscriptions and WS/XHTTP configs
+      const origin = so && /^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(bo) ? bo.toLowerCase() : originFromRequest(headers, req.protocol);
+      if (origin?.startsWith('https://')) {
+        // Opened through an HTTPS name (e.g. the Altare edge, possibly on a non-443 port — the port is kept):
+        // that name serves the panel, subscriptions and WS/XHTTP configs. Learning it only ADDS https
+        // configs; the default transport route is 'both', so it never removes the direct configs.
         if (!ctx.core.httpsName() || ctx.core.httpsName()!.source === 'learned' || ctx.core.httpsName()!.source === 'ALTARE_URL') {
           if (ctx.core.learnHttpsName(origin)) ctx.logs.event('info', 'network', `HTTPS name learned from admin visit: ${origin}`);
         }

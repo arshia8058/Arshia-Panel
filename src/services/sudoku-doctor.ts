@@ -25,8 +25,9 @@ export interface DiagReport {
 export interface DoctorCore {
   sudoku: {
     installed(): boolean;
+    runnable?(): { ok: boolean; error: string | null };
     readonly binaryPath: string;
-    readonly state: 'stopped' | 'running' | 'error';
+    readonly state: 'stopped' | 'starting' | 'running' | 'error';
     readonly lastError?: string | null;
     coreConfig(): any | null;
     port(): number;
@@ -39,6 +40,8 @@ export interface DoctorCore {
     recentLog(lines?: number): string;
   };
   sudokuLinkHost(): string;
+  /** The panel gateway's public port, when known: Sudoku needs a second reachable TCP port of its own. */
+  publicPort?: number;
   protocolEnabled(p: string): boolean;
   configsFor(userId: number, opts?: { protocol?: string }): Promise<Array<{ protocol: string; link: string }>>;
   users: {
@@ -98,17 +101,18 @@ export async function diagnoseSudoku(core: DoctorCore, opts: { userId?: number |
   } catch {
     exe = false;
   }
+  const runnable = s.runnable ? s.runnable() : { ok: exe, error: exe ? null : 'not executable' };
   steps.push(
-    s.installed() && exe
-      ? step('install', 'Core installed', 'PASS', `binary present and executable (${s.binaryPath})`)
-      : step('install', 'Core installed', 'FAIL', s.installed() ? 'binary is not executable' : 'core is not installed', 'Install the core from this page, then run the test again.')
+    s.installed() && exe && runnable.ok
+      ? step('install', 'Core installed', 'PASS', `binary present, executable and answers -keygen (${s.binaryPath})`)
+      : step('install', 'Core installed', 'FAIL', s.installed() ? `binary is not runnable: ${runnable.error || 'not executable'}` : 'core is not installed', 'Install/replace the core from this page, then run the test again.')
   );
 
   // 2 — process health
   steps.push(
     s.state === 'running'
       ? step('process', 'Process running', 'PASS', 'the panel is supervising the core process')
-      : step('process', 'Process running', 'FAIL', s.state === 'error' ? `core reported an error: ${s.lastError || 'unknown'}` : 'core is stopped', 'Start the core; a stopped core produces no Sudoku config in any subscription.')
+      : step('process', 'Process running', 'FAIL', s.state === 'error' ? `core reported an error: ${s.lastError || 'unknown'}` : s.state === 'starting' ? 'core is still starting (controller/listener not verified yet)' : 'core is stopped', 'Start the core; a core that is not verified running produces no Sudoku config in any subscription.')
   );
 
   // 3 — listener on the expected port (passive /proc check)
@@ -119,6 +123,25 @@ export async function diagnoseSudoku(core: DoctorCore, opts: { userId?: number |
       ? step('listener', 'Listener on port', 'FAIL', `nothing is listening on ${port}`, 'If the process is running but the port is closed, the core failed to bind — check its log on this page.')
       : step('listener', 'Listener on port', 'PASS', `port ${port} is in LISTEN state`)
   );
+
+  // 3b — external reachability of Sudoku's own port. Sudoku is a raw TCP listener on its own port; it
+  // cannot ride the panel's single gateway port or the HTTPS edge. On a single-port host (only the panel
+  // port forwarded) the advertised port is unreachable from outside however healthy the core looks here,
+  // and the panel cannot prove otherwise from inside — so this is a warning, never a PASS.
+  const panelPort = Number(core.publicPort) || 0;
+  if (panelPort && port === panelPort) {
+    steps.push(step('external-port', 'Sudoku port reachable from outside', 'FAIL', `Sudoku port ${port} is the panel gateway port itself; the core cannot bind it`, 'Choose a different Sudoku port that the host forwards to this server.'));
+  } else {
+    steps.push(
+      step(
+        'external-port',
+        'Sudoku port reachable from outside',
+        'WARNING',
+        `Sudoku needs its own reachable TCP port (${port})${panelPort ? `, separate from the panel port ${panelPort}` : ''}; on a single-port host only the panel port is forwarded and ${port} is unreachable from outside`,
+        'If this host forwards only one port, Sudoku cannot work here — use the Xray/MTProto configs on the panel port instead. On a VPS, open the Sudoku port in the host firewall/security group.'
+      )
+    );
+  }
 
   // 4 — advertised address
   const badHost = !host || host === '127.0.0.1' || host === '0.0.0.0' || host === 'localhost';
@@ -278,6 +301,10 @@ export async function diagnoseSudoku(core: DoctorCore, opts: { userId?: number |
   // 14 — what only the owner's device can prove
   steps.push(step('client', 'Real client connection', 'NOT_VERIFIED', 'needs a Mihomo build on your own device; the panel cannot and must not dial the proxy', 'Import the clash link below, pick the Sudoku proxy and open a page; then check traffic here.'));
 
-  const overall = steps.some((x) => x.state === 'FAIL') ? 'broken' : steps.some((x) => x.state === 'WARNING') ? 'attention' : 'ready';
+  // "ready" requires a real client connection to have been proven. The client step (and the client-core
+  // version step) are NOT_VERIFIED by design — the panel cannot dial its own proxy as a phone would — so
+  // the best honest verdict from inside is "attention" (everything checkable passed, client unproven),
+  // never "ready". A FAIL (including an unreachable listener/port) is "broken".
+  const overall = steps.some((x) => x.state === 'FAIL') ? 'broken' : 'attention';
   return { overall, checkedAt: Date.now(), userId: chosen?.id ?? null, username: chosen?.username ?? null, steps, clashUrl: opts.clashUrl ?? null, yamlPreview: preview };
 }

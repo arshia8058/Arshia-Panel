@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppContext } from '../../context.js';
 import { sha256 } from '../../security/crypto.js';
-import { detectClient, detectFormat, render, tailorFor, isXrayConfig } from './formats.js';
+import { detectClient, detectFormat, explicitFormat, render, tailorFor, isXrayConfig } from './formats.js';
 import type { ConfigEntry } from '../../adapters/types.js';
 import { fragmentable, type XrayParams } from '../../adapters/xray/config.js';
 import { singboxSupports } from '../../adapters/singbox/format.js';
@@ -75,8 +75,10 @@ export function registerSubscriptionRoutes(app: FastifyInstance, ctx: AppContext
     // per-app tailoring (Amyrax-style): each recognised client gets only the configs it can import and run
     const client = detectClient(ua);
     // An explicit ?proto= is the operator asking for that protocol (the SS-only link for a client with
-    // the v2ray-plugin, for example). User-Agent guessing must not silently empty it.
-    if (single === null && !proto && format !== 'html' && format !== 'json') entries = tailorFor(client, entries);
+    // the v2ray-plugin, for example). User-Agent guessing must not silently empty it. Same for an explicit
+    // ?format=: whoever named the format gets that format's full list (the Clash/sing-box renderers still
+    // drop what they cannot express); UA tailoring is only for the smart, format-less subscription URL.
+    if (single === null && !proto && !explicitFormat(q.format) && format !== 'html' && format !== 'json') entries = tailorFor(client, entries);
     reply.header('x-subscription-client', client);
     const expire = u.expireAt ? Math.floor(u.expireAt / 1000) : 0;
     reply
