@@ -66,6 +66,41 @@ describe('config issuance gating', () => {
     x.state = 'running';
   });
 
+  it('MTProto rides the explicit Direct endpoint even when its address is private/loopback', async () => {
+    // CI #123: FORCE_HOST was the runner's private IP (Altare job) / 127.0.0.1 (upgrade job) and the
+    // tg:// link vanished while every Xray config on that same endpoint was issued.
+    const srv = (kind: string, extra: any = {}) => ({ id: 1, name: kind, kind, address: '', port: 0, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', enabled: true, protocols: [], transports: [], status: '', lastCheckAt: null, lastError: null, latencyMs: null, note: '', createdAt: 0, ...extra });
+    const ep = (address: string, extra: any = {}) => ({ serverId: 1, name: 'x', address, port: 3999, tls: false, sni: '', hostHeader: '', fingerprint: 'chrome', pathPrefix: '', ...extra });
+    const serves = (s: any, e: any) => ctx.core.mtprotoServes(s, e);
+    // Direct (auto): the panel's own configured address — private/loopback still carries MTProto
+    expect(serves(srv('auto'), ep('172.17.0.5'))).toBe(true);
+    expect(serves(srv('auto'), ep('127.0.0.1'))).toBe(true);
+    expect(serves(srv('auto'), ep('203.0.113.10'))).toBe(true);
+    // …but never a bind/unspecified address, a TLS front, or out-of-scope rows
+    expect(serves(srv('auto'), ep('0.0.0.0'))).toBe(false);
+    expect(serves(srv('auto'), ep('203.0.113.10', { tls: true }))).toBe(false);
+    expect(serves(srv('auto', { protocols: ['vless'] }), ep('203.0.113.10'))).toBe(false);
+    expect(serves(srv('auto', { transports: ['ws'] }), ep('203.0.113.10'))).toBe(false);
+    expect(serves(srv('auto', { transports: ['raw'] }), ep('172.17.0.5'))).toBe(true);
+    // HTTPS edge never carries raw MTProto
+    expect(serves(srv('https'), ep('panel.example.net', { tls: true, httpOnly: true }))).toBe(false);
+    // Custom rows: unproven private/loopback addresses stay excluded, public ones serve
+    expect(serves(srv('custom'), ep('192.168.1.5'))).toBe(false);
+    expect(serves(srv('custom'), ep('127.0.0.1'))).toBe(false);
+    expect(serves(srv('custom'), ep('203.0.113.20'))).toBe(true);
+    expect(serves(srv('custom'), ep('cdn.example.net', { tls: true }))).toBe(false);
+    // end to end: a loopback Direct address still yields the tg:// link in configsFor
+    const saved = ctx.publicUrl.value;
+    ctx.publicUrl.set({ origin: 'http://127.0.0.1:3999', panelUrl: 'http://127.0.0.1:3999/', apiBaseUrl: '', source: 'FORCE_HOST' } as any);
+    try {
+      const entries = await ctx.core.configsFor(userId, { localOnly: true });
+      const tg = entries.find((e: any) => e.protocol === 'mtproto');
+      expect(tg?.link).toMatch(/^tg:\/\/proxy\?server=127\.0\.0\.1&port=3999&secret=/);
+    } finally {
+      ctx.publicUrl.set(saved);
+    }
+  });
+
   it('preview cache does not serve entries across a core-state change', async () => {
     ctx.core.xray.state = 'running';
     const before = (ctx.core as any).previewKey();

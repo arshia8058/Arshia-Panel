@@ -11,7 +11,7 @@ import { randomToken } from '../security/crypto.js';
 import type { SettingsService } from './settings.js';
 import type { LogService } from './logging.js';
 import type { ActivityService, NotificationService } from './activity.js';
-import { linkEndpoint, isPublicIp, isReachableLinkHost, parseHttpsNameValue, type PublicUrlService } from './publicurl.js';
+import { linkEndpoint, isPublicIp, isReachableLinkHost, isUnspecifiedHost, parseHttpsNameValue, type PublicUrlService } from './publicurl.js';
 import { UserService, type UserRow } from '../modules/users/service.js';
 import { XrayAdapter, testResultFresh } from '../adapters/xray/service.js';
 import { MtprotoAdapter } from '../adapters/mtproto/service.js';
@@ -1172,8 +1172,13 @@ export class PanelCore {
         }
       }
       // MTProto is a raw-TCP proxy on the panel port: issue it only for a server that is in scope for it
-      // (protocol + raw transport) at an address a remote user can dial — never for the HTTPS edge, a TLS
-      // front, or a loopback/private/unscoped custom address.
+      // (protocol + raw transport) — never for the HTTPS edge or a TLS front. The explicit Direct (auto)
+      // endpoint carries it at whatever address the admin/host configured (FORCE_HOST / SERVER_IP /
+      // linkHost / direct name), exactly like the Xray configs on that same endpoint: rejecting a
+      // private/loopback direct address here silently removed the Telegram proxy from every
+      // single-port host whose allocated address is private, while its Xray configs were issued.
+      // A custom server row is different — nothing proves its address reaches this panel, so a
+      // loopback/private/reserved custom address still issues no tg:// link.
       if (mtprotoOn && this.mtprotoServes(s, ep)) batch.push(...this.mtproto.buildConfigs(scoped, [ep]));
       for (const e of batch) e.serverKind = s.kind;
       out.push(...batch);
@@ -1217,12 +1222,20 @@ export class PanelCore {
     return [...deduped.filter((e) => !isCleartextPublicEntry(e)), ...deduped.filter((e) => isCleartextPublicEntry(e))];
   }
 
-  /** May this server carry the MTProto (Telegram proxy) link? Scope + a dialable raw-TCP address. */
+  /**
+   * May this server carry the MTProto (Telegram proxy) link? Scope + a raw-TCP address.
+   * The Direct (auto) endpoint is the panel's own explicitly configured address, so it carries
+   * MTProto even when that address is private/loopback (host-allocated single-port addresses
+   * often are) — the same address its Xray configs already use. Custom rows must be publicly
+   * reachable: an unproven private/loopback custom address is dead for remote users.
+   * The HTTPS edge / any TLS front never carries raw MTProto.
+   */
   mtprotoServes(s: ServerRow, ep: Endpoint): boolean {
     if (s.kind === 'https' || ep.tls || ep.httpOnly) return false;
     if (s.protocols.length && !s.protocols.includes('mtproto')) return false;
     if (s.transports.length && !s.transports.includes('raw')) return false;
-    return isReachableLinkHost(ep.address) && ep.port > 0;
+    if (!ep.address || !(ep.port > 0) || isUnspecifiedHost(ep.address)) return false;
+    return s.kind === 'auto' || isReachableLinkHost(ep.address);
   }
 
   /** A synthetic adapter user for previews (no database row, throwaway credentials). */

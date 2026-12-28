@@ -359,9 +359,17 @@ async function runXrayJson(cfg) {
   for (const ob of cfg.outbounds) if (ob.settings?.address) Object.assign(ob.settings, (({ host, port }) => ({ address: host, port }))(connectFor(ob.settings.address, ob.settings.port)));
   const f = path.join(tmp, `xjson-${socks}.json`);
   fs.writeFileSync(f, JSON.stringify(cfg));
-  const p = spawn(xrayBin, ['run', '-c', f], { stdio: 'ignore', env: childEnv });
-  await sleep(1500);
-  const r = curlVia(socks);
+  const p = spawn(xrayBin, ['run', '-c', f], { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv });
+  let err = '';
+  p.stderr.on('data', (d) => (err += d));
+  p.stdout.on('data', (d) => (err += d));
+  // wait for the client SOCKS port itself (a fixed sleep raced slow CI runners: curl exit 7 =
+  // connection refused to a client that had not finished starting, reported as a config failure)
+  for (let i = 0; i < 40; i++) { if (await new Promise((r) => { const s = net.connect(socks, '127.0.0.1', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); })) break; await sleep(150); }
+  await sleep(300);
+  let r = curlVia(socks);
+  if (!r.ok) { await sleep(1500); r = curlVia(socks); }
+  if (!r.ok && err.trim()) console.log(`  xray json client log: ${err.trim().slice(-500)}`);
   p.kill('SIGKILL');
   return r;
 }
@@ -375,7 +383,11 @@ async function runXrayJson(cfg) {
     if (r.ok) ok++; else console.log(`  xray json #${i} (${one.remarks}) failed: HTTP ${r.code}`);
     if (/security=reality/.test(xrayLinks[i]) && /type=tcp/.test(xrayLinks[i])) {
       frag++;
-      const fr = await runXrayJson(await (await fetch(`${localSub}?format=fragment&i=${i}`)).json());
+      const fc = await (await fetch(`${localSub}?format=fragment&i=${i}`)).json();
+      const hasFragment = fc.outbounds?.some((o) => o.tag === 'fragment' && o.settings?.fragment?.packets)
+        && fc.outbounds?.some((o) => o.streamSettings?.sockopt?.dialerProxy === 'fragment');
+      if (!hasFragment) console.log(`  fragment #${i}: export carries no fragment dialer/params`);
+      const fr = hasFragment ? await runXrayJson(fc) : { ok: false, code: 'NO-FRAGMENT' };
       if (fr.ok) fragOk++; else console.log(`  fragment #${i} failed: HTTP ${fr.code}`);
     }
   }

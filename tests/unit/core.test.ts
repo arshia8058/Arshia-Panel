@@ -107,6 +107,23 @@ describe('subscription formats', () => {
     const b = render('base64', entries, { fragment: { packets: 'tlshello', length: '1', interval: '1' } }).body;
     expect(Buffer.from(b, 'base64').toString().split('\n')).toEqual(entries.map((e) => e.link));
   });
+  it('format=fragment carries the fragment dialer + params on a TLS config, endpoint unchanged', () => {
+    const params = paramsFor(user, ib('vless', 'ws'), tlsEp, 'ali vless ws tls');
+    const entry: any = { protocol: 'vless', transport: 'ws', inboundTag: 'vless-ws', remark: params.remark, link: shareLink(params), endpoint: tlsEp, params };
+    const frag = { packets: 'tlshello', length: '100-200', interval: '10-20' };
+    const single: any = JSON.parse(render('fragment', [entry], { fragment: frag, single: true }).body);
+    const proxy = single.outbounds.find((o: any) => o.tag === 'proxy');
+    expect(proxy.settings.address).toBe(tlsEp.address);
+    expect(proxy.settings.port).toBe(tlsEp.port);
+    expect(proxy.streamSettings.sockopt.dialerProxy).toBe('fragment');
+    expect(single.outbounds.find((o: any) => o.tag === 'fragment').settings.fragment).toEqual(frag);
+    const all: any = JSON.parse(render('fragment', [entry], { fragment: frag }).body);
+    expect(all).toHaveLength(1);
+    expect(all[0].outbounds.find((o: any) => o.tag === 'fragment').settings.fragment).toEqual(frag);
+    // format=xray is the same export without the fragment dialer
+    const plain: any = JSON.parse(render('xray', [entry], { fragment: frag, single: true }).body);
+    expect(plain.outbounds.some((o: any) => o.tag === 'fragment')).toBe(false);
+  });
   it('clash profile lists every proxy Mihomo can run and a url-test group', () => {
     const y = clashProfile(entries);
     // these entries are direct/no-TLS: the Trojan one is dead in Mihomo (its Trojan always dials TLS), so it is left out
