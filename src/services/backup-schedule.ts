@@ -125,12 +125,20 @@ export class BackupScheduleService {
   start(): void {
     if (this.timer || this.initialTimer) return;
     // writing a snapshot is synchronous, so two ticks cannot overlap; give startup a minute, then check every five
+    const tick = () => {
+      // a scheduled-backup tick must never take the panel down (e.g. DB closed during shutdown)
+      try {
+        this.runIfDue();
+      } catch (e) {
+        try { this.d.log('error', `scheduled snapshot tick failed: ${(e as Error).message}`); } catch { /* shutting down */ }
+      }
+    };
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null;
-      void this.runIfDue();
+      tick();
     }, 60_000);
     this.initialTimer.unref();
-    this.timer = setInterval(() => this.runIfDue(), TICK_MS);
+    this.timer = setInterval(tick, TICK_MS);
     this.timer.unref();
   }
 

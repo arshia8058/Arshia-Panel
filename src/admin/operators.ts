@@ -60,10 +60,10 @@ export function registerOperatorRoutes(app: FastifyInstance, ctx: AppContext) {
         ctx.auth.updateAdmin(id, { disabled: b.disabled });
         ops.record(id, actor(req).id, actor(req).username, b.disabled ? 'operator.disable' : 'operator.enable', 0, 0, '');
         ctx.db.flush();
-        if (b.disabled) void ctx.operatorBots.stopBot(id);
+        if (b.disabled) void ctx.operatorBots.stopBot(id).catch((e) => ctx.logs.event('warn', 'telegram', `operator bot stop failed: ${(e as Error).message}`));
         else {
           const cfg = ctx.operatorBots.config(id);
-          if (cfg.enabled && cfg.hasToken) void ctx.operatorBots.startBot(id);
+          if (cfg.enabled && cfg.hasToken) void ctx.operatorBots.startBot(id).catch((e) => ctx.logs.event('warn', 'telegram', `operator bot start failed: ${(e as Error).message}`));
         }
       }
       const a = operator(id);

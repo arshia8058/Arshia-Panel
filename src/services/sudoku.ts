@@ -653,7 +653,7 @@ export class SudokuService {
 
   private startExpiryTimer(): void {
     if (this.expiryTimer) clearInterval(this.expiryTimer);
-    this.expiryTimer = setInterval(() => { void this.enforceExpiry(); }, 60_000);
+    this.expiryTimer = setInterval(() => { void this.enforceExpiry().catch((e) => this.logs.event('warn', 'sudoku', `expiry enforcement failed: ${(e as Error).message}`)); }, 60_000);
     this.expiryTimer.unref();
   }
 

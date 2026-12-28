@@ -85,7 +85,7 @@ export class GeoService {
     if (net.isIP(h)) ip = h;
     else {
       const e = this.hosts.get(h);
-      if (!e || Date.now() - e.at > HOST_TTL) void this.resolveHost(h);
+      if (!e || Date.now() - e.at > HOST_TTL) void this.resolveHost(h).catch(() => undefined);
       if (!e) return { code: null, name: null, ip: null, state: 'pending', at: null };
       ip = e.ip;
     }

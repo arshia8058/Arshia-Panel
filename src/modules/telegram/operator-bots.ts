@@ -172,7 +172,7 @@ export class OperatorBotManager {
     rt.running = true;
     rt.abort = null;
     this.runtimes.set(adminId, rt);
-    void this.loop(adminId, rt);
+    void this.loop(adminId, rt).catch((e) => this.logs.event('warn', 'telegram', `operator bot loop ended: ${redact((e as Error).message).slice(0, 300)}`));
   }
 
   async stopBot(adminId: number) {

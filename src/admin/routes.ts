@@ -565,7 +565,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
         req.query
       );
       // a stale snapshot is refreshed in the background; the response never waits on the core
-      if (!core.conns.stats().measuredAt || Date.now() - (core.conns.stats().measuredAt ?? 0) > 4000) void core.conns.poll();
+      if (!core.conns.stats().measuredAt || Date.now() - (core.conns.stats().measuredAt ?? 0) > 4000) void core.conns.poll().catch(() => undefined);
       return { ...core.conns.list(q), facets: core.conns.facets(), stats: core.conns.stats(), geo: ctx.settings.general.geoLookupEnabled };
     });
 
@@ -1223,7 +1223,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext) {
       activity.log('admin', actor(req), 'servers.create', b.name, null, req.ip);
       const sv = core.getServer(Number(info.lastInsertRowid))!;
       core.invalidatePreview();
-      void core.checkServer(sv);
+      void core.checkServer(sv).catch((e) => ctx.logs.event('warn', 'core', `background server check failed for ${sv.name}: ${(e as Error).message}`));
       return sv;
     });
     s.put('/api/admin/servers/:id', { preHandler: perm('servers.manage') }, async (req) => {

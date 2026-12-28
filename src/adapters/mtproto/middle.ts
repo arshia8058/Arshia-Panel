@@ -153,9 +153,9 @@ export class MiddleProxyConfig {
 
   /** Refresh now when stale (>24 h or never) and keep refreshing daily. */
   ensure() {
-    if (!this.fetchedAt || Date.now() - this.fetchedAt > 24 * 3600_000) void this.refresh();
+    if (!this.fetchedAt || Date.now() - this.fetchedAt > 24 * 3600_000) void this.refresh().catch(() => undefined);
     if (!this.timer) {
-      this.timer = setInterval(() => void this.refresh(), 24 * 3600_000);
+      this.timer = setInterval(() => void this.refresh().catch(() => undefined), 24 * 3600_000);
       this.timer.unref();
     }
   }

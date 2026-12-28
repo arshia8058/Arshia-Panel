@@ -84,7 +84,7 @@ export class TelegramBot {
   start() {
     if (this.running) return;
     this.running = true;
-    void this.loop();
+    void this.loop().catch((e) => this.logs.event('warn', 'telegram', `bot loop ended: ${redact((e as Error).message).slice(0, 300)}`));
   }
 
   stop() {

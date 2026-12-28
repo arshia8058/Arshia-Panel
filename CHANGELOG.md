@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.22.1] - 2026-12-27
+CI hotfix: a background server probe can no longer crash the panel (or the test run) when it finishes after shutdown. The v1.22.0 tag/release exists but its Release workflow failed before attaching the install ZIP, so v1.22.1 supersedes it — same protocol fixes, plus this.
+
+- **Root cause (Release workflow #74 / CI #121, Node 22):** creating a server fired `void core.checkServer(sv)` with no `.catch`. The probe can take up to 8 s; when the panel/test shut down and closed the database while it was still in flight, the result `UPDATE servers …` threw `database is not open` (`ERR_INVALID_STATE`, node:sqlite) as an unhandled rejection, failing the whole run and blocking the release ZIP. Reproduced locally with the addressing suites (2 unhandled rejections from `checkServer` after teardown).
+- **Fix:** `PanelCore.stop()` sets a stopped flag (and clears timers properly); `checkServer` skips persisting its result after stop and tolerates exactly the closed-database error on its write/read paths — other DB errors still surface. `checkServers()` isolates per-server failures so one bad check cannot stop the rest or reject the background tick. The server-create route's background check now logs failures instead of dropping them unhandled.
+- **Same class, audited and fixed:** connection poll (core start + connections route), GeoIP host resolution, scheduled-backup tick (a synchronous throw in the timer, e.g. closed-DB state write, could take the process down), Sudoku expiry enforcement, Telegram owner/operator bot loops and operator bot start/stop, and MTProto middle-proxy refresh — all now catch/log instead of rejecting unhandled. No behaviour change otherwise.
+- **Tests:** new `tests/integration/check-server-shutdown.test.ts` (3): probe resolving when stop+DB-close lands mid-probe (including the route's own background probe), closed-DB write tolerated without the stop flag, and `checkServers` isolation. Full non-proxy suite: **85 files passed / 5 skipped, 758 tests passed / 31 skipped**, no unhandled errors; the addressing + shutdown suites also passed 3 consecutive runs. Typecheck and production build green.
+- **Not verified in this release:** no real phone/client test and no live-server deployment were done from here — that verdict is the owner's on his phone. The three socket-level MTProto suites were not run on this host (it must not run a proxy; CI runs them). Prepared locally; publishing is the owner's call.
+
 ## [1.22.0] - 2026-12-27
 Protocol audit fix release: the panel no longer hands out dead configs, and no longer calls itself healthy when a core is down. Default address routing changed back to `both`, so this is a minor version, not a patch.
 

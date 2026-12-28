@@ -45,6 +45,12 @@ export function hostOnly(v: string | undefined | null): string {
   }
 }
 
+/** node:sqlite throws ERR_INVALID_STATE ("database is not open") after close; sql.js has its own wording. */
+export function isClosedDbError(e: unknown): boolean {
+  const err = e as { code?: string; message?: string } | null;
+  return !!err && (err.code === 'ERR_INVALID_STATE' || /database is not open|database.*closed|closed database/i.test(err.message || ''));
+}
+
 /** One row of the per-config health table (PART 6). */
 export interface ConfigHealthRow {
   tag: string; protocol: string; transport: string; variant: string; security: string; scheme: 'http' | 'https';
@@ -153,6 +159,8 @@ export class PanelCore {
   online = new Set<number>();
   onlineAt = 0;
   private timers: NodeJS.Timeout[] = [];
+  /** Set by stop(): background work that finishes after shutdown must not write to a closing/closed DB. */
+  private stopped = false;
   private syncing: Promise<void> | null = null;
   private syncAgain = false;
   readonly instanceId: string;
@@ -510,6 +518,7 @@ export class PanelCore {
   // ---------------------------------------------------------------- lifecycle
 
   async start() {
+    this.stopped = false;
     this.users.statusTransitions();
     await this.mtproto.start();
     await this.mtproto.sync(this.users.adapterUsers());
@@ -539,7 +548,7 @@ export class PanelCore {
     every(Number(process.env.ARSHIA_CONN_INTERVAL_MS) || 8_000, () => this.conns.poll());
     every(6 * 3600_000, () => this.conns.prune());
     every(60_000, () => this.healthTick());
-    void this.conns.poll();
+    void this.conns.poll().catch(() => undefined);
     every(300_000, () => this.checkServers());
     every(6 * 3600_000, () => this.runAllTests('system'));
     const startupCheck = setTimeout(() => void this.checkServers().catch(() => undefined), 5000);
@@ -548,7 +557,9 @@ export class PanelCore {
   }
 
   async stop() {
-    for (const t of this.timers) clearInterval(t);
+    this.stopped = true;
+    for (const t of this.timers) { clearInterval(t); clearTimeout(t); }
+    this.timers = [];
     await this.collectTraffic().catch(() => undefined);
     await this.xray.stop();
     await this.mtproto.stop();
@@ -1498,7 +1509,14 @@ export class PanelCore {
   }
 
   async checkServer(s: ServerRow): Promise<{ status: string; error: string | null; ms: number | null }> {
-    const ep = this.endpointFor(s);
+    let ep: Endpoint | null;
+    try {
+      ep = this.endpointFor(s);
+    } catch (e) {
+      // called (or still queued) after shutdown closed the DB: report, never throw
+      if (isClosedDbError(e)) return { status: 'unknown', error: 'panel is shutting down', ms: null };
+      throw e;
+    }
     let status = 'unknown';
     let error: string | null = null;
     let ms: number | null = null;
@@ -1527,12 +1545,32 @@ export class PanelCore {
         error = (e as Error).message;
       }
     }
-    this.db.prepare('UPDATE servers SET status = ?, last_error = ?, latency_ms = ?, last_check_at = ? WHERE id = ?').run(status, error, ms, Date.now(), s.id);
+    // The probe above can take seconds (8 s timeout); if the panel shut down meanwhile, the DB may already
+    // be closed. A background health check must never crash the process (or fail CI) over that race — the
+    // result is simply not persisted. Other DB errors still surface to the caller.
+    if (!this.stopped) {
+      try {
+        this.db.prepare('UPDATE servers SET status = ?, last_error = ?, latency_ms = ?, last_check_at = ? WHERE id = ?').run(status, error, ms, Date.now(), s.id);
+      } catch (e) {
+        if (!isClosedDbError(e)) throw e;
+      }
+    }
     return { status, error, ms };
   }
 
   async checkServers() {
-    for (const s of this.listServers()) if (s.enabled) await this.checkServer(s);
+    let servers: ServerRow[];
+    try {
+      servers = this.listServers();
+    } catch (e) {
+      if (isClosedDbError(e)) return; // shutting down: nothing left to check or persist
+      throw e;
+    }
+    for (const s of servers) {
+      if (!s.enabled || this.stopped) continue;
+      // one server's failed check must not stop the rest (or reject the background tick)
+      await this.checkServer(s).catch((e) => this.logs.event('warn', 'core', `server check failed for ${s.name}: ${(e as Error).message}`));
+    }
   }
 
   // ---------------------------------------------------------------- real connection tests
