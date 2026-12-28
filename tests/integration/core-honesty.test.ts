@@ -49,6 +49,23 @@ describe('config issuance gating', () => {
     ctx.core.xray.lastError = null;
   });
 
+  it('first boot: issues Xray configs while the binary installs, stops after the bound', async () => {
+    const x = ctx.core.xray;
+    const savedBinary = x.binary;
+    x.state = 'installing';
+    x.binary = null;
+    x.lastRunningAt = null;
+    x.firstStartAt = Date.now() - 30_000;
+    const during = await ctx.core.configsFor(userId, { localOnly: true });
+    expect(during.some((e: any) => e.protocol === 'vless')).toBe(true);
+    x.firstStartAt = Date.now() - 10 * 60_000;
+    const expired = await ctx.core.configsFor(userId, { localOnly: true });
+    expect(expired.filter((e: any) => ['vless', 'vmess', 'trojan', 'shadowsocks'].includes(e.protocol))).toEqual([]);
+    x.binary = savedBinary;
+    x.firstStartAt = null;
+    x.state = 'running';
+  });
+
   it('preview cache does not serve entries across a core-state change', async () => {
     ctx.core.xray.state = 'running';
     const before = (ctx.core as any).previewKey();

@@ -153,6 +153,38 @@ describe('XrayAdapter honest state', () => {
     expect(a.issuable()).toBe(true);
   });
 
+  it('first boot: issuable while installing/starting inside the bound, never on error/stopped/expired', () => {
+    const a = xrayAdapter();
+    const now = Date.now();
+    // fresh install: binary still downloading (no binary, never ran) — subscription must not be empty
+    a.state = 'installing';
+    a.firstStartAt = now - 30_000;
+    expect(a.issuable(now)).toBe(true);
+    // binary present, core starting for the first time
+    (a as any).binary = { path: '/bin/true', version: '1', source: 'env' };
+    a.state = 'starting';
+    expect(a.issuable(now)).toBe(true);
+    // bound expired: a first start that never completes stops issuing
+    a.firstStartAt = now - 10 * 60_000;
+    expect(a.issuable(now)).toBe(false);
+    a.state = 'installing';
+    expect(a.issuable(now)).toBe(false);
+    // install failed / stopped / crashed-before-first-run: honest empty, even inside the bound
+    a.firstStartAt = now - 30_000;
+    a.state = 'error';
+    expect(a.issuable(now)).toBe(false);
+    a.state = 'stopped';
+    expect(a.issuable(now)).toBe(false);
+    a.state = 'crashed';
+    expect(a.issuable(now)).toBe(false);
+    a.state = 'idle';
+    expect(a.issuable(now)).toBe(false);
+    // no start attempt recorded yet
+    a.state = 'installing';
+    a.firstStartAt = null;
+    expect(a.issuable(now)).toBe(false);
+  });
+
   it('a stale loopback test no longer labels the protocol fully operational', () => {
     const stale = { 'vless-ws': { ok: true, at: Date.now() - 25 * 3600_000 } };
     const a = xrayAdapter({ testResults: () => stale });

@@ -57,17 +57,24 @@ if (!base) {
   process.on('exit', () => panel?.kill('SIGKILL'));
   panel.on('exit', (c) => { if (c !== null && c !== 0) { console.log(log.slice(-3000)); process.exit(2); } });
   base = `http://127.0.0.1:${port}`;
+}
+// Configs are issued only while Xray runs (or inside the short issuance grace), so every mode —
+// including --url against a container the caller started — waits for the core itself, bounded,
+// before creating users or reading subscriptions. healthz answering is not enough.
+async function waitForXray(what) {
   const t0 = Date.now();
+  let state = 'unknown';
   for (;;) {
     try {
-      const r = await fetch(`${base}/healthz`);
-      const j = await r.json();
-      if (j.xray === 'running') break;
+      const j = await (await fetch(`${base}/healthz`)).json();
+      state = j.xray;
+      if (j.xray === 'running') return;
     } catch {}
-    if (Date.now() - t0 > 180000) { console.log(log.slice(-3000)); throw new Error('panel/xray did not start'); }
+    if (Date.now() - t0 > 180000) throw new Error(`xray not running within 180 s (${what}, state: ${state})`);
     await sleep(1000);
   }
 }
+await waitForXray('startup');
 
 // Emulated HTTPS edge (Altare HTTPS name): --edge-name panel.test [--edge-port 18443 --ca ca.pem]. In local mode the
 // script starts nginx itself (scripts/edge/start-edge.sh); with --url the edge is started by the caller (CI).
@@ -140,7 +147,7 @@ const edgeXhttp = !args['edge-xhttp-off'];
 }
 const uname = `rt${Date.now() % 100000}`;
 const user = await api('POST', '/api/admin/users', { username: uname, quotaGb: 1, days: 30 });
-await sleep(1500);
+await waitForXray('after user creation');
 const detail = await api('GET', `/api/admin/users/${user.id}`);
 const subUrl = new URL((detail.subscription.urls.find((x) => x.name === 'Direct') || detail.subscription.urls[0]).url);
 if (!args.url && !edgeName) record('no domain: every subscription URL is on the public IP:port', detail.subscription.urls.every((x) => x.url.startsWith(`http://${args['expect-host']}:${args['expect-port']}/`)), detail.subscription.urls.map((x) => x.url.replace(/\/sub\/.*/, '/sub/<token>')).join(', '));
@@ -181,7 +188,7 @@ record('subscription (base64, unknown client) returns the full list', links.leng
     const ed = all.filter(isEdge);
     const xh = ed.filter((a) => /type=xhttp/.test(a.l));
     record('HTTPS name: WS/WS-0RTT/HTTPUpgrade configs on <name>:443 with TLS; gRPC/REALITY/MTProto only direct', ed.length > 0 && ed.every((a) => !/type=(grpc|tcp)|security=reality/.test(a.l)), `${ed.length} edge configs`);
-    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON (default): XHTTP on <name>:443 is packet-up with alpn=h2 only', xh.length > 0 && xh.every((a) => /mode=packet-up/.test(a.l) && /alpn=h2(&|#|$)/.test(a.l)), `${xh.length} XHTTP edge configs`);
+    if (edgeXhttp) record('HTTPS name, "XHTTP on HTTPS domain" ON (default): XHTTP on <name>:443 is packet-up with alpn=h2,http/1.1', xh.length > 0 && xh.every((a) => /mode=packet-up/.test(a.l) && /alpn=h2(,|%2C)http(%2F|\/)1\.1(&|#|$)/i.test(a.l)), `${xh.length} XHTTP edge configs`);
     else record('HTTPS name, "XHTTP on HTTPS domain" OFF: no XHTTP on <name>:443, XHTTP only direct', xh.length === 0 && all.some((a) => !isEdge(a) && /type=xhttp/.test(a.l)), `${xh.length} XHTTP edge configs`);
   }
   record('every link uses the direct public IP:port (no tunnel, no 0.0.0.0/127.0.0.1)', bad.length === 0 && all.length > 0, eh ? `expected ${eh}:${ep ?? '*'}; ${all.length - bad.length}/${all.length} ok${bad.length ? '; bad: ' + bad.map((b) => `${b.host}:${b.port}`).join(', ') : ''}` : `${[...new Set(all.map((a) => `${a.host}:${a.port}`))].join(', ')}`);
@@ -309,7 +316,7 @@ record(`subscription carries ≥ 12 Xray configs, all passing real traffic`, xra
   const xin = (await api('GET', '/api/admin/protocols')).inbounds.filter((ib) => ib.transport === 'xhttp' && ib.enabled);
   const saved = xin.map((ib) => [ib.id, ib.settings.modes?.length ? ib.settings.modes : ib.settings.security === 'reality' ? ['stream-one', 'stream-up', 'packet-up'] : ['packet-up', 'stream-up']]);
   for (const ib of xin) await api('PUT', `/api/admin/inbounds/${ib.id}`, { modes: ['packet-up', 'stream-up', 'stream-one'] });
-  await sleep(2500);
+  await waitForXray('after XHTTP modes change');
   const extra = (await api('GET', `/api/admin/users/${user.id}/configs`)).items.filter((c) => c.protocol !== 'mtproto' && c.profileId && !seen.has(c.profileId));
   const extraIds = new Map();
   for (const c of extra) {
@@ -322,7 +329,7 @@ record(`subscription carries ≥ 12 Xray configs, all passing real traffic`, xra
     record(`real traffic via selectable profile ${c.profileId}`, r.ok, `HTTP ${r.code}${tries > 1 ? ` (attempt ${tries})` : ''}`);
   }
   for (const [id, modes] of saved) await api('PUT', `/api/admin/inbounds/${id}`, { modes });
-  await sleep(2500);
+  await waitForXray('after XHTTP modes restore');
 }
 
 const tg = links.find((l) => l.startsWith('tg://'));

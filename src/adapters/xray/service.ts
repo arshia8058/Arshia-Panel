@@ -24,8 +24,11 @@ export function testResultFresh(r: { at: number } | null | undefined, now = Date
  * Subscription issuance grace: while the core is restarting (starting/installing/crashed with a restart
  * already scheduled) configs keep being issued for this long after it last ran, because an empty
  * subscription makes several clients wipe the profile, and the configs become valid again seconds later.
- * A core that never ran, is stopped, or has been down past the grace issues nothing: handing out configs
- * for a dead core is exactly the "everything is in the subscription, nothing connects" failure.
+ * The same bound covers first boot: while the binary is actively installing / the core is starting for
+ * the first time, configs are issued (they become valid when the core comes up, seconds later) instead
+ * of an empty subscription. A core that is stopped, in error, or has been down past the grace issues
+ * nothing: handing out configs for a dead core is exactly the "everything is in the subscription,
+ * nothing connects" failure.
  */
 export const ISSUANCE_GRACE_MS = 5 * 60_000;
 
@@ -77,6 +80,8 @@ export class XrayAdapter implements ProtocolAdapter {
   startedAt: number | null = null;
   /** Last moment the core was verified running (API port answering); drives the issuance grace. */
   lastRunningAt: number | null = null;
+  /** First start attempt of this process; drives the bounded first-boot issuance grace. */
+  firstStartAt: number | null = null;
   restarts = 0;
   apiPort = 0;
   private ports = new Map<string, number>();
@@ -194,15 +199,19 @@ export class XrayAdapter implements ProtocolAdapter {
   }
 
   /**
-   * Whether Xray configs may be issued right now: the core is running, or it is mid-restart inside the
-   * issuance grace (see ISSUANCE_GRACE_MS). Everything else — never installed, install failing, stopped,
-   * down past the grace — issues nothing rather than dead configs.
+   * Whether Xray configs may be issued right now: the core is running, it is mid-restart inside the
+   * issuance grace, or it is in its first install/start inside the same bound (see ISSUANCE_GRACE_MS).
+   * Everything else — install failed (error), stopped, down past the grace — issues nothing rather
+   * than dead configs. First boot must not issue an empty subscription: a fresh install downloads the
+   * binary after the panel port opens, and a client importing then would wipe its profile.
    */
   issuable(now = Date.now()): boolean {
     if (this.state === 'running') return true;
-    if (!this.binary || !this.lastRunningAt) return false;
     if (this.state !== 'starting' && this.state !== 'installing' && this.state !== 'crashed') return false;
-    return now - this.lastRunningAt <= ISSUANCE_GRACE_MS;
+    if (this.lastRunningAt) return now - this.lastRunningAt <= ISSUANCE_GRACE_MS;
+    // never ran yet: only while actively installing/starting, bounded from the first start attempt
+    if (this.state === 'crashed' || !this.firstStartAt) return false;
+    return now - this.firstStartAt <= ISSUANCE_GRACE_MS;
   }
 
   async start(): Promise<void> {
@@ -215,6 +224,7 @@ export class XrayAdapter implements ProtocolAdapter {
 
   private async doStart(): Promise<void> {
     this.stopping = false;
+    if (!this.firstStartAt) this.firstStartAt = Date.now();
     if (this.binaryRetryTimer) {
       clearTimeout(this.binaryRetryTimer);
       this.binaryRetryTimer = null;
@@ -430,6 +440,9 @@ export class XrayAdapter implements ProtocolAdapter {
   }
 
   private async spawnProc() {
+    // leaving 'running' for a restart: the issuance grace runs from now, not from when this core
+    // originally started (a core up for hours would otherwise empty subscriptions during its restart)
+    if (this.state === 'running') this.lastRunningAt = Date.now();
     this.state = 'starting';
     this.output = [];
     const p = spawn(this.binary!.path, ['run', '-c', this.configFile], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XRAY_LOCATION_ASSET: path.join(this.d.dataDir, 'bin') } });

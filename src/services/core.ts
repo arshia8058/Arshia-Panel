@@ -1301,7 +1301,7 @@ export class PanelCore {
     else if (!h) warnings.push('No HTTPS name is configured (Settings → Network): https configs cannot be produced yet.');
     if (!this.protocolEnabled('xray')) warnings.push('Xray is disabled: no Xray config is issued.');
     else if (!this.xray.issuable()) warnings.push(`Xray core is ${this.xray.state}${this.xray.lastError ? ` (${this.xray.lastError})` : ''}: Xray configs below are NOT being issued to subscriptions right now.`);
-    else if (this.xray.state !== 'running') warnings.push(`Xray core is ${this.xray.state} (restarting): configs are issued only inside the short restart grace.`);
+    else if (this.xray.state !== 'running') warnings.push(`Xray core is ${this.xray.state} (starting/restarting): configs are issued only inside the short issuance grace and connect once the core is running.`);
     if (this.protocolEnabled('sudoku') && this.sudoku.state !== 'running') warnings.push(`Sudoku core is ${this.sudoku.state}: no Sudoku config is issued. Sudoku also needs its own reachable TCP port (${this.sudoku.port()}), separate from the panel port — on a single-port host it cannot work.`);
     else if (this.protocolEnabled('sudoku')) warnings.push(`Sudoku needs its own reachable TCP port (${this.sudoku.port()}), separate from the panel port; on a single-port host that port is unreachable from outside.`);
     if (!this.mtproto.health().running) warnings.push('MTProto is not running: no tg:// config can be produced right now.');

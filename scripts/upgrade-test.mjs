@@ -4,8 +4,8 @@
  *   node scripts/upgrade-test.mjs --new release/Arshia-Panel-vX.zip --from v1.3.1 --from v1.4.0
  * For every --from version: download its published ZIP, start it on a fresh data folder, create a user and read its
  * subscription (full list + a tailored client), stop; start the NEW ZIP on the same data folder → the user and every
- * old link must still be there (identical or a strict superset, tailored count unchanged); stop; start the OLD ZIP
- * again (rollback) → links identical to the original run.
+ * old config must still be there (same canonical identity or a strict superset; remarks/order/additive
+ * params may change between releases); stop; start the OLD ZIP again (rollback) → same configs as the original.
  */
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -69,6 +69,37 @@ async function sub(base, subPath, ua) {
 const FULL = 'arshia-upgrade-test/1';
 const TAILORED = 'v2rayNG/1.9.30';
 
+/**
+ * Canonical config identity across panel versions: protocol, credential, host, port, transport and
+ * path must survive an upgrade/rollback exactly, while remarks (e.g. the v1.22 "⚠ no-TLS" label),
+ * ordering (cleartext sorted last), and known additive params (SS mux=0, XHTTP alpn list, VMess mode
+ * moving to the standard `type` field) may legitimately change between releases. Comparing raw link
+ * strings would fail every intentional link-format fix; comparing identity still catches a lost or
+ * re-pointed config.
+ */
+function canon(link) {
+  if (link.startsWith('vmess://')) {
+    const o = JSON.parse(Buffer.from(link.slice(8), 'base64').toString('utf8'));
+    const mode = o.type && o.type !== 'none' ? o.type : o.mode;
+    delete o.ps;
+    delete o.alpn;
+    delete o.type;
+    if (mode) o.mode = mode; else delete o.mode;
+    return 'vmess://' + JSON.stringify(o, Object.keys(o).sort());
+  }
+  if (link.startsWith('tg://') || link.startsWith('sudoku://')) return link.split('#')[0];
+  const u = new URL(link);
+  u.hash = '';
+  u.searchParams.delete('alpn');
+  if (u.searchParams.get('mux') === '0') u.searchParams.delete('mux');
+  const plugin = u.searchParams.get('plugin');
+  if (plugin) u.searchParams.set('plugin', plugin.split(';').filter((s) => s && s !== 'mux=0').join(';'));
+  u.searchParams.sort();
+  return u.toString();
+}
+const canonSet = (links) => new Set(links.map(canon));
+const decodeSub = (text) => Buffer.from(text, 'base64').toString('utf8').split('\n').filter(Boolean);
+
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'arshia-upgrade-'));
 for (const v of froms) {
   const oldZip = path.join(work, `${v}.zip`);
@@ -94,15 +125,21 @@ for (const v of froms) {
   const afterTailored = await sub(s.base, subPath, TAILORED);
   const user = await s.api('GET', `/api/admin/users/${u.id}`).catch(() => null);
   await s.stop();
-  const missing = before.filter((l) => !after.includes(l));
+  const afterSet = canonSet(after);
+  const missing = before.filter((l) => !afterSet.has(canon(l)));
   record(`${v} → new: user kept`, !!user && user.username === u.username);
-  record(`${v} → new: every old link identical (superset allowed)`, !missing.length, missing.length ? `missing ${missing.length}: ${missing.map((l) => l.split('#')[1] || l.slice(0, 40)).join(', ')}` : `${before.length} → ${after.length} links`);
-  record(`${v} → new: tailored (${TAILORED}) subscription unchanged`, afterTailored === beforeTailored, `${beforeTailored.length} → ${afterTailored.length} bytes`);
+  record(`${v} → new: every old config kept (identity; superset/remark/order changes allowed)`, !missing.length, missing.length ? `missing ${missing.length}: ${missing.map((l) => l.split('#')[1] || l.slice(0, 40)).join(', ')}` : `${before.length} → ${after.length} links`);
+  const beforeT = decodeSub(beforeTailored), afterT = decodeSub(afterTailored);
+  const afterTSet = canonSet(afterT);
+  const missingT = beforeT.filter((l) => !afterTSet.has(canon(l)));
+  record(`${v} → new: tailored (${TAILORED}) configs kept`, beforeT.length > 0 && !missingT.length, `${beforeT.length} → ${afterT.length} links${missingT.length ? `, missing ${missingT.length}` : ''}`);
 
   s = await start(oldDir, dataDir, port);
   const back = await sub(s.base, subPath, FULL);
   await s.stop();
-  record(`new → ${v} rollback: links identical to the original`, JSON.stringify(back) === JSON.stringify(before), `${back.length} links`);
+  const backSet = canonSet(back), beforeSet = canonSet(before);
+  const rollbackSame = backSet.size === beforeSet.size && [...beforeSet].every((k) => backSet.has(k));
+  record(`new → ${v} rollback: same configs as the original (identity)`, rollbackSame, `${back.length} links`);
 }
 fs.writeFileSync('upgrade-test.json', JSON.stringify(results, null, 2));
 const failed = results.filter((r) => !r.ok);

@@ -23,10 +23,18 @@ p.stdout.on('data', (d) => (log += d));
 p.stderr.on('data', (d) => (log += d));
 const fail = (m) => { console.error(log.slice(-4000)); console.error(`SMOKE FAIL: ${m}`); p.kill('SIGKILL'); process.exit(1); };
 const base = `http://127.0.0.1:${port}`;
+// READY/healthz only prove the panel port is open: a fresh install still has to download and start
+// Xray, and configs are issued only while the core runs (or inside the short issuance grace). Wait
+// for the core itself, bounded, or the subscription check races the download and reads empty.
 const t0 = Date.now();
+let xrayState = 'unknown';
 for (;;) {
-  try { if ((await fetch(`${base}/healthz`)).ok) break; } catch {}
-  if (Date.now() - t0 > 60000) fail('no /healthz within 60 s');
+  try {
+    const j = await (await fetch(`${base}/healthz`)).json();
+    xrayState = j.xray;
+    if (j.xray === 'running') break;
+  } catch {}
+  if (Date.now() - t0 > 180000) fail(`xray not running within 180 s (state: ${xrayState})`);
   await new Promise((r) => setTimeout(r, 500));
 }
 if (!/READY/.test(log)) fail('no READY block printed');
