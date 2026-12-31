@@ -63,10 +63,11 @@ describe('xray server config', () => {
       else process.env.ARSHIA_EGRESS_ALLOW_PRIVATE = prev;
     }
   });
-  it('client config uses the fragment dialer only for TLS', () => {
+  it('client config carries fragment as a finalmask TCP layer on the TLS outbound (no deprecated freedom dialer)', () => {
     const c: any = xrayClientConfig([paramsFor(user, ib('vless', 'ws'), tlsEp, 'r')], { fragment: { packets: 'tlshello', length: '100-200', interval: '10-20' } });
-    expect(c.outbounds[0].streamSettings.sockopt.dialerProxy).toBe('fragment');
-    expect(c.outbounds.find((o: any) => o.tag === 'fragment').settings.fragment.packets).toBe('tlshello');
+    expect(c.outbounds[0].streamSettings.finalmask).toEqual({ tcp: [{ type: 'fragment', settings: { packets: 'tlshello', lengths: ['100-200'], delays: ['10-20'] } }] });
+    expect(c.outbounds[0].streamSettings.sockopt).toBeUndefined();
+    expect(c.outbounds.some((o: any) => o.tag === 'fragment')).toBe(false);
   });
 });
 
@@ -107,7 +108,7 @@ describe('subscription formats', () => {
     const b = render('base64', entries, { fragment: { packets: 'tlshello', length: '1', interval: '1' } }).body;
     expect(Buffer.from(b, 'base64').toString().split('\n')).toEqual(entries.map((e) => e.link));
   });
-  it('format=fragment carries the fragment dialer + params on a TLS config, endpoint unchanged', () => {
+  it('format=fragment carries the finalmask fragment layer + params on a TLS config, endpoint unchanged', () => {
     const params = paramsFor(user, ib('vless', 'ws'), tlsEp, 'ali vless ws tls');
     const entry: any = { protocol: 'vless', transport: 'ws', inboundTag: 'vless-ws', remark: params.remark, link: shareLink(params), endpoint: tlsEp, params };
     const frag = { packets: 'tlshello', length: '100-200', interval: '10-20' };
@@ -115,14 +116,16 @@ describe('subscription formats', () => {
     const proxy = single.outbounds.find((o: any) => o.tag === 'proxy');
     expect(proxy.settings.address).toBe(tlsEp.address);
     expect(proxy.settings.port).toBe(tlsEp.port);
-    expect(proxy.streamSettings.sockopt.dialerProxy).toBe('fragment');
-    expect(single.outbounds.find((o: any) => o.tag === 'fragment').settings.fragment).toEqual(frag);
+    const mask = { tcp: [{ type: 'fragment', settings: { packets: 'tlshello', lengths: ['100-200'], delays: ['10-20'] } }] };
+    expect(proxy.streamSettings.finalmask).toEqual(mask);
+    expect(proxy.streamSettings.sockopt).toBeUndefined();
+    expect(single.outbounds.some((o: any) => o.tag === 'fragment')).toBe(false);
     const all: any = JSON.parse(render('fragment', [entry], { fragment: frag }).body);
     expect(all).toHaveLength(1);
-    expect(all[0].outbounds.find((o: any) => o.tag === 'fragment').settings.fragment).toEqual(frag);
-    // format=xray is the same export without the fragment dialer
+    expect(all[0].outbounds[0].streamSettings.finalmask).toEqual(mask);
+    // format=xray is the same export without the fragment layer
     const plain: any = JSON.parse(render('xray', [entry], { fragment: frag, single: true }).body);
-    expect(plain.outbounds.some((o: any) => o.tag === 'fragment')).toBe(false);
+    expect(plain.outbounds[0].streamSettings.finalmask).toBeUndefined();
   });
   it('clash profile lists every proxy Mihomo can run and a url-test group', () => {
     const y = clashProfile(entries);
@@ -269,6 +272,10 @@ describe('v1.1.0 transports: gRPC, XHTTP, REALITY, WS 0-RTT', () => {
     const ob = outboundOf(back);
     expect(ob.streamSettings.realitySettings).toMatchObject({ serverName: 'www.microsoft.com', password: keys.publicKey, shortId: keys.shortId });
     expect(fragmentable(back)).toBe(true);
+    const fc: any = xrayClientConfig([back], { fragment: { packets: 'tlshello', length: '100-200', interval: '10-20' } });
+    expect(fc.outbounds[0].streamSettings.security).toBe('reality');
+    expect(fc.outbounds[0].streamSettings.finalmask).toEqual({ tcp: [{ type: 'fragment', settings: { packets: 'tlshello', lengths: ['100-200'], delays: ['10-20'] } }] });
+    expect(fc.outbounds.some((o: any) => o.tag === 'fragment')).toBe(false);
   });
 
   it('REALITY-XHTTP uses the raw inbound path (no BASE_PATH) and is not fragmentable', () => {

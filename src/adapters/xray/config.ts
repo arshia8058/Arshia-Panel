@@ -457,7 +457,9 @@ export function splitEarlyData(path: string): { path: string; ed: number } {
   return { path: path.slice(0, i), ed: Number.isFinite(ed) && ed > 0 ? ed : 0 };
 }
 
-export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragment?: boolean } = {}): Record<string, unknown> {
+export interface FragmentSettings { packets: string; length: string; interval: string }
+
+export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragment?: FragmentSettings | null } = {}): Record<string, unknown> {
   const early = p.transport === 'ws' ? splitEarlyData(p.path) : null;
   const stream: Record<string, unknown> = { ...streamSettings(p.transport, early ? early.path : p.path, p.host, p.mode), security: p.security === 'reality' ? 'reality' : p.tls ? 'tls' : 'none' };
   if (early?.ed) {
@@ -467,7 +469,12 @@ export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragmen
   // REALITY client key: `password` is the current field name (the old `publicKey` is only a legacy alias).
   if (p.security === 'reality') stream.realitySettings = { serverName: p.sni, fingerprint: p.fingerprint || 'chrome', password: p.pbk, shortId: p.sid, spiderX: '/' };
   else if (p.tls) stream.tlsSettings = { serverName: p.sni || p.host || p.address, fingerprint: p.fingerprint || 'chrome', alpn: (p.alpn || (p.transport === 'grpc' ? 'h2,http/1.1' : tlsAlpn(p))).split(',') };
-  if (opts.fragment) stream.sockopt = { dialerProxy: 'fragment' };
+  // Current Xray fragment form: a finalmask TCP layer on the proxy outbound itself, applied after
+  // TLS/REALITY processing. The old freedom-outbound fragment + sockopt.dialerProxy form is deprecated
+  // in Xray 26.11.9 and broke REALITY-Vision traffic in CI #124 (client started, HTTP failed), while the
+  // same config without fragment passed. Older cores that do not know finalmask ignore the unknown
+  // streamSettings key and still connect (just unfragmented), so this degrades instead of failing.
+  if (opts.fragment) stream.finalmask = { tcp: [{ type: 'fragment', settings: { packets: opts.fragment.packets, lengths: [opts.fragment.length], delays: [opts.fragment.interval] } }] };
   // Flat outbound settings (current Xray): address/port/credentials sit directly in `settings`. The nested
   // vnext[]/servers[] form is rejected by current cores ("settings.vnext has been removed").
   let settings: Record<string, unknown>;
@@ -482,9 +489,8 @@ export function outboundFromParams(p: XrayParams, tag = 'proxy', opts: { fragmen
 export const fragmentable = (p: XrayParams) => (p.tls && p.transport !== 'xhttp') || (p.security === 'reality' && p.transport === 'raw');
 
 /** Complete Xray client config (v2rayN / Streisand "custom config", also used by the real connection tests). */
-export function xrayClientConfig(list: XrayParams[], opts: { socksPort?: number; httpPort?: number; fragment?: { packets: string; length: string; interval: string } | null } = {}): Record<string, unknown> {
-  const outbounds: Record<string, unknown>[] = list.map((p, i) => outboundFromParams(p, i === 0 ? 'proxy' : `proxy-${i}`, { fragment: !!opts.fragment && fragmentable(p) }));
-  if (opts.fragment) outbounds.push({ tag: 'fragment', protocol: 'freedom', settings: { fragment: opts.fragment } });
+export function xrayClientConfig(list: XrayParams[], opts: { socksPort?: number; httpPort?: number; fragment?: FragmentSettings | null } = {}): Record<string, unknown> {
+  const outbounds: Record<string, unknown>[] = list.map((p, i) => outboundFromParams(p, i === 0 ? 'proxy' : `proxy-${i}`, { fragment: opts.fragment && fragmentable(p) ? opts.fragment : null }));
   outbounds.push({ tag: 'direct', protocol: 'freedom' }, { tag: 'block', protocol: 'blackhole' });
   return {
     remarks: list[0]?.remark || 'Arshia-Panel',

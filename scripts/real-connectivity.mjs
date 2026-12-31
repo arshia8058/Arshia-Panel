@@ -384,9 +384,8 @@ async function runXrayJson(cfg) {
     if (/security=reality/.test(xrayLinks[i]) && /type=tcp/.test(xrayLinks[i])) {
       frag++;
       const fc = await (await fetch(`${localSub}?format=fragment&i=${i}`)).json();
-      const hasFragment = fc.outbounds?.some((o) => o.tag === 'fragment' && o.settings?.fragment?.packets)
-        && fc.outbounds?.some((o) => o.streamSettings?.sockopt?.dialerProxy === 'fragment');
-      if (!hasFragment) console.log(`  fragment #${i}: export carries no fragment dialer/params`);
+      const hasFragment = fc.outbounds?.some((o) => o.streamSettings?.finalmask?.tcp?.some((m) => m.type === 'fragment' && m.settings?.packets && m.settings?.lengths?.length && m.settings?.delays?.length));
+      if (!hasFragment) console.log(`  fragment #${i}: export carries no finalmask fragment layer/params`);
       const fr = hasFragment ? await runXrayJson(fc) : { ok: false, code: 'NO-FRAGMENT' };
       if (fr.ok) fragOk++; else console.log(`  fragment #${i} failed: HTTP ${fr.code}`);
     }
